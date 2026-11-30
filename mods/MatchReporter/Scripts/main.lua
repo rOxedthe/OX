@@ -1,0 +1,1679 @@
+--[[
+    MatchReporter - match history + ranked leaderboard. Part of OX.
+
+    Every finished match -> matches\<time>_<map>.json
+    Then ratings.txt (Elo) and leaderboard.txt are updated.
+
+    Chat (anyone in the match can use these; answers are posted by the host):
+      !top        top 5 by rating
+      !rank [name]  rating, position, W/L, K/D
+      !last       result of the last recorded match
+    F8 prints the live scoreboard + all stat tags to UE4SS.log.
+
+    Reads only: GameState.PlayerArray/MatchState/CurrentExperienceBlock/GameScores,
+                PlayerState name/bot/UniqueId/TeamID/ReplicatedStatsContainer.
+]]
+
+local OX = require("OXCommon")
+local Log = OX.Logger("MatchReporter")
+local MOD_DIR = OX.ModDir()
+local POLL_MS = 2000  -- v5
+
+-- Ranked settings
+local START_RATING = 0          -- RP v3: everyone starts at Bronze IV, 0 RP
+local K = 32
+local INCLUDE_BOTS = false      -- bots never get a leaderboard row
+local MIN_MATCH_SECONDS = 30
+local MIN_PARTICIPANTS = 2
+local RANKED_BR_ONLY = true     -- only battle royale matches change ratings
+
+-- Ranked BR v2 (2026-11-29). Final change = placement Elo + kill points.
+local PROVISIONAL_MATCHES = 0   -- (Elo leftover; RP v3 has no provisional phase)
+local K_PROVISIONAL = 48
+local KILL_POINTS = 3           -- per real-player kill (bots never count)
+local KILL_POINTS_CAP = 15      -- max kill points per match
+local DEATH_POINTS = 1          -- per death to a real player
+local RATING_FLOOR = 0
+
+-- Crash isolation (16:44 crash, EXCEPTION_ACCESS_VIOLATION right after these were added).
+-- Each risky native read is OFF until proven safe; BREADCRUMBS logs before each read
+-- so a crash shows which one it was.
+local SAFE = { placements = true, alive = true, world = true }
+local BREADCRUMBS = true
+local Crumbed = {}
+local function Crumb(what)
+    if BREADCRUMBS and not Crumbed[what] then Crumbed[what] = true; Log("about to read: " .. what) end
+end
+
+local OUT_DIR = MOD_DIR .. "matches\\"
+do
+    local f = io.open(OUT_DIR .. ".keep", "a")
+    if f then f:close() else OUT_DIR = MOD_DIR end
+end
+local RATINGS_PATH = MOD_DIR .. "ratings.txt"
+local BOARD_PATH = MOD_DIR .. "leaderboard.txt"
+
+-- Test mode (host: !testmode on/off): bot matches are rated, bot kills count, and
+-- everything goes to ratings-test.txt / leaderboard-test.txt so real ranks stay clean.
+local TEST_FLAG = MOD_DIR .. "testmode.txt"
+local TEST = false
+local function ApplyTestMode(on)
+    TEST = on
+    INCLUDE_BOTS = on
+    RATINGS_PATH = MOD_DIR .. (on and "ratings-test.txt" or "ratings.txt")
+    BOARD_PATH = MOD_DIR .. (on and "leaderboard-test.txt" or "leaderboard.txt")
+end
+do local f = io.open(TEST_FLAG, "r"); if f then f:close(); ApplyTestMode(true) end end
+
+local function Say(msg) OX.Say(msg, Log) end
+
+--------------------------------------------------------------------------------
+-- Stats
+--------------------------------------------------------------------------------
+local function ReadStats(ps)
+    local stats = {}
+    pcall(function()
+        ps.ReplicatedStatsContainer.Items:ForEach(function(_, e)
+            local item = e:get()
+            local tag = OX.Str(item.ID.TagName)
+            if tag ~= "" then stats[tag] = item.Value end
+        end)
+    end)
+    return stats
+end
+
+-- Find kills/deaths/assists among unknown stat tag names.
+local EXCLUDE = { "streak", "multi", "double", "triple", "headshot", "melee", "portal",
+                  "spree", "first", "longest", "best", "max", "team", "self", "suicide", "while" }
+local function PickStat(stats, words)
+    local best, bestLen = nil, math.huge
+    for tag, v in pairs(stats) do
+        local low = OX.Lower(tag)
+        local last = low:match("([^%.]+)$") or low
+        local skip = false
+        for _, x in ipairs(EXCLUDE) do if last:find(x, 1, true) then skip = true break end end
+        if not skip then
+            for _, w in ipairs(words) do
+                if last == w and #low < bestLen then best, bestLen = v, #low end
+            end
+        end
+    end
+    return best
+end
+
+local function KDA(stats)
+    return PickStat(stats, { "kills", "kill", "eliminations", "elims" }) or 0,
+           PickStat(stats, { "deaths", "death" }) or 0,
+           PickStat(stats, { "assists", "assist" }) or 0
+end
+
+--------------------------------------------------------------------------------
+-- Snapshot
+--------------------------------------------------------------------------------
+local function MapName(gs)
+    local n = OX.Str(OX.Prop(OX.Prop(gs, "MapData"), "MapName"))
+    if n ~= "" then return n end
+    return "unknown"
+end
+
+local function WorldName(gs)
+    if not SAFE.world then return "" end
+    Crumb("world name")
+    -- NEVER call GetWorld(): UE4SS's GetWorld uses a vtable slot this build shifted;
+    -- it crashed the game (2026-11-28 16:46). Parse the map from the full object path:
+    -- "PortalWarsGameStateV2 /Game/Maps/.../HangmanR3_Main.HangmanR3_Main:PersistentLevel.X"
+    local full = ""
+    pcall(function() full = gs:GetFullName() end)
+    return full:match("([%w_]+)%.[%w_]+:PersistentLevel") or full:match("/([%w_]+)%.") or ""
+end
+
+local function IsBR(world, map)
+    local w, m = OX.Lower(world), OX.Lower(map)
+    return w:find("hangman", 1, true) ~= nil or m:find("royale", 1, true) ~= nil or m:find("hangman", 1, true) ~= nil
+end
+
+-- Alive = has a pawn whose health component isn't in a death state.
+local function IsAlive(ps)
+    if not SAFE.alive then return false end
+    Crumb("alive state")
+    local pawn = OX.Prop(ps, "PawnPrivate")
+    if not OX.Valid(pawn) then return false end
+    local ds = nil
+    pcall(function() ds = pawn.HealthComponent.DeathInfo.DeathState end)
+    if type(ds) == "number" then return ds == 0 end
+    return true
+end
+
+local function PSFromActor(actor, depth)
+    depth = depth or 0
+    if depth > 4 or not OX.Valid(actor) then return nil end
+    if OX.Lower(OX.ClassName(actor)):find("playerstate", 1, true) then return actor end
+    local ps = OX.Prop(actor, "PlayerState")
+    if OX.Valid(ps) then return ps end
+    local c = OX.Prop(actor, "Controller")
+    ps = c and OX.Prop(c, "PlayerState")
+    if OX.Valid(ps) then return ps end
+    local inst = OX.Prop(actor, "Instigator")
+    if OX.Valid(inst) and OX.Addr(inst) ~= OX.Addr(actor) then
+        local f = PSFromActor(inst, depth + 1)
+        if f then return f end
+    end
+    local owner = OX.Call(actor, "GetOwner")
+    if OX.Valid(owner) and OX.Addr(owner) ~= OX.Addr(actor) then return PSFromActor(owner, depth + 1) end
+    return nil
+end
+
+local ASL = nil
+local function ResolveKiller(hc)
+    if not OX.Valid(hc) then return nil end
+    ASL = OX.Valid(ASL) and ASL or StaticFindObject("/Script/GameplayAbilities.Default__AbilitySystemBlueprintLibrary")
+    local ctx = nil
+    pcall(function() ctx = hc.DeathInfo.ContextHandle end)
+    if ctx ~= nil and OX.Valid(ASL) then
+        for _, fn in ipairs({ "EffectContextGetOriginalInstigatorActor", "EffectContextGetInstigatorActor",
+                              "EffectContextGetEffectCauser" }) do
+            local a = nil
+            pcall(function() a = ASL[fn](ASL, ctx) end)
+            local ps = PSFromActor(a)
+            if ps then return ps end
+        end
+    end
+    return PSFromActor(OX.Call(hc, "GetLastDamagedBy"))
+end
+
+local function Phase(gs)
+    local tag = OX.Str(OX.Prop(OX.Prop(gs, "CurrentExperienceBlock"), "TagName"))
+    local ms = OX.Str(OX.Prop(gs, "MatchState"))
+    local ip = OX.Call(gs, "IsMatchInProgress")
+    if ip == nil then ip = (ms == "InProgress") end
+    return tag, ms, ip == true
+end
+
+-- Official placements: GameScores.Placements (TMap<int32 place, {Participants}>).
+local function ReadPlacements(gs)
+    local byTeam, byPlayer = {}, {}
+    if not SAFE.placements then return byTeam, byPlayer end
+    Crumb("official placements")
+    pcall(function()
+        gs.GameScores.Placements:ForEach(function(k, v)
+            local place = k:get()
+            v:get().Participants:ForEach(function(_, pe)
+                local pp = pe:get()
+                local tid, pname = nil, nil
+                pcall(function() tid = pp.Participant.TeamID.TeamID end)
+                pcall(function()
+                    local ps = pp.Participant.Player:Get()
+                    if OX.Valid(ps) then pname = OX.PSName(ps) end
+                end)
+                if pname and pname ~= "" then byPlayer[pname] = place
+                elseif tid ~= nil then byTeam[tostring(tid)] = place end
+            end)
+        end)
+    end)
+    return byTeam, byPlayer
+end
+
+local function ReadScores(gs)
+    local teams, players = {}, {}
+    pcall(function()
+        gs.GameScores.Scores:ForEach(function(k, v)
+            local key, score = k:get(), v:get()
+            local tid, pname = nil, nil
+            pcall(function() tid = key.TeamID.TeamID end)
+            pcall(function()
+                local ps = key.Player:Get()
+                if OX.Valid(ps) then pname = OX.PSName(ps) end
+            end)
+            if pname and pname ~= "" then players[pname] = score
+            elseif tid ~= nil then teams[tostring(tid)] = score end
+        end)
+    end)
+    return teams, players
+end
+
+local M = nil   -- current match record (forward-declared for Snapshot)
+
+-- useCache: per-player stats come from M.statCache (refreshed a few players per tick)
+-- instead of reading all 24 in one frame. The end-of-match snapshot always reads fresh.
+local SnapProfAt = -100
+local function Snapshot(gs, useCache)
+    local t0 = os.clock()
+    -- PERF (2026-11-30): scores + placements cost 11-19 ms (TMap walks). A backup snapshot
+    -- (useCache) refreshes them only every 4th time (~2 min) and reuses the last read in
+    -- between; the end-of-match snapshot (useCache = nil) always reads fresh.
+    local teams, pscores, placeTeam, placePlayer
+    local reuse = useCache and M and M.sp and ((M.spCount or 0) % 4 ~= 0)
+    if useCache and M then M.spCount = (M.spCount or 0) + 1 end
+    if reuse then
+        teams, pscores, placeTeam, placePlayer = M.sp.teams, M.sp.pscores, M.sp.placeTeam, M.sp.placePlayer
+    else
+        teams, pscores = ReadScores(gs)
+    end
+    local t1 = os.clock()
+    if not reuse then
+        placeTeam, placePlayer = ReadPlacements(gs)
+        if M then M.sp = { teams = teams, pscores = pscores, placeTeam = placeTeam, placePlayer = placePlayer } end
+    end
+    local t2 = os.clock()
+    -- PROFILE (2026-11-30): the backup snapshot costs 11-19 ms - name the slow part
+    if useCache and (t2 - t0) > 0.008 and os.clock() - (SnapProfAt or -100) > 60 then
+        SnapProfAt = os.clock()
+        Log(string.format("snapshot parts: scores %.1f ms, placements %.1f ms", (t1 - t0) * 1000, (t2 - t1) * 1000))
+    end
+    -- map / world names are fixed for the match: read once (PERF 2026-11-30)
+    local world = (M and M.cWorld) or WorldName(gs)
+    if M and world ~= "" then M.cWorld = world end
+    local tag, ms = Phase(gs)
+    local players = {}
+    for _, ps in ipairs(OX.PlayerStates(gs)) do
+        local stats = nil
+        if useCache and M and M.statCache then stats = M.statCache[OX.Addr(ps)] end
+        if stats == nil then
+            stats = ReadStats(ps)
+            if useCache and M then M.statCache = M.statCache or {}; M.statCache[OX.Addr(ps)] = stats end
+        end
+        local k, d, a = KDA(stats)
+        local name = OX.PSName(ps)
+        local hk = M and M.kd and M.kd[name]
+        local allK, allD = k, d
+        if not TEST then k, d = hk and hk.k or 0, hk and hk.d or 0 end   -- real-player kills only (test mode: all)
+        table.insert(players, {
+            name = name, id = OX.PSId(ps), bot = OX.PSIsBot(ps), team = OX.PSTeam(ps),
+            kills = k, deaths = d, assists = a, kills_incl_bots = allK, deaths_incl_bots = allD,
+            score = pscores[name], stats = stats,
+        })
+    end
+    local map = (M and M.cMap) or MapName(gs)
+    if M and map ~= "" then M.cMap = map end
+    local lastAlive = {}
+    if M and M.team_last_alive then for t, v in pairs(M.team_last_alive) do lastAlive[t] = v end end
+    return {
+        map = map, world = world, br = IsBR(world, map), experience = tag, match_state = ms, host = OX.IsHost(gs),
+        players = players, team_scores = teams, player_scores = pscores,
+        place_by_team = placeTeam, place_by_player = placePlayer, team_last_alive = lastAlive,
+    }
+end
+
+--------------------------------------------------------------------------------
+-- Results: placement per player (1 = best). Teams if >1 team present, else FFA.
+--------------------------------------------------------------------------------
+local SPECTATOR_TEAMS = { [254] = true, [255] = true }   -- 254 seen for a spectating host
+
+local function Placements(s)
+    local byTeam, teamList = {}, {}
+    for _, p in ipairs(s.players) do
+        if p.team ~= nil and SPECTATOR_TEAMS[p.team] then goto continue end
+        local t = p.team ~= nil and tostring(p.team) or ("solo:" .. p.name)
+        if not byTeam[t] then byTeam[t] = {}; table.insert(teamList, t) end
+        table.insert(byTeam[t], p)
+        ::continue::
+    end
+    local isTeams = #teamList > 1 and #teamList < #s.players
+
+    local units = {}
+    if s.br then
+        -- Battle royale: rank squads by the game's official placement; fall back to
+        -- when each squad last had someone alive (later = better).
+        local haveOfficial = next(s.place_by_team) ~= nil or next(s.place_by_player) ~= nil
+        for _, t in ipairs(teamList) do
+            local place = s.place_by_team[t]
+            if not place then
+                for _, p in ipairs(byTeam[t]) do place = place or s.place_by_player[p.name] end
+            end
+            local u = { key = t, members = byTeam[t], official = place }
+            if haveOfficial then u.score = -(place or 999)
+            else u.score = s.team_last_alive[t] or 0 end
+            table.insert(units, u)
+        end
+        table.sort(units, function(a, b) return a.score > b.score end)
+        local place = 0
+        for i, u in ipairs(units) do
+            if i == 1 or u.score < units[i - 1].score then place = i end
+            u.place = (haveOfficial and u.official) or place
+        end
+        return units, true
+    elseif isTeams then
+        for _, t in ipairs(teamList) do
+            local score = s.team_scores[t]
+            if score == nil then  -- fall back to team kills
+                score = 0
+                for _, p in ipairs(byTeam[t]) do score = score + (p.score or p.kills or 0) end
+            end
+            table.insert(units, { key = t, score = score, members = byTeam[t] })
+        end
+    else
+        for _, p in ipairs(s.players) do
+            table.insert(units, { key = p.name, score = p.score or p.kills or 0, members = { p } })
+        end
+    end
+    table.sort(units, function(a, b) return a.score > b.score end)
+    local place = 0
+    for i, u in ipairs(units) do
+        if i == 1 or u.score < units[i - 1].score then place = i end
+        u.place = place
+    end
+    return units, isTeams
+end
+
+--------------------------------------------------------------------------------
+-- Ratings: key | name | rating | matches | wins | losses | draws | kills | deaths | bot
+--------------------------------------------------------------------------------
+-- ===================== OX Ranked v3: Apex-style RP (2026-11-29) =====================
+-- 6 tiers x 4 divisions (IV -> I, I best), 1200 RP per tier, 300 per division; Champion =
+-- 7200+ RP AND top 10 on the leaderboard (others with 7200+ show Proelium I).
+local GAME_RANKS = { "Bronze", "Silver", "Gold", "Platinum", "Diamond", "Proelium", "Champion" }
+local RP_TIER, RP_DIV = 1200, 300
+local CHAMPION_RP, CHAMPION_TOP = 7200, 10
+local ROMAN = { [4] = "IV", [3] = "III", [2] = "II", [1] = "I" }
+local ENTRY_COST = { 0, 10, 20, 30, 40, 50, 60 }          -- by tier index + 1
+local PLACE_RP = { 125, 95, 70, 55, 45 }                -- 1st..5th among real squads
+local TOP_HALF_RP = 30
+local KILL_RP = { 25, 20, 17 }                          -- per kill for 1st..3rd
+local KILL_RP_TOP_HALF, KILL_RP_REST, KILL_CAP = 13, 10, 6
+local PROTECT_MATCHES = 3
+local RankPos = {}                                      -- key -> leaderboard position (Sorted())
+
+-- returns tierIndex (0-based), division (4..1), label
+local function GameRank(rp, pos)
+    rp = math.max(0, rp or 0)
+    if rp >= CHAMPION_RP and pos and pos <= CHAMPION_TOP then
+        local div = 4 - math.min(3, math.floor((rp - CHAMPION_RP) / RP_DIV))
+        return 6, div, "Champion " .. ROMAN[div]
+    end
+    if rp >= CHAMPION_RP then return 5, 1, "Proelium I" end
+    local idx = math.min(5, math.floor(rp / RP_TIER))
+    local div = 4 - math.min(3, math.floor((rp - idx * RP_TIER) / RP_DIV))
+    return idx, div, GAME_RANKS[idx + 1] .. " " .. ROMAN[div]
+end
+local function Tier(rp, pos) local _, _, l = GameRank(rp, pos) return l end
+
+local Ratings = {}
+local function TierOf(r) return Tier(r.rating, RankPos[r.key]) end
+
+local function RKey(p) return "name:" .. OX.Lower(p.name) end
+
+local RP_HEADER = "# OX ranked RP v3"
+local function LoadRatings()
+    Ratings = {}
+    local f = io.open(RATINGS_PATH, "r")
+    if not f then return end
+    -- New season: an Elo-era file (no RP header) is archived and RP starts fresh.
+    local first = f:read("*l") or ""
+    if first:sub(1, #RP_HEADER) ~= RP_HEADER then
+        f:close()
+        local arch = RATINGS_PATH:gsub("%.txt$", "") .. "-elo-archive-" .. os.date("%Y%m%d_%H%M%S") .. ".txt"
+        os.rename(RATINGS_PATH, arch)
+        Log("New RP season: old Elo ratings archived to " .. arch)
+        return
+    end
+    for line in f:lines() do
+        if line:sub(1, 1) ~= "#" then
+            local c = {}
+            for x in (line .. "|"):gmatch("([^|]*)|") do table.insert(c, OX.Trim(x)) end
+            if #c >= 10 then
+                Ratings[c[1]] = { key = c[1], name = c[2], rating = tonumber(c[3]) or START_RATING,
+                    matches = tonumber(c[4]) or 0, wins = tonumber(c[5]) or 0, losses = tonumber(c[6]) or 0,
+                    draws = tonumber(c[7]) or 0, kills = tonumber(c[8]) or 0, deaths = tonumber(c[9]) or 0,
+                    bot = c[10] == "bot", peak = tonumber(c[11]) or tonumber(c[3]) or START_RATING,
+                    streak = tonumber(c[12]) or 0, best_streak = tonumber(c[13]) or 0, top3 = tonumber(c[14]) or 0,
+                    protect = tonumber(c[15]) or 0, floor = tonumber(c[16]) or 0 }
+            end
+        end
+    end
+    f:close()
+end
+
+local ME_PATH = MOD_DIR .. "me.txt"
+local MyNameCache = nil
+local function MyName()
+    -- Only learn the name inside a match: in the menu the local PlayerState is called
+    -- "Player" and that overwrote the real name (06:28 bug).
+    local n = ""
+    if OX.InMatch() then
+        local ps = OX.LocalPS()
+        n = ps and OX.PSName(ps) or ""
+        if OX.Lower(n) == "player" then n = "" end
+    end
+    if n ~= "" and n ~= MyNameCache then
+        MyNameCache = n
+        local f = io.open(ME_PATH, "w"); if f then f:write(n); f:close() end
+    end
+    if not MyNameCache then
+        local f = io.open(ME_PATH, "r"); if f then MyNameCache = OX.Trim(f:read("*a") or ""); f:close() end
+        if MyNameCache and OX.Lower(MyNameCache) == "player" then MyNameCache = "" end
+    end
+    return (MyNameCache ~= "" and MyNameCache) or nil
+end
+
+local function Sorted()
+    local list = {}
+    for _, r in pairs(Ratings) do table.insert(list, r) end
+    table.sort(list, function(a, b) return a.rating > b.rating end)
+    RankPos = {}
+    for i, r in ipairs(list) do RankPos[r.key] = i end
+    return list
+end
+
+local function SaveRatings()
+    local f = io.open(RATINGS_PATH, "w")
+    if f then
+        f:write(RP_HEADER .. " | key | name | rp | matches | wins | losses | draws | kills | deaths | bot | peak | streak | best_streak | top3 | protect | floor" .. string.char(10))
+        for _, r in ipairs(Sorted()) do
+            f:write(table.concat({ (r.key:gsub("|", "/")), (r.name:gsub("|", "/")), math.floor(r.rating + 0.5), r.matches,
+                r.wins, r.losses, r.draws, r.kills, r.deaths, r.bot and "bot" or "human",
+                math.floor((r.peak or r.rating) + 0.5), r.streak or 0, r.best_streak or 0, r.top3 or 0,
+                r.protect or 0, r.floor or 0 }, " | ") .. string.char(10))
+        end
+        f:close()
+    end
+    local b = io.open(BOARD_PATH, "w")
+    if b then
+        b:write(string.format("OX LEADERBOARD  (updated %s)\n\n", os.date("%Y-%m-%d %H:%M")))
+        b:write(string.format("%-4s %-24s %6s %-13s %4s %4s %4s %6s %5s %5s\n", "#", "Player", "RP", "Tier", "M",
+            "W", "Top3", "K/D", "Peak", "Strk"))
+        for i, r in ipairs(Sorted()) do
+            local kd = r.deaths > 0 and r.kills / r.deaths or r.kills
+            b:write(string.format("%-4d %-24s %6d %-13s %4d %4d %4d %6.2f %5d %5d%s\n", i, r.name:sub(1, 24),
+                math.floor(r.rating + 0.5), TierOf(r),
+                r.matches, r.wins, r.top3 or 0, kd, math.floor((r.peak or r.rating) + 0.5), r.best_streak or 0,
+                r.bot and "  (bot)" or ""))
+        end
+        b:write("\nOX Ranked v3: RP, divisions IV -> I. Champion = 7200+ RP and top 10.\n")
+        b:close()
+    end
+end
+
+local function UpdateRatings(s)
+    local allUnits, isTeams = Placements(s)
+    -- Bots don't count at all: squads with no real player are not opponents.
+    -- (Placement numbers stay the game's official ones.)
+    local units = {}
+    for _, u in ipairs(allUnits) do
+        local human = INCLUDE_BOTS
+        for _, m in ipairs(u.members) do if not m.bot then human = true end end
+        if human then table.insert(units, u) end
+    end
+    local eligible = 0
+    for _, p in ipairs(s.players) do if INCLUDE_BOTS or not p.bot then eligible = eligible + 1 end end
+    if eligible < MIN_PARTICIPANTS or #units < 2 then
+        Log("Not rated: not enough participants/teams.")
+        return nil
+    end
+
+    -- Make sure everyone has a row; refresh display names.
+    for _, p in ipairs(s.players) do
+        if INCLUDE_BOTS or not p.bot then
+            local k = RKey(p)
+            Ratings[k] = Ratings[k] or { key = k, rating = START_RATING, matches = 0, wins = 0, losses = 0,
+                                         draws = 0, kills = 0, deaths = 0, peak = START_RATING, streak = 0,
+                                         best_streak = 0, top3 = 0 }
+            Ratings[k].name = p.name
+            Ratings[k].bot = p.bot
+        end
+    end
+
+    -- RP v3: rank the REAL-player squads by the game's official order (bots never count).
+    table.sort(units, function(x, y) return (x.place or 99) < (y.place or 99) end)
+    local n = #units
+    local hp = 0
+    for i, u in ipairs(units) do
+        if i == 1 or u.place ~= units[i - 1].place then hp = i end
+        u.hplace = hp
+    end
+    local function PlaceRP(h)
+        if n > 1 and h == n then return 0 end                 -- last real squad gets nothing
+        if PLACE_RP[h] then return PLACE_RP[h] end
+        if h <= math.ceil(n / 2) then return TOP_HALF_RP end
+        return 0
+    end
+    local function KillValue(h)
+        if KILL_RP[h] then return KILL_RP[h] end
+        if h <= math.ceil(n / 2) then return KILL_RP_TOP_HALF end
+        return KILL_RP_REST
+    end
+
+    local changes, breakdown = {}, {}
+    Sorted()                                                  -- fresh RankPos for entry tiers
+    for _, u in ipairs(units) do
+        for _, p in ipairs(u.members) do
+            local r = Ratings[RKey(p)]
+            if r and (INCLUDE_BOTS or not p.bot) then
+                local old = r.rating
+                local idx = GameRank(old, RankPos[r.key])
+                local entry = ENTRY_COST[idx + 1] or 0
+                local place = PlaceRP(u.hplace)
+                local kc = math.min(KILL_CAP, p.kills or 0)
+                local kills = kc * KillValue(u.hplace)
+                local new = math.max(0, old + place + kills - entry)
+                local protected = false
+                if (r.protect or 0) > 0 then
+                    if new < (r.floor or 0) then new = r.floor; protected = true end
+                    r.protect = r.protect - 1
+                end
+                local oldTier = math.min(5, math.floor(old / RP_TIER))
+                local newTier = math.min(5, math.floor(new / RP_TIER))
+                if newTier > oldTier then r.protect = PROTECT_MATCHES; r.floor = newTier * RP_TIER end
+                r.rating = new
+                r.peak = math.max(r.peak or new, new)
+                if n >= 4 and u.hplace <= 3 then r.top3 = (r.top3 or 0) + 1 end
+                r.matches = r.matches + 1
+                r.kills = r.kills + (p.kills or 0)
+                r.deaths = r.deaths + (p.deaths or 0)
+                if u.hplace == 1 then
+                    r.wins = r.wins + 1
+                    r.streak = (r.streak or 0) + 1
+                    r.best_streak = math.max(r.best_streak or 0, r.streak)
+                else
+                    r.losses = r.losses + 1
+                    r.streak = 0
+                end
+                changes[p.name] = math.floor(new - old + 0.5)
+                breakdown[p.name] = { place = place, kills = kills, kc = kc, entry = entry, hplace = u.hplace, n = n,
+                                      protected = protected }
+            end
+        end
+    end
+    SaveRatings()
+    return units, isTeams, changes, breakdown
+end
+
+--------------------------------------------------------------------------------
+-- LIVE RP (2026-11-29): during a BR, project what this player would get if the match
+-- ended now, and write it to live.txt for the in-match HUD (LeaderboardUI draws it).
+--   live|<rp>|<pos>|<delta>|<hplace>|<n>|<kills>|<placeRP>|<killRP>|<entry>|<alive 0/1>|<rated 0/1>
+-- Squads = real-player squads only (bots never count). Alive squad -> worst case
+-- place = number of real squads still alive; once wiped, the place is locked in.
+--------------------------------------------------------------------------------
+local LIVE_PATH = MOD_DIR .. "live.txt"
+local LiveLast, LiveAt = nil, 0
+local function WriteLive(line)
+    if line == LiveLast then return end
+    LiveLast = line
+    local f = io.open(LIVE_PATH, "w")
+    if f then f:write(line); f:close() end
+end
+local function LiveOff() WriteLive("off") end
+
+local function LiveTick(gs)
+    if os.clock() < LiveAt then return end
+    LiveAt = os.clock() + 1.0
+    if not (M and M.snapshot and M.snapshot.br) then LiveOff() return end
+    local me = MyName()
+    if not me then return end
+    -- squads: team -> { human = bool, alive = bool, mine = bool }
+    local squads, order = {}, {}
+    for _, r in ipairs(M.roster or {}) do       -- built once per tick by Tick()
+        local t = r.team
+        if not (t ~= nil and SPECTATOR_TEAMS[t]) then
+            local key = t ~= nil and tostring(t) or ("solo:" .. r.name)
+            local q = squads[key]
+            if not q then q = { human = false, alive = false, mine = false }; squads[key] = q; table.insert(order, key) end
+            if INCLUDE_BOTS or not r.bot then q.human = true end
+            if r.alive then q.alive = true end
+            if r.name == me then q.mine = true end
+        end
+    end
+    local n, alive, mine = 0, 0, nil
+    for _, key in ipairs(order) do
+        local q = squads[key]
+        if q.human then
+            n = n + 1
+            if q.alive then alive = alive + 1 end
+            if q.mine then mine = q end
+        end
+    end
+    if not mine then LiveOff() return end
+    M.live_n = math.max(M.live_n or 0, n)             -- squads that left still count as beaten
+    n = M.live_n
+    local hplace
+    if mine.alive then
+        hplace = math.max(1, alive)
+        M.live_locked = nil
+    else
+        M.live_locked = M.live_locked or math.max(1, alive + 1)
+        hplace = M.live_locked
+    end
+    local function PlaceRP(h)
+        if n > 1 and h == n then return 0 end
+        if PLACE_RP[h] then return PLACE_RP[h] end
+        if h <= math.ceil(n / 2) then return TOP_HALF_RP end
+        return 0
+    end
+    local function KillValue(h)
+        if KILL_RP[h] then return KILL_RP[h] end
+        if h <= math.ceil(n / 2) then return KILL_RP_TOP_HALF end
+        return KILL_RP_REST
+    end
+    local kills = 0
+    if TEST then
+        for _, p in ipairs(M.snapshot.players) do if p.name == me then kills = p.kills_incl_bots or 0 end end
+    else
+        kills = (M.kd and M.kd[me] and M.kd[me].k) or 0
+    end
+    local r = Ratings["name:" .. OX.Lower(me)]
+    local rp = r and r.rating or START_RATING
+    if not M.live_pos then Sorted(); M.live_pos = (r and RankPos[r.key]) or 0 end
+    local idx = GameRank(rp, M.live_pos > 0 and M.live_pos or nil)
+    local entry = ENTRY_COST[idx + 1] or 0
+    local placeRP = PlaceRP(hplace)
+    local kc = math.min(KILL_CAP, kills)
+    local killRP = kc * KillValue(hplace)
+    local delta = math.max(0, rp + placeRP + killRP - entry) - rp
+    if r and (r.protect or 0) > 0 and rp + delta < (r.floor or 0) then delta = (r.floor or 0) - rp end
+    local rated = (n >= 2) and 1 or 0
+    WriteLive(string.format("live|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d", math.floor(rp + 0.5), M.live_pos,
+        math.floor(delta + 0.5), hplace, n, kills, placeRP, killRP, entry, mine.alive and 1 or 0, rated))
+end
+
+--------------------------------------------------------------------------------
+-- Match tracking
+--------------------------------------------------------------------------------
+local Last = nil   -- summary of the last recorded match
+
+local function NewMatch(gs)
+    M = { gs_addr = OX.Addr(gs), started = nil, was_in_progress = false, written = false,
+          phases = {}, last_phase = "", snapshot = nil, team_last_alive = {} }
+end
+
+local function Finish(reason)
+    if not M or M.written or not M.snapshot or not M.was_in_progress then return end
+    M.written = true
+    local s = M.snapshot
+    local ended = os.time()
+    local duration = M.started and (ended - M.started) or 0
+
+    local units, isTeams, changes, breakdown = nil, nil, nil, nil
+    if RANKED_BR_ONLY and not s.br then
+        units, isTeams = Placements(s)
+        Log("Not rated: not a battle royale match (world " .. tostring(s.world) .. ").")
+    elseif duration >= MIN_MATCH_SECONDS then
+        for _, p in ipairs(s.players) do
+            local r = Ratings[RKey(p)]
+            p.old_rating = r and r.rating or START_RATING
+            p.old_pos = r and RankPos[r.key] or nil
+        end
+        units, isTeams, changes, breakdown = UpdateRatings(s)
+    else
+        Log("Not rated: match lasted " .. duration .. "s (< " .. MIN_MATCH_SECONDS .. "s).")
+    end
+
+    for _, p in ipairs(s.players) do
+        p.rating_change = changes and changes[p.name] or nil
+        p.rating_breakdown = breakdown and breakdown[p.name] or nil
+    end
+
+    local rec = {
+        format = 1, reason = reason,
+        started = M.started and os.date("!%Y-%m-%dT%H:%M:%SZ", M.started) or nil,
+        ended = os.date("!%Y-%m-%dT%H:%M:%SZ", ended), duration_s = duration,
+        map = s.map, world = s.world, battle_royale = s.br, experience = s.experience, final_match_state = s.match_state,
+        reporter_is_host = s.host, mode = isTeams and "teams" or "ffa", rated = changes ~= nil,
+        placements = {}, team_scores = s.team_scores, player_scores = s.player_scores,
+        players = s.players, phases = M.phases,
+    }
+    if units then
+        for _, u in ipairs(units) do
+            local names = {}
+            for _, p in ipairs(u.members) do table.insert(names, p.name) end
+            table.insert(rec.placements, { place = u.place, unit = u.key, score = u.score, official = u.official, players = names })
+        end
+    end
+
+    local safeMap = (s.map or "map"):gsub("[^%w_%-]", "_")
+    local path = OUT_DIR .. os.date("%Y%m%d_%H%M%S", ended) .. "_" .. safeMap .. ".json"
+    local f = io.open(path, "w")
+    if f then f:write(OX.Json(rec)); f:write("\n"); f:close(); Log("Match saved: " .. path)
+    else Log("ERROR: cannot write " .. path) end
+
+    -- Short summary for !last and an end-of-match chat line.
+    local summary
+    if units and #units > 0 then
+        local top = units[1]
+        local names = {}
+        for _, p in ipairs(top.members) do table.insert(names, p.name) end
+        local who = table.concat(names, " + ")
+        if s.br then
+            summary = string.format("%s won BR on %s (%d squads)", who, s.map, #units)
+        elseif isTeams then
+            summary = string.format("%s won on %s (%s pts)", who, s.map, tostring(top.score))
+        else
+            summary = string.format("%s won FFA on %s (%s pts)", who, s.map, tostring(top.score))
+        end
+    else
+        summary = string.format("Match on %s recorded (%ds, unrated)", s.map, duration)
+    end
+    Last = summary
+    Say((TEST and "[TEST MODE] " or "") .. summary)
+
+    -- OX Pass feed: one line per real player. OXPass (separate mod) turns these into XP.
+    -- time | match_id | name | place | squads | kills | deaths | won | br | duration_s
+    -- Unrated matches (e.g. you + bots) still feed the pass; kill XP is real-player kills only.
+    local feedUnits = units
+    if not feedUnits then pcall(function() feedUnits = Placements(s) end) end
+    if feedUnits and #feedUnits > 0 and duration >= MIN_MATCH_SECONDS then
+        units = units or feedUnits
+        local placeOf, fieldSize = {}, #feedUnits
+        for _, u in ipairs(feedUnits) do for _, m in ipairs(u.members) do placeOf[m.name] = u.place end end
+        -- places are the game's official BR numbers (bot squads included), so the field
+        -- size for "top half / top 3" must count every squad, not just rated ones
+        local allUnits = nil
+        pcall(function() allUnits = Placements(s) end)
+        if allUnits then
+            fieldSize = math.max(fieldSize, #allUnits)
+            for _, u in ipairs(allUnits) do if (u.place or 0) > fieldSize then fieldSize = u.place end end
+        end
+        local ev = io.open(MOD_DIR .. "xp_events.txt", "a")
+        if ev then
+            local mid = os.date("%Y%m%d_%H%M%S", ended)
+            for _, p in ipairs(s.players) do
+                if not p.bot and placeOf[p.name] then
+                    -- pass XP: real-player kills only, even in test mode (test mode rates bot
+                    -- kills for the TEST leaderboard; they must never turn into real XP)
+                    local xk = p.kills or 0
+                    if TEST then xk = (M and M.kd and M.kd[p.name] and M.kd[p.name].k) or 0 end
+                    ev:write(string.format("%d | %s | %s | %d | %d | %d | %d | %s | %s | %d" .. string.char(10), ended, mid, p.name,
+                        placeOf[p.name], fieldSize, xk, p.deaths or 0, placeOf[p.name] == 1 and "1" or "0",
+                        s.br and "1" or "0", duration))
+                end
+            end
+            ev:close()
+        end
+    end
+
+    -- Per-player result (placement, rating change, new tier, rank-up). Only visible
+    -- while still in the match world, which is the "match_ended" path.
+    if changes and units then
+        local placeOf = {}
+        for _, u in ipairs(units) do for _, m in ipairs(u.members) do placeOf[m.name] = u.place end end
+        local pos = {}
+        for i, r in ipairs(Sorted()) do pos[r.name] = i end
+        local lines = {}
+        for _, p in ipairs(s.players) do
+            local r = Ratings[RKey(p)]
+            local d = changes[p.name]
+            if r and d and not p.bot then
+                local newT, oldT = TierOf(r), Tier(p.old_rating or START_RATING, p.old_pos)
+                local up = (newT ~= oldT) and ((r.rating > (p.old_rating or 0)) and "  RANK UP!" or "  rank down") or ""
+                local b = breakdown and breakdown[p.name]
+                local parts = ""
+                if b then
+                    parts = string.format(" (place +%d, kills +%d%s%s)", b.place, b.kills,
+                        b.entry > 0 and (", entry -" .. b.entry) or "", b.protected and ", protected" or "")
+                end
+                table.insert(lines, { place = b and b.hplace or 99, text = string.format(
+                    "%s: #%s of %s  %s%d RP%s -> %d RP %s  (LB #%d)%s", p.name, tostring(b and b.hplace or "?"),
+                    tostring(b and b.n or "?"), d >= 0 and "+" or "", d, parts, math.floor(r.rating + 0.5), newT,
+                    pos[r.name] or 0, up) })
+            end
+        end
+        table.sort(lines, function(a, b) return a.place < b.place end)
+        for i = 1, math.min(8, #lines) do Say(lines[i].text) end
+
+        -- Discord feed (OXDiscord tails this): one "match" line, then one "p" line per player.
+        -- match|time|map|squads|winner|test        p|time|name|place|of|delta|rp|tier|kills|move
+        local ff = io.open(MOD_DIR .. "feed.txt", "a")
+        if ff then
+            local function clean(x) return (tostring(x or ""):gsub("[|%c]", "/")) end
+            local winners = {}
+            for _, u in ipairs(units) do if u.hplace == 1 then for _, m in ipairs(u.members) do table.insert(winners, m.name) end end end
+            ff:write(table.concat({ "match", ended, clean(s.map), #units, clean(table.concat(winners, " + ")), TEST and 1 or 0 }, "|") .. string.char(10))
+            for _, p in ipairs(s.players) do
+                local r = Ratings[RKey(p)]
+                local b = breakdown and breakdown[p.name]
+                if r and b and not p.bot then
+                    local newT, oldT = TierOf(r), Tier(p.old_rating or START_RATING, p.old_pos)
+                    local move = (newT ~= oldT) and ((r.rating > (p.old_rating or 0)) and "up" or "down") or ""
+                    ff:write(table.concat({ "p", ended, clean(p.name), b.hplace, b.n, changes[p.name] or 0,
+                        math.floor(r.rating + 0.5), clean(newT), p.kills or 0, move }, "|") .. string.char(10))
+                end
+            end
+            ff:close()
+        end
+    end
+end
+
+-- OX Pass level + perks (latest title / badge) for the welcome line.
+local function PassPerks(name)
+    local f = io.open(MOD_DIR .. "../OXPass/pass.txt", "r")
+    if not f then return nil end
+    local want, lv = OX.Lower(name), nil
+    for line in f:lines() do
+        local n, xp = line:match("^%s*(.-)%s*|%s*(%d+)")
+        if n and line:sub(1, 1) ~= "#" and OX.Lower(n) == want then lv = math.min(50, 1 + math.floor(tonumber(xp) / 1000)) end
+    end
+    f:close()
+    if not lv then return nil end
+    local perks = { level = lv }
+    local rf = io.open(MOD_DIR .. "../OXPass/rewards.txt", "r")
+    if rf then
+        for line in rf:lines() do
+            local rl, typ, val = line:match("^%s*(%d+)%s*|%s*(%a+)%s*|%s*(.-)%s*$")
+            rl = tonumber(rl)
+            if rl and rl <= lv then perks[OX.Lower(typ)] = val end
+        end
+        rf:close()
+    end
+    return perks
+end
+
+local function Welcome(name)
+    local r = Ratings["name:" .. OX.Lower(name)]
+    local pk = PassPerks(name)
+    local passTxt = pk and (" | OX Pass Lv " .. pk.level) or ""
+    local who = (pk and pk.badge and ("[" .. pk.badge .. "] ") or "") .. name .. (pk and pk.title and (" (" .. pk.title .. ")") or "")
+    name = who
+    if not r then return "Welcome " .. name .. " - unranked, play BR to get a rank" .. passTxt end
+    local pos = 0
+    for i, x in ipairs(Sorted()) do if x == r then pos = i break end end
+    return string.format("Welcome %s - %s, %d RP (#%d)%s", name, TierOf(r), math.floor(r.rating + 0.5), pos, passTxt)
+end
+
+local function Tick()
+    local gs = OX.GetGameState()
+    if not OX.InMatch(gs) and OX_MenuRefreshAt and os.clock() >= OX_MenuRefreshAt then
+        OX_MenuRefreshAt = nil
+        local changed = 0
+        local ok, err = pcall(function()
+            changed = OX_UpdateNewsCardWidgets() or 0     -- (no object-walk fallback any more)
+        end)
+        if not ok then Log("LB: auto refresh error " .. tostring(err)) end
+        -- Menu may not be built yet (loading / title screen): retry every 10s, up to 12 tries.
+        OX_MenuRefreshTries = (OX_MenuRefreshTries or 0) + 1
+        if changed == 0 and OX_MenuRefreshTries < 12 then
+            OX_MenuRefreshAt = os.clock() + 10
+        else
+            Log("LB: auto refresh done (changed " .. tostring(changed) .. ", tries " .. OX_MenuRefreshTries .. ")")
+            OX_MenuRefreshTries = 0
+        end
+    end
+    if not OX.InMatch(gs) then
+        LiveOff()
+        if M then
+            Finish("left_match"); M = nil
+            OX_MenuRefreshAt = os.clock() + 8
+        end
+        return
+    end
+    if not M or M.gs_addr ~= OX.Addr(gs) then
+        if M then Finish("new_match") end
+        NewMatch(gs)
+    end
+
+    -- Welcome each real player once per match with their rank + OX Pass level (host only).
+    if OX.IsHost(gs) then
+        M.greeted = M.greeted or {}
+        for _, ps in ipairs(OX.PlayerStates(gs)) do
+            if not OX.PSIsBot(ps) then
+                local name = OX.PSName(ps)
+                if name ~= "" and not M.greeted[name] then
+                    M.greeted[name] = true
+                    pcall(function() Say(Welcome(name)) end)
+                end
+            end
+        end
+    end
+
+    local tag, ms, inprog = Phase(gs)
+    local key = tag .. " | " .. ms .. " | " .. tostring(inprog)
+    if key ~= M.last_phase then
+        M.last_phase = key
+        table.insert(M.phases, { t = os.time(), experience = tag, match_state = ms, in_progress = inprog })
+        Log("Phase: " .. key)
+    end
+
+    if inprog then
+        if not M.named then M.named = true; pcall(MyName) end
+        if not M.was_in_progress then
+            M.was_in_progress = true
+            M.started = os.time()
+            Log("Match started on " .. MapName(gs))
+        end
+        M.kd = M.kd or {}; M.alive = M.alive or {}; M.hc = M.hc or {}
+        -- PERF (2026-11-29): one pass over the players per tick. Name / bot / team are read
+        -- once per match per player (team refreshed every ~20 s) instead of 3x per tick.
+        M.pinfo = M.pinfo or {}
+        M.ticks = M.ticks or 0
+        local refreshTeams = (M.ticks % 10 == 0)
+        local roster = {}
+        for _, ps in ipairs(OX.PlayerStates(gs)) do
+            local a = OX.Addr(ps)
+            local info = M.pinfo[a]
+            if not info or info.name == "" then
+                info = { name = OX.PSName(ps), bot = OX.PSIsBot(ps), team = OX.PSTeam(ps) }
+                M.pinfo[a] = info
+            elseif refreshTeams then
+                info.team = OX.PSTeam(ps)
+            end
+            local pawn = OX.Prop(ps, "PawnPrivate")
+            local hc = OX.Valid(pawn) and OX.Prop(pawn, "HealthComponent") or nil
+            if OX.Valid(hc) then M.hc[a] = hc else hc = M.hc[a] end
+            local ds = nil
+            if OX.Valid(hc) then pcall(function() ds = hc.DeathInfo.DeathState end) end
+            local alive = OX.Valid(pawn) and (ds == nil or ds == 0)
+            if M.alive[a] == true and not alive and not info.bot then
+                local killer = ResolveKiller(hc)
+                if killer and not OX.PSIsBot(killer) and OX.Addr(killer) ~= a then
+                    local kn, vn = OX.PSName(killer), info.name
+                    M.kd[kn] = M.kd[kn] or { k = 0, d = 0 }; M.kd[kn].k = M.kd[kn].k + 1
+                    M.kd[vn] = M.kd[vn] or { k = 0, d = 0 }; M.kd[vn].d = M.kd[vn].d + 1
+                    Log("PvP kill: " .. kn .. " -> " .. vn)
+                end
+            end
+            M.alive[a] = alive
+            table.insert(roster, { ps = ps, name = info.name, bot = info.bot, team = info.team, alive = alive })
+        end
+        M.roster = roster
+        local now = os.time()
+        for _, r in ipairs(roster) do
+            local t = r.team ~= nil and tostring(r.team) or ("solo:" .. r.name)
+            if r.alive then M.team_last_alive[t] = now
+            elseif M.team_last_alive[t] == nil then M.team_last_alive[t] = M.started or now end
+        end
+        M.ticks = M.ticks + 1
+        -- PERF (2026-11-30): the safety snapshot read all 24 players' stats in one frame every
+        -- 10 s (12-18 ms spikes, log 02:54-03:02). Now 4 players are refreshed per 2 s tick
+        -- (all 24 every 12 s) and the snapshot is built from that cache. Match end: fresh read.
+        M.statCache = M.statCache or {}
+        local pss = OX.PlayerStates(gs)
+        if #pss > 0 then
+            M.statCursor = M.statCursor or 0
+            for _ = 1, math.min(4, #pss) do
+                M.statCursor = M.statCursor % #pss + 1
+                local ps = pss[M.statCursor]
+                M.statCache[OX.Addr(ps)] = ReadStats(ps)
+            end
+        end
+        local tS = os.clock()
+        -- backup snapshot every 30 s (was 10 s: 11-16 ms each, log 04:16-04:19); match end reads fresh
+        if M.snapshot == nil or M.ticks % 15 == 0 then M.snapshot = Snapshot(gs, true) end
+        local tL = os.clock()
+        local okl, errl = pcall(LiveTick, gs)
+        local tE = os.clock()
+        -- PROFILE (2026-11-30): name the slow part of a slow tick (22-26 ms every 10 s, 03:3x)
+        if (tE - (M.tickStart or tS)) > 0.010 and os.clock() - (M.profAt or -100) > 30 then
+            M.profAt = os.clock()
+            Log(string.format("slow tick: players+kills %.1f ms, snapshot %.1f ms, live HUD %.1f ms",
+                (tS - (M.tickStart or tS)) * 1000, (tL - tS) * 1000, (tE - tL) * 1000))
+        end
+        if not okl then Log("live HUD error: " .. tostring(errl)); LiveAt = os.clock() + 10 end
+    elseif M.was_in_progress and not M.written then
+        M.snapshot = Snapshot(gs)
+        LiveOff()
+        Finish("match_ended")
+    end
+end
+
+--------------------------------------------------------------------------------
+-- Chat commands
+--------------------------------------------------------------------------------
+local LastCmdTime = 0
+
+--------------------------------------------------------------------------------
+-- Staff tools (2026-11-29). Allowed: the host typing locally, or a name in admins.txt
+-- (only the host's game acts, so admins must be in the host's lobby/match).
+-- Every change goes to admin_log.txt (who / what / before -> after).
+--   !rp add|remove|set <name> <amount>   !rpdel <name>   !rpreset <name>
+--   !admin add|del <name>   !admins
+--------------------------------------------------------------------------------
+local ADMINS_PATH = MOD_DIR .. "admins.txt"
+local AUDIT_PATH = MOD_DIR .. "admin_log.txt"
+local function Admins()
+    local set = {}
+    local f = io.open(ADMINS_PATH, "r")
+    if f then
+        for line in f:lines() do
+            local n = OX.Trim(line)
+            if n ~= "" and n:sub(1, 1) ~= "#" then set[OX.Lower(n)] = n end
+        end
+        f:close()
+    end
+    return set
+end
+local function SaveAdmins(set)
+    local f = io.open(ADMINS_PATH, "w")
+    if not f then return end
+    f:write("# OX admins: one player name per line (can use !rp / !xp staff commands in the host's game)" .. string.char(10))
+    for _, n in pairs(set) do f:write(n .. string.char(10)) end
+    f:close()
+end
+local function IsAdmin(sender, isLocal)
+    if isLocal and OX.IsHost() then return true end
+    return Admins()[OX.Lower(sender or "")] ~= nil and OX.IsHost()
+end
+local function Audit(who, what)
+    local f = io.open(AUDIT_PATH, "a")
+    if f then f:write(os.date("%Y-%m-%d %H:%M:%S") .. "  " .. who .. "  " .. what .. string.char(10)); f:close() end
+    Log("ADMIN " .. who .. ": " .. what)
+end
+-- "<name with spaces> <number>" -> row, amount
+local function NameAndAmount(rest)
+    local name, num = OX.Trim(rest):match("^(.-)%s+(%-?%d+)$")
+    if not name then return nil, nil, "Usage: <name> <amount>" end
+    local list = {}
+    for _, r in pairs(Ratings) do table.insert(list, r) end
+    local hit, err = OX.Resolve(list, name)
+    return hit, tonumber(num), err
+end
+local function FindRow(name)
+    local list = {}
+    for _, r in pairs(Ratings) do table.insert(list, r) end
+    return OX.Resolve(list, name)
+end
+
+local function AdminCommand(cmd, rest, sender, isLocal)
+    local who = isLocal and "host" or sender
+    if cmd == "admins" then
+        local names = {}
+        for _, n in pairs(Admins()) do table.insert(names, n) end
+        Say(#names > 0 and ("Admins: " .. table.concat(names, ", ")) or "No admins yet (host: !admin add <name>)")
+        return true
+    end
+    if cmd == "admin" then
+        if not (isLocal and OX.IsHost()) then return true end          -- only the host manages admins
+        local verb, name = rest:match("^(%a+)%s+(.+)$")
+        if not verb then Say("Usage: !admin add|del <name>") return true end
+        local set = Admins()
+        name = OX.Trim(name)
+        if OX.Lower(verb) == "add" then set[OX.Lower(name)] = name else set[OX.Lower(name)] = nil end
+        SaveAdmins(set)
+        Audit(who, "admin " .. OX.Lower(verb) .. " " .. name)
+        Say((OX.Lower(verb) == "add" and "Admin added: " or "Admin removed: ") .. name)
+        return true
+    end
+    if cmd ~= "rp" and cmd ~= "rpdel" and cmd ~= "rpreset" then return false end
+    if not IsAdmin(sender, isLocal) then return true end
+    if cmd == "rp" then
+        local verb, args = rest:match("^(%a+)%s+(.+)$")
+        verb = OX.Lower(verb or "")
+        if verb ~= "add" and verb ~= "remove" and verb ~= "set" then Say("Usage: !rp add|remove|set <name> <amount>") return true end
+        local r, n, err = NameAndAmount(args)
+        if not r then Say(err) return true end
+        local before = math.floor(r.rating + 0.5)
+        if verb == "add" then r.rating = r.rating + n
+        elseif verb == "remove" then r.rating = r.rating - n
+        else r.rating = n end
+        r.rating = math.max(0, r.rating)
+        r.peak = math.max(r.peak or r.rating, r.rating)
+        SaveRatings()
+        Audit(who, string.format("rp %s %s %d (%d -> %d)", verb, r.name, n, before, math.floor(r.rating + 0.5)))
+        Say(string.format("%s: %d -> %d RP (%s)", r.name, before, math.floor(r.rating + 0.5), TierOf(r)))
+    elseif cmd == "rpdel" then
+        local r, err = FindRow(rest)
+        if not r then Say(err) return true end
+        Ratings[r.key] = nil
+        SaveRatings()
+        Audit(who, string.format("rpdel %s (had %d RP, %dW-%dL)", r.name, math.floor(r.rating + 0.5), r.wins, r.losses))
+        Say(r.name .. " removed from the leaderboard")
+    elseif cmd == "rpreset" then
+        local r, err = FindRow(rest)
+        if not r then Say(err) return true end
+        local before = math.floor(r.rating + 0.5)
+        r.rating, r.peak, r.matches, r.wins, r.losses, r.draws, r.kills, r.deaths = 0, 0, 0, 0, 0, 0, 0, 0
+        r.streak, r.best_streak, r.top3, r.protect, r.floor = 0, 0, 0, 0, 0
+        SaveRatings()
+        Audit(who, string.format("rpreset %s (had %d RP)", r.name, before))
+        Say(r.name .. " reset to 0 RP")
+    end
+    return true
+end
+
+local function OnCommand(text, sender, isLocal)
+    local cmd, rest = text:match("^!(%a+)%s*(.*)$")
+    if not cmd then return end
+    cmd = OX.Lower(cmd)
+    if cmd == "rp" or cmd == "rpdel" or cmd == "rpreset" or cmd == "admin" or cmd == "admins" then
+        if not OX.IsHost() then return end
+        local ok, err = pcall(AdminCommand, cmd, rest, sender, isLocal)
+        if not ok then Log("admin error: " .. tostring(err)) end
+        return
+    end
+    if cmd == "resetstats" then
+        if not isLocal or not OX.IsHost() then return end
+        local stamp = os.date("%Y%m%d_%H%M%S")
+        os.rename(RATINGS_PATH, MOD_DIR .. "ratings-archive-" .. stamp .. ".txt")
+        Ratings = {}
+        SaveRatings()
+        Say("Leaderboard reset. Old stats archived (ratings-archive-" .. stamp .. ".txt)")
+        return
+    end
+    if cmd == "lb" or cmd == "leaderboard" then
+        if isLocal and OX_ShowLeaderboard then OX_ShowLeaderboard() end
+        return
+    end
+    if cmd == "testmode" then
+        if not isLocal or not OX.IsHost() then return end
+        local on = OX.Lower(OX.Trim(rest)) ~= "off"
+        if on then local f = io.open(TEST_FLAG, "w"); if f then f:write("on"); f:close() end
+        else os.remove(TEST_FLAG) end
+        ApplyTestMode(on)
+        LoadRatings()
+        Say(on and "TEST MODE ON: bot matches are rated into ratings-test.txt (real ranks untouched)"
+            or "Test mode off: real ranked again")
+        return
+    end
+    if cmd ~= "top" and cmd ~= "rank" and cmd ~= "last" then return end
+    -- Only the host answers (so there is one reply), and not more than once per 2s.
+    if not OX.IsHost() and not isLocal then return end
+    if os.time() - LastCmdTime < 2 then return end
+    LastCmdTime = os.time()
+
+    if cmd == "last" then Say(Last or "No match recorded yet this session.") return end
+
+    local list = Sorted()
+    if cmd == "top" then
+        if #list == 0 then Say("Leaderboard is empty - finish a match first.") return end
+        for i = 1, math.min(5, #list) do
+            local r = list[i]
+            local kd = r.deaths > 0 and r.kills / r.deaths or r.kills
+            Say(string.format("%d. %s %d RP %s (%dW-%dL, K/D %.2f)", i, r.name, math.floor(r.rating + 0.5), TierOf(r),
+                r.wins, r.losses, kd))
+        end
+        return
+    end
+
+    -- !rank [name]
+    local q = OX.Trim(rest)
+    if q == "" then q = sender end
+    local entries = {}
+    for i, r in ipairs(list) do table.insert(entries, { name = r.name, r = r, pos = i }) end
+    local hit, err = OX.Resolve(entries, q)
+    if not hit then Say(err) return end
+    local r = hit.r
+    local kd = r.deaths > 0 and r.kills / r.deaths or r.kills
+    Say(string.format("%s: %d RP %s%s, #%d of %d, %dW-%dL, top3 %d, K/D %.2f (%dK %dD), peak %d, streak %d",
+        r.name, math.floor(r.rating + 0.5), TierOf(r), (r.protect or 0) > 0 and (" (protected " .. r.protect .. ")") or "",
+        hit.pos, #list, r.wins, r.losses, r.top3 or 0, kd, r.kills, r.deaths, math.floor((r.peak or r.rating) + 0.5),
+        r.streak or 0))
+end
+
+local PollChat = OX.ChatPoller(OnCommand)
+
+--------------------------------------------------------------------------------
+-- Loop
+--------------------------------------------------------------------------------
+LoadRatings()
+
+OX.GameLoop(POLL_MS, function()
+    local ok, err = pcall(function()
+        local t0 = os.clock()
+        PollChat()
+        if M then M.tickStart = os.clock(); M.chatMs = (M.tickStart - t0) * 1000 end
+        Tick()
+    end)
+    if not ok then Log("ERROR: " .. tostring(err)) end
+end)
+
+RegisterKeyBind(Key.F8, function()
+    ExecuteInGameThread(function()
+        local gs = OX.GetGameState()
+        if not OX.InMatch(gs) then Log("F8: not in a match") return end
+        Log("F8 snapshot:\n" .. OX.Json(Snapshot(gs)))
+    end)
+end)
+
+local function DescribeLB(label, vm)
+    if not OX.Valid(vm) then Log("  " .. label .. ": none") return end
+    local n = 0
+    pcall(function() n = vm.LeaderboardEntries:GetArrayNum() end)
+    Log(string.format("  %s: %s entries=%d NumLeaderboardEntries=%s name='%s' local=%s", label, OX.ClassName(vm), n,
+        tostring(OX.Prop(vm, "NumLeaderboardEntries")), OX.Str(OX.Prop(vm, "DisplayName")),
+        tostring(OX.Valid(OX.Prop(vm, "LocalPlayerEntry")))))
+    local i = 0
+    OX.EachObj(OX.Prop(vm, "LeaderboardEntries"), function(e)
+        i = i + 1
+        if i > 5 then return end
+        local spv = OX.Prop(e, "SocialPlayerVM")
+        local pvm = spv and OX.Prop(spv, "PlayerVM")
+        Log(string.format("    #%s %s social=%s name='%s' score=%s", tostring(OX.Prop(e, "LeaderboardPosition")),
+            OX.ClassName(e), OX.ClassName(spv), OX.Str(pvm and OX.Prop(pvm, "UserName")), tostring(OX.Prop(e, "Score"))))
+    end)
+end
+
+--------------------------------------------------------------------------------
+-- In-game leaderboard: fill the game's own (now empty) Ranked leaderboard with
+-- our ratings and open its screen (/Game/UI/MainMenu/Career/Leaderboard/WBP_S_Leaderboards).
+--------------------------------------------------------------------------------
+
+local LBCrumbs = {}
+local function LBCrumb(w) if not LBCrumbs[w] then LBCrumbs[w] = true; Log("LB step: " .. w) end end
+
+local LBSub = nil
+local function LeaderboardSubsystem()
+    if OX.Valid(LBSub) then return LBSub end
+    for _, f in ipairs(OX.FindByClassSubstring({ "portalwarsuileaderboardsubsystem" })) do LBSub = f.obj end
+    return LBSub
+end
+
+local function NewObj(classPath, outer)
+    local cls = StaticFindObject(classPath)
+    if not OX.Valid(cls) then error("class not found: " .. classPath) end
+    return StaticConstructObject(cls, outer)
+end
+
+local function FillGameLeaderboard(maxRows)
+    LBCrumb("find subsystem")
+    local sub = LeaderboardSubsystem()
+    if not sub then Log("LB: leaderboard subsystem not found") return 0 end
+    local vm = OX.Prop(sub, "RankedLeaderboardVM")
+    if not OX.Valid(vm) then Log("LB: no ranked leaderboard VM") return 0 end
+
+    local list = Sorted()
+    local n = math.min(maxRows, #list)
+    local entries = vm.LeaderboardEntries
+    LBCrumb("clear entries")
+    pcall(function() entries:Empty() end)
+
+    for i = 1, n do
+        local r = list[i]
+        LBCrumb("construct entry objects")
+        local e = NewObj("/Script/PortalWarsUI.PortalWarsUIRankedLeaderboardEntryViewModel", vm)
+        local social = NewObj("/Script/PortalWarsUI.PortalWarsUITestLeaderboardSocialPlayerViewModel", e)
+        local pvm = NewObj("/Script/PortalWarsUI.PortalWarsUIPlayerViewModel", social)
+        LBCrumb("set player fields")
+        pvm.UserName = FText(r.name)
+        pvm.PlatformUserName = FText(r.name)
+        pvm.bIsABot = r.bot == true
+        social.PlayerVM = pvm
+        e.SocialPlayerVM = social
+        e.LeaderboardPosition = i
+        LBCrumb("set rank fields")
+        local rankIdx, div, label = GameRank(r.rating, i)
+        e.bHasUserRank = true
+        e.UserRank.TotalRankPoints = math.floor(r.rating + 0.5)
+        e.UserRank.Rank = rankIdx
+        e.UserRank.Division = div
+        e.RankDefinition.Rank = rankIdx
+        e.RankDefinition.DivisionIndex = div
+        e.RankDefinition.DisplayName = FText(label)
+        e.RankDefinition.MinRankPoints = rankIdx * RP_TIER
+        e.RankDefinition.MaxRankPoints = (rankIdx + 1) * RP_TIER - 1
+        LBCrumb("append entry")
+        entries[i] = e
+    end
+    LBCrumb("set totals")
+    vm.NumLeaderboardEntries = n
+    vm.DisplayName = FText("OX Battle Royale Ranked")
+    Log("LB: filled game leaderboard with " .. n .. " rows (array now " .. entries:GetArrayNum() .. ")")
+    return n
+end
+
+local function OpenLeaderboardScreen()
+    LBCrumb("find scene class")
+    local path = "/Game/UI/MainMenu/Career/Leaderboard/WBP_S_Leaderboards.WBP_S_Leaderboards_C"
+    local cls = StaticFindObject(path)
+    if not OX.Valid(cls) then
+        LBCrumb("load scene class")
+        pcall(function() LoadAsset("/Game/UI/MainMenu/Career/Leaderboard/WBP_S_Leaderboards") end)
+        cls = StaticFindObject(path)
+    end
+    if not OX.Valid(cls) then Log("LB: leaderboard screen class not found") return false end
+    local pc = OX.LocalPC()
+    if not pc then Log("LB: no player controller") return false end
+    LBCrumb("open scene")
+    local helpers = StaticFindObject("/Script/UI1047.Default__UI1047Helpers")
+    -- Scenes must be opened on a layer, or they exist but are never drawn.
+    local init = { SceneLayerTag = { TagName = FName("UI.Scene.Layer.Main") } }
+    -- Preferred: the PC's own UUI1047SceneManager component.
+    local opened = false
+    for _, f in ipairs(OX.FindByClassSubstring({ "ui1047scenemanager" })) do
+        local owner = OX.Call(f.obj, "GetOwner")
+        Log("LB: scene manager " .. f.class .. " owner=" .. OX.ClassName(owner))
+        local hud = OX.Prop(pc, "MyHUD")
+        if not opened and (OX.Addr(owner) == OX.Addr(pc) or OX.Addr(owner) == OX.Addr(hud)) then
+            LBCrumb("open via scene manager")
+            local ok, err = pcall(function() f.obj:OpenScene(cls, init) end)
+            Log("LB: scene manager OpenScene ok=" .. tostring(ok) .. (ok and "" or (" err=" .. tostring(err))))
+            opened = ok
+        end
+    end
+    if not opened then
+        helpers:OpenScene(pc, cls, init)
+        Log("LB: opened via UI1047Helpers on UI.Scene.Layer.Main")
+    end
+    return true
+end
+
+-- The P2P build hides Career (and its Leaderboard) via FMainMenuTab.bHideFromNavigation.
+-- Exact class only (WBP_S_MainMenu_C, child of UPortalWarsMainMenuScene). Probing
+-- properties on every "*mainmenu*" object crashed the game (2026-11-28 17:10).
+local function MainMenuScene()
+    LBCrumb("find main menu scene")
+    for _, f in ipairs(OX.FindByClassSubstring({ "wbp_s_mainmenu_c" })) do
+        if OX.Lower(f.class) == "wbp_s_mainmenu_c" then return f.obj, f.class end
+    end
+    return nil
+end
+
+local function UnhideTabs(scene)
+    local unhidden = {}
+    pcall(function()
+        scene.MainMenuTabs:ForEach(function(_, e)
+            local tab = e:get()
+            local id = OX.Str(tab.TabId)
+            Log(string.format("LB: tab %s hidden=%s selectable=%s", id, tostring(tab.bHideFromNavigation), tostring(tab.bAllowSelection)))
+            local low = OX.Lower(id)
+            if low:find("career", 1, true) or low:find("leader", 1, true) then
+                tab.bHideFromNavigation = false
+                tab.bAllowSelection = true
+                table.insert(unhidden, id)
+            end
+        end)
+    end)
+    return unhidden
+end
+
+-- Tabs become nav buttons when the menu is constructed, so also unhide Career on the
+-- class default object: every main menu built afterwards (e.g. returning from a match)
+-- gets the button.
+local function UnhideCareerOnTemplate()
+    local cdo = StaticFindObject("/Game/UI/MainMenu/WBP_S_MainMenu.Default__WBP_S_MainMenu_C")
+    if not OX.Valid(cdo) then Log("LB: main menu template not loaded yet") return false end
+    LBCrumb("unhide on template")
+    local u = UnhideTabs(cdo)
+    Log("LB: template unhid: " .. table.concat(u, ", "))
+    return #u > 0
+end
+OX_UnhideCareerOnTemplate = UnhideCareerOnTemplate
+
+local function DescribeNav(scene)
+    local nav = OX.Prop(scene, "MenuNavigation")
+    if not OX.Valid(nav) then Log("LB: no MenuNavigation") return end
+    local box = OX.Prop(nav, "NavItemBox")
+    local n = -1
+    pcall(function() n = box:GetChildrenCount() end)
+    Log("LB: nav " .. OX.ClassName(nav) .. " items=" .. tostring(n))
+end
+
+local function OpenCareer()
+    UnhideCareerOnTemplate()
+    local scene, cls = MainMenuScene()
+    if not scene then Log("LB: main menu scene not found (open the main menu first)") return false end
+    Log("LB: main menu scene " .. cls .. " careerTab=" .. OX.Str(OX.Prop(scene, "CareerTabId")))
+    LBCrumb("read/unhide tabs")
+    local unhidden = UnhideTabs(scene)
+    Log("LB: unhid tabs: " .. table.concat(unhidden, ", "))
+    DescribeNav(scene)
+    LBCrumb("GoToCareerTab")
+    local ok, err = pcall(function() scene:GoToCareerTab() end)
+    Log("LB: GoToCareerTab ok=" .. tostring(ok) .. (ok and "" or (" err=" .. tostring(err))))
+
+    -- The P2P build never puts a page behind the Career tab. Open the Career hub into
+    -- the main menu's own stack ("MainMenu"), tagged as the Career tab.
+    -- DISABLED: OpenSceneInSameStack(CareerHub) crashed (null deref, 2026-11-28 17:18);
+    -- the hub needs a DataContext view model we don't build yet.
+    if true then return ok end
+    LBCrumb("load career hub")
+    local hubPath = "/Game/UI/MainMenu/Career/WBP_S_CareerHub.WBP_S_CareerHub_C"
+    local hub = StaticFindObject(hubPath)
+    if not OX.Valid(hub) then
+        pcall(function() LoadAsset("/Game/UI/MainMenu/Career/WBP_S_CareerHub") end)
+        hub = StaticFindObject(hubPath)
+    end
+    if not OX.Valid(hub) then Log("LB: career hub class not found") return ok end
+    LBCrumb("build tab init data")
+    local tabCls = StaticFindObject("/Script/UI1047.UI1047SceneStackTabbedSceneInitData")
+    local spec = StaticConstructObject(tabCls, scene)
+    spec.TabName = FName("Career")
+    spec.bSetTabActive = true
+    local init = {
+        SceneLayerTag = { TagName = FName("UI.Scene.Layer.Main") },
+        StackName = FName("MainMenu"),
+        SpecializedData = spec,
+    }
+    LBCrumb("OpenSceneInSameStack")
+    local helpers = StaticFindObject("/Script/UI1047.Default__UI1047Helpers")
+    local ok2, err2 = pcall(function() helpers:OpenSceneInSameStack(scene, hub, init) end)
+    Log("LB: opened Career hub in main menu stack ok=" .. tostring(ok2) .. (ok2 and "" or (" err=" .. tostring(err2))))
+    return ok or ok2
+end
+
+-- Main-menu news tile -> live BR leaderboard. UPortalWarsUINewsfeedEntryViewModel has
+-- Titles/ShortTexts/LongTexts, each FPortalWarsUINewsfeedTextData{Instance1..5}.
+local function SetNewsText(entry, field, text)
+    local t = FText(text)
+    pcall(function()
+        local d = entry[field]
+        d.Instance1 = t; d.Instance2 = t; d.Instance3 = t; d.Instance4 = t; d.Instance5 = t
+    end)
+end
+
+local function UpdateNewsLeaderboard()
+    LBCrumb("find news entries")
+    local entries = {}
+    for _, f in ipairs(OX.FindByClassSubstring({ "portalwarsuinewsfeedentryviewmodel" })) do
+        if OX.Lower(f.class) == "portalwarsuinewsfeedentryviewmodel" then table.insert(entries, f.obj) end
+    end
+    if #entries == 0 then Log("LB: no news tiles live (open the main menu)") return 0 end
+    local list = Sorted()
+    local short, long = {}, {}
+    for i = 1, math.min(5, #list) do
+        local r = list[i]
+        local _, _, label = GameRank(r.rating, i)
+        table.insert(short, string.format("%d. %s  %d", i, r.name, math.floor(r.rating + 0.5)))
+        table.insert(long, string.format("%d. %s  -  %d  (%s)  %dW", i, r.name, math.floor(r.rating + 0.5), label, r.wins))
+    end
+    if #short == 0 then short = { "No ranked BR matches yet" }; long = short end
+    LBCrumb("write news tile")
+    for _, e in ipairs(entries) do
+        SetNewsText(e, "Titles", "BR LEADERBOARD")
+        SetNewsText(e, "ShortTexts", table.concat(short, string.char(10)))
+        SetNewsText(e, "LongTexts", table.concat(long, string.char(10)))
+    end
+    Log("LB: wrote leaderboard into " .. #entries .. " news tile(s)")
+    return #entries
+end
+OX_UpdateNewsLeaderboard = UpdateNewsLeaderboard
+
+-- The card on screen doesn't re-read its view model, so rewrite its TextBlocks
+-- directly. Walk each newsfeed entry widget's tree (UPanelWidget children).
+local function WalkWidgets(w, fn, depth)
+    depth = depth or 0
+    if depth > 25 or not OX.Valid(w) then return end
+    fn(w, depth)
+    local n = OX.Call(w, "GetChildrenCount")
+    if type(n) == "number" and n > 0 then
+        for i = 0, n - 1 do WalkWidgets(OX.Call(w, "GetChildAt", i), fn, depth + 1) end
+    end
+    -- a nested UserWidget keeps its own tree
+    local tree = OX.Prop(w, "WidgetTree")
+    local root = tree and OX.Prop(tree, "RootWidget")
+    if OX.Valid(root) and OX.Addr(root) ~= OX.Addr(w) then WalkWidgets(root, fn, depth + 1) end
+end
+
+-- Scan-free path to the visible news card: SceneManager -> SBP_PlayTab_C.SBP_HomeScreen
+-- .NewsfeedWidget (WBP_Newsfeed_Small_C). Object scans froze/crashed the menu (05:19/05:21).
+local function HomeNewsfeed()
+    local pc = OX.LocalPC()
+    local helpers = StaticFindObject("/Script/UI1047.Default__UI1047Helpers")
+    -- FindSceneOfClass only sees top-level scenes, so go main menu -> its tab stack -> 'Play'.
+    local cls = StaticFindObject("/Game/UI/MainMenu/WBP_S_MainMenu.WBP_S_MainMenu_C")
+    if not OX.Valid(pc) or not OX.Valid(helpers) or not OX.Valid(cls) then return nil end
+    local mgr = OX.Call(helpers, "GetSceneManager", pc)
+    local menu = OX.Valid(mgr) and OX.Call(mgr, "FindSceneOfClass", cls) or nil
+    local stackW = OX.Valid(menu) and OX.Prop(menu, "SceneStackWidget") or nil
+    local tab = nil
+    if OX.Valid(stackW) then
+        pcall(function()
+            stackW.Tabs:ForEach(function(k, v)
+                local name = ""
+                pcall(function() name = k:get():ToString() end)
+                if name == "Play" and not tab then
+                    pcall(function()
+                        v:get().Scenes:ForEach(function(_, sc)
+                            local o = sc:get()
+                            if OX.Valid(o) and not tab then tab = o end
+                        end)
+                    end)
+                end
+            end)
+        end)
+    end
+    local home = OX.Valid(tab) and OX.Prop(tab, "SBP_HomeScreen") or nil
+    local feed = OX.Valid(home) and OX.Prop(home, "NewsfeedWidget") or nil
+    return OX.Valid(feed) and feed or nil
+end
+
+local function UpdateNewsCardWidgets()
+    LBCrumb("find news card widgets")
+    local cards = {}
+    local feed = HomeNewsfeed()
+    if feed then
+        LBCrumb("news card via home screen (no scan)")
+        table.insert(cards, { obj = feed, class = OX.ClassName(feed) })
+    end
+    -- PERF/CRASH (2026-11-29): the old fallback walked EVERY object (ForEachUObject) when the
+    -- home screen wasn't built yet - a 740 ms menu freeze, and the walk that crashed earlier.
+    -- No fallback: if the home screen isn't ready, the caller simply retries later.
+    if #cards == 0 then return 0 end
+
+    local list = Sorted()
+    local top = {}
+    for i = 1, math.min(3, #list) do
+        table.insert(top, string.format("%d. %s %d %s", i, list[i].name, math.floor(list[i].rating + 0.5),
+            TierOf(list[i])))
+    end
+    local me = MyName()
+    if me and #top > 0 then
+        for i, r in ipairs(list) do
+            if OX.Lower(r.name) == OX.Lower(me) then
+                local kd = r.deaths > 0 and r.kills / r.deaths or r.kills
+                table.insert(top, string.format("You: #%d %s %d RP  %dW-%dL  K/D %.2f", i, TierOf(r),
+                    math.floor(r.rating + 0.5), r.wins, r.losses, kd))
+                break
+            end
+        end
+    end
+    local topLine = #list > 0 and string.format("#1. %s %d", list[1].name, math.floor(list[1].rating + 0.5))
+        or "NO RANKED BR YET"
+    local body = #top > 0 and table.concat(top, string.char(10)) or "Win a battle royale to get ranked"
+    -- Second card (the unused "Example Title" / lorem ipsum template) -> OX Pass progress,
+    -- text written by the OXPass mod into Mods/OXPass/card.txt (title line, then body).
+    local passTitle, passBody = nil, nil
+    local pf = io.open(MOD_DIR .. "../OXPass/card.txt", "r")
+    if pf then
+        local all = pf:read("*a") or ""
+        pf:close()
+        local nl = all:find(string.char(10), 1, true)
+        if nl then passTitle, passBody = OX.Trim(all:sub(1, nl - 1)), OX.Trim(all:sub(nl + 1)) end
+    end
+    -- The "Example Title" card may be a hidden template, so also put the pass level on the
+    -- visible leaderboard card (first body line of card.txt, e.g. "Lv 2 - Recruit  650/1000 XP").
+    if passBody and #top > 0 then
+        local first = passBody:match("^[^" .. string.char(10) .. "]+")
+        if first and first:find("^Lv ") then body = body .. string.char(10) .. "OX Pass " .. first end
+    end
+    local changed = 0
+    for _, c in ipairs(cards) do
+        Log("LB: card widget " .. c.class)
+        local titledHere = false
+        local passHere = false
+        WalkWidgets(c.obj, function(w, depth)
+            local cls = OX.Lower(OX.ClassName(w))
+            if cls:find("textblock", 1, true) then
+                local cur = OX.Str(OX.Call(w, "GetText"))
+                local up = cur:upper()
+                local newText = nil
+                if passTitle and (cur == "Example Title" or cur == passTitle) then
+                    newText = passTitle
+                    passHere = true
+                elseif passHere and passBody and (cur:find("Lorem", 1, true) or cur:find("^Lv ") or
+                        cur:find("^Play a match", 1)) then
+                    newText = passBody
+                    passHere = false
+                elseif up:find("DISCORD", 1, true) or up:find("RACES", 1, true) or up:find("WHERE TO", 1, true)
+                    or up == "BR LEADERBOARD" then
+                    newText = "BR LEADERBOARD"
+                    titledHere = true
+                elseif up == "NEWSFEED" or up:sub(1, 1) == "#" or up == "NO RANKED BR YET" then
+                    newText = topLine
+                elseif titledHere and (cur == "" or cur:match("^%d%. ") or cur:find("^Win a battle royale")) then
+                    newText = body
+                end
+                if newText then
+                    if pcall(function() w:SetText(FText(newText)) end) then changed = changed + 1 end
+                end
+            end
+        end)
+    end
+    Log("LB: news card texts changed: " .. changed)
+    return changed
+end
+OX_UpdateNewsCardWidgets = UpdateNewsCardWidgets
+
+local function RefreshMenuLeaderboard(reason)
+    ExecuteInGameThread(function()
+        local ok, err = pcall(function()
+            if OX.InMatch() then return end
+            pcall(UpdateNewsLeaderboard)
+            local n = UpdateNewsCardWidgets()
+            Log("LB: auto refresh (" .. reason .. ") changed " .. tostring(n))
+        end)
+        if not ok then Log("LB: auto refresh error " .. tostring(err)) end
+    end)
+end
+OX_RefreshMenuLeaderboard = RefreshMenuLeaderboard
+-- NOTE: never start an object scan from ExecuteWithDelay - that deadlocked the game
+-- (2026-11-28 17:27). Tick() (LoopAsync -> ExecuteInGameThread) consumes this instead.
+OX_MenuRefreshAt = os.clock() + 20
+
+local function ShowLeaderboard()
+    local ok, err = pcall(function()
+        -- (2026-11-29) The old leaderboard screen needed full object walks (freezes, crashes).
+        -- The Career / Ranked tabs (LeaderboardUI) replaced it: !lb / F10 only refresh the card.
+        local okc, errc = pcall(UpdateNewsCardWidgets)
+        if not okc then Log("LB: card update error " .. tostring(errc)) end
+        Say("Leaderboard: open the CAREER or RANKED tab")
+    end)
+    if not ok then Log("LB error: " .. tostring(err)) end
+end
+
+OX_ShowLeaderboard = ShowLeaderboard
+OX.Later(8000, function() pcall(UnhideCareerOnTemplate) end)
+RegisterKeyBind(Key.F10, function() ExecuteInGameThread(ShowLeaderboard) end)
+
+local function DescribeMenuStack(label, scene)
+    if not OX.Valid(scene) then Log("  " .. label .. ": none") return end
+    local cfg = OX.Prop(scene, "SceneStackConfig")
+    local spec = cfg and OX.Prop(cfg, "SpecializedConfig")
+    Log("  " .. label .. ": stack=" .. OX.Str(cfg and OX.Prop(cfg, "StackName")) .. " specialized=" .. OX.ClassName(spec))
+    if OX.Valid(spec) then
+        pcall(function()
+            spec.Tabs:ForEach(function(i, e) Log("    config tab " .. i .. ": " .. OX.Str(e:get().TabIdentifier)) end)
+        end)
+    end
+    pcall(function()
+        scene.InitialSceneData:ForEach(function(i, e)
+            local d = e:get()
+            local cls = d.SceneClass
+            local spi = nil
+            pcall(function() spi = d.SceneInitData.SpecializedInitData end)
+            Log(string.format("    initial scene %d: %s stack=%s tab=%s", i, OX.Str(OX.Call(cls, "GetFName")),
+                OX.Str(d.SceneInitData.StackName), OX.Str(spi and OX.Prop(spi, "TabName"))))
+        end)
+    end)
+end
+
+RegisterKeyBind(Key.F9, function()
+    ExecuteInGameThread(function()
+        Log("F9 menu stack inspect:")
+        DescribeMenuStack("template", StaticFindObject("/Game/UI/MainMenu/WBP_S_MainMenu.Default__WBP_S_MainMenu_C"))
+        Log("F9 leaderboard inspect:")
+        local found = OX.FindByClassSubstring({ "portalwarsuileaderboardsubsystem", "leaderboardsscene",
+                                                "rankedleaderboardscene", "portalwarsranksconfig" })
+        for _, f in ipairs(found) do
+            Log("  found " .. f.class)
+            local low = OX.Lower(f.class)
+            if low:find("subsystem", 1, true) or low:find("leaderboardsscene", 1, true) then
+                DescribeLB("ranked", OX.Prop(f.obj, "RankedLeaderboardVM"))
+                DescribeLB("stats", OX.Prop(f.obj, "StatsLeaderboardVM"))
+            end
+            if low:find("leaderboardsscene", 1, true) then
+                Log("    current type=" .. tostring(OX.Prop(f.obj, "CurrentLeaderboardType")) ..
+                    " default=" .. tostring(OX.Prop(f.obj, "DefaultLeaderboardType")))
+            end
+        end
+        if #found == 0 then Log("  nothing found") end
+    end)
+end)
+
+Log("Loaded. Ratings: " .. RATINGS_PATH .. " | !top !rank !last !resetstats | F8 scoreboard | F9 lb inspect | F10/!lb open leaderboard")

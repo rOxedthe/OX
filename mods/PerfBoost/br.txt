@@ -1,0 +1,39 @@
+# BR HOST PROFILE (OX PerfBoost, 2026-11-30)
+# Applied only on BR maps; every value is put back when you load any other mode.
+# Targets work the host's CPU does for ALL players. No gameplay values, and nothing
+# that changes view distance, foliage or what you can see. Delete a line to drop it.
+#
+# cloth simulation on cosmetics (capes, straps) - looks only
+p.ClothPhysics 0
+# physics-driven secondary motion in character animation (dangles, hair) - looks only
+p.RigidBodyNode.EnableSimulation 0
+# animation budget: far / off-screen characters animate less often when the CPU is busy
+a.Budget.Enabled 1
+# host sends updates for idle objects (loot, doors, crates) less often when nothing changes
+net.UseAdaptiveNetUpdateFrequency 1
+# reuse effect components (glide trails, armor, tracers) instead of creating new ones -
+# the engine log flags NS_Gliding_Trail creation as a hitch at the drop
+FX.NiagaraComponentPool.Enable 1
+fx.Niagara.AllowPrimedPools 1
+# draw an object only once its shader is ready, instead of stalling the frame for it
+r.PSOPrecache.ProxyCreationWhenPSOReady 1
+
+# ---- Per-PLAYER host cost (2026-11-30). Setting names come from 1047's own engine,
+# found in Splitgate Reborn v2.0.0 HostPerformance (github.com/Splitgate-Architects/Splitgate-Mods).
+# Bot AI (1047.ai.HTNTimeBudget) is deliberately NOT touched: real players are the load.
+# other players' cosmetic shadows and 3rd-person weapon / fire animations (your view only)
+1047.cosmetics.3p.ShadowsMode 0
+1047.cosmetics.DisableThirdPersonWeaponAnimations 1
+1047.cosmetics.DisableThirdPersonFireAnimation 1
+1047.cosmetics.AttachmentDropThirdPersonMaxDistance 0
+# fewer characters get full-detail updates at once (near players keep full detail)
+significance.budget.Character 1,5,10,44
+# the scene drawn THROUGH portals: no extra shadows / AO / reflections in that second view
+portal.features.DynamicShadows 0
+portal.features.AO 0
+portal.features.SSR 0
+# effects get a fixed CPU budget instead of spiking when 24 players shoot at once
+fx.Budget.Enabled 1
+fx.Budget.GameThread 0.5
+fx.Budget.RenderThread 0.6
+fx.Budget.GameThreadConcurrent 1.5

@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OX Launcher</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="titlebar">
+  <div class="brand"><span class="logo">OX</span><span class="brand-name">Launcher</span></div>
+  <div class="drag"></div>
+  <div class="winbtns">
+    <button data-win="min" aria-label="Minimize"><svg viewBox="0 0 10 10"><path d="M1 5h8"/></svg></button>
+    <button data-win="max" aria-label="Maximize"><svg viewBox="0 0 10 10"><rect x="1.5" y="1.5" width="7" height="7"/></svg></button>
+    <button data-win="close" class="close" aria-label="Close"><svg viewBox="0 0 10 10"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7"/></svg></button>
+  </div>
+</header>
+
+<nav class="sidebar">
+  <button class="nav active" data-page="home" title="Play">
+    <svg viewBox="0 0 24 24"><path d="M7 4.5v15l12-7.5z"/></svg><span>Play</span></button>
+  <button class="nav" data-page="ranked" title="Ranked">
+    <svg viewBox="0 0 24 24"><path d="M12 2l3 6 6 .9-4.5 4.3 1.1 6.3L12 16.6 6.4 19.5l1.1-6.3L3 8.9 9 8z"/></svg><span>Ranked</span></button>
+  <button class="nav" data-page="pass" title="OX Pass">
+    <svg viewBox="0 0 24 24"><path d="M4 6h16v4a2 2 0 000 4v4H4v-4a2 2 0 000-4z"/></svg><span>Pass</span></button>
+  <button class="nav" data-page="mods" title="Mods">
+    <svg viewBox="0 0 24 24"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/></svg><span>Mods</span></button>
+  <div class="grow"></div>
+  <button class="nav" data-page="settings" title="Settings">
+    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/></svg><span>Settings</span></button>
+</nav>
+
+<main>
+  <div class="update-bar" id="updateBar" hidden><span id="updateBarText"></span><button class="btn primary" id="updateBarBtn">See what's new</button></div>
+  <!-- PLAY -->
+  <section class="page active" id="page-home">
+    <div class="hero" id="hero">
+      <div class="hero-bg"></div>
+      <img class="hero-custom" id="heroCustom" alt="" hidden><div class="hero-shade" hidden id="heroShade"></div>
+      <div class="hero-content">
+        <div class="eyebrow">Splitgate 2 &middot; Community client</div>
+        <h1>OX <span>Ranked</span></h1>
+        <p class="lede">Ranked battle royale, OX Pass and host tools, installed and kept up to date in one place.</p>
+        <div class="play-row">
+          <button id="play" class="play">PLAY</button>
+          <div class="play-status" id="playStatus">Checking&hellip;</div>
+        </div>
+        <div class="player-card" id="playerCard"></div>
+      </div>
+    </div>
+
+    <div class="grid2">
+      <div class="panel">
+        <div class="panel-head"><h2>Status</h2></div>
+        <ul class="checks" id="checks"></ul>
+        <div class="install-row">
+          <button id="install" class="btn primary">Install OX</button>
+          <span class="muted small" id="installNote"></span>
+        </div>
+        <pre class="log" id="log" hidden></pre>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h2>Recent matches</h2><span class="muted small">from this PC</span></div>
+        <div id="recent" class="recent"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- RANKED -->
+  <section class="page" id="page-ranked">
+    <div class="page-head">
+      <h1>Ranked BR</h1>
+      <div class="seg" id="boardSeg">
+        <button class="on" data-board="real">Season 1</button>
+        <button data-board="test">Test mode</button>
+      </div>
+    </div>
+    <p class="muted">Leaderboard kept by this PC's MatchReporter. Champion = 7200+ RP and top 10.</p>
+    <div class="panel flush">
+      <table class="board">
+        <thead><tr><th>#</th><th>Player</th><th>Rank</th><th class="r">RP</th><th class="r">Matches</th><th class="r">Wins</th><th class="r">Top 3</th><th class="r">K/D</th><th class="r">Peak</th></tr></thead>
+        <tbody id="board"></tbody>
+      </table>
+      <div class="empty" id="boardEmpty" hidden>No ranked matches yet. Host a battle royale and finish it to start the season.</div>
+    </div>
+  </section>
+
+  <!-- PASS -->
+  <section class="page" id="page-pass">
+    <div class="page-head"><h1 id="passTitle">OX Pass</h1></div>
+    <div class="pass-summary" id="passSummary"></div>
+    <div class="track-wrap"><div class="track" id="track"></div></div>
+    <div class="panel flush" style="margin-top:20px">
+      <div class="panel-head pad"><h2>Pass leaderboard</h2></div>
+      <table class="board"><thead><tr><th>#</th><th>Player</th><th class="r">Level</th><th class="r">XP</th><th class="r">Last played</th></tr></thead>
+      <tbody id="passBoard"></tbody></table>
+    </div>
+  </section>
+
+  <!-- MODS -->
+  <section class="page" id="page-mods">
+    <div class="page-head">
+      <h1>Mods</h1>
+      <button class="btn" id="openMods">Open mods folder</button>
+    </div>
+    <p class="muted">Turning a mod on or off takes effect the next time Splitgate starts. Close the game first.</p>
+    <h3 class="sub">OX</h3>
+    <div class="mods" id="oxMods"></div>
+    <h3 class="sub">Other UE4SS mods</h3>
+    <div class="mods" id="otherMods"></div>
+  </section>
+
+  <!-- SETTINGS -->
+  <section class="page" id="page-settings">
+    <div class="page-head"><h1>Settings</h1></div>
+    <div class="panel settings">
+      <div class="row">
+        <div><div class="label">Game folder</div><div class="muted small mono" id="gameDir">-</div></div>
+        <div class="row-actions"><button class="btn" id="browseGame">Change</button><button class="btn ghost" id="openGame">Open</button></div>
+      </div>
+      <div class="row">
+        <div><div class="label">Hero art</div><div class="muted small">Put your own picture on the Play page. It stays on this PC only.</div></div>
+        <div class="row-actions"><button class="btn" id="pickHero">Choose image</button><button class="btn ghost" id="clearHero">Use default</button></div>
+      </div>
+      <div class="row">
+        <div><div class="label">After pressing Play</div><div class="muted small">What the launcher does once the game starts.</div></div>
+        <select id="afterLaunch"><option value="keep">Keep open</option><option value="minimize">Minimize</option><option value="close">Close</option></select>
+      </div>
+      <div class="row">
+        <div><div class="label">Ranked test mode</div><div class="muted small">Bot matches count, into a separate test leaderboard. Real ranks are untouched.</div></div>
+        <label class="switch"><input type="checkbox" id="testMode"><span></span></label>
+      </div>
+      <div class="row">
+        <div><div class="label">Discord webhook</div><div class="muted small">OXDiscord posts match results here. Leave empty to turn off.</div></div>
+        <div class="row-actions"><input type="password" id="webhook" placeholder="https://discord.com/api/webhooks/..." spellcheck="false"><button class="btn" id="saveWebhook">Save</button></div>
+      </div>
+      <div class="row">
+        <div><div class="label">Keep OX mods updated</div><div class="muted small">When the launcher updates, install the new OX mods automatically (only while the game is closed).</div></div>
+        <label class="switch"><input type="checkbox" id="autoOx"><span></span></label>
+      </div>
+      <div class="row">
+        <div><div class="label">Updates</div><div class="muted small" id="updateStatus">Not checked yet.</div></div>
+        <div class="row-actions"><button class="btn" id="checkUpdates">Check for updates</button><button class="btn ghost" id="showNotes">Patch notes</button></div>
+      </div>
+      <div class="row">
+        <div><div class="label">Launcher</div><div class="muted small" id="aboutVer"></div></div>
+        <button class="btn ghost" id="openData">Open data folder</button>
+      </div>
+    </div>
+    <div class="legal muted small">
+      <div><span class="logo sm">OX</span> &copy; 2026 OX. Free to use under the Apache License 2.0. The OX name and logo belong to their owner.</div>
+      <div>Unofficial community project, not affiliated with or endorsed by 1047 Games. Splitgate is a trademark of 1047 Games.</div>
+    </div>
+  </section>
+</main>
+
+<div class="toast" id="toast" hidden></div>
+
+<!-- update / patch notes -->
+<div class="modal-bg" id="modal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal-head">
+      <div class="eyebrow" id="modalEyebrow">Update available</div>
+      <h1 id="modalTitle">OX Launcher</h1>
+    </div>
+    <div class="notes" id="modalNotes"></div>
+    <div class="progress" id="modalProgress" hidden><i></i><span></span></div>
+    <div class="modal-actions">
+      <button class="btn ghost" id="modalLater">Later</button>
+      <button class="btn primary" id="modalGo">Update now</button>
+    </div>
+  </div>
+</div>
+<script src="boot.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

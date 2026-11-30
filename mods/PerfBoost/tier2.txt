@@ -1,0 +1,6 @@
+# AUTO TIER 2 - weak hardware. On top of tier 1: lower render resolution and materials.
+r.ScreenPercentage 75
+r.MaterialQualityLevel 0
+r.Tonemapper.Quality 0
+r.TranslucencyLightingVolumeDim 16
+r.SkeletalMeshLODBias 2

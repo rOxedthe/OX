@@ -1,0 +1,898 @@
+--[[
+    OXCommon - shared helpers for OX mods (HostTools, MatchReporter, ...).
+    Load with: local OX = require("OXCommon")
+]]
+
+local UEH = require("UEHelpers")
+local OX = {}
+
+--------------------------------------------------------------------------------
+-- Basics
+--------------------------------------------------------------------------------
+function OX.Logger(mod)
+    return function(m) print("[" .. mod .. "] " .. tostring(m) .. "\n") end
+end
+
+--------------------------------------------------------------------------------
+-- Crash tracing: OX.Trace(mod, step) overwrites Mods/<mod>/trace.txt with the
+-- current step + time. After a native crash the file shows what was running.
+--------------------------------------------------------------------------------
+local TraceDirs = {}
+function OX.TraceInit(mod, dir) TraceDirs[mod] = dir end
+function OX.Trace(mod, step)
+    local dir = TraceDirs[mod]
+    if not dir then return end
+    local f = io.open(dir .. "trace.txt", "w")
+    if f then f:write(os.date("%H:%M:%S"), string.format(" %.3f ", os.clock()), step, string.char(10)); f:close() end
+end
+
+function OX.Valid(o)
+    if o == nil then return false end
+    local ok, v = pcall(function() return o:IsValid() end)
+    return ok and v == true
+end
+
+-- NULL-SAFE (2026-11-30, crash 03:40): UE4SS's GetClass / GetOuter / GetFName read the
+-- object with NO null check (LuaUObject.hpp). On a wrapper holding nullptr they crash the
+-- game with an access violation that pcall cannot catch (dump: GetClass lambda reading
+-- 0x28 = ClassPrivate). IsValid is null-checked, so always ask it first.
+function OX.IsCDO(o)
+    if not OX.Valid(o) then return false end
+    local ok, n = pcall(function() return o:GetFName():ToString() end)
+    return ok and type(n) == "string" and n:sub(1, 9) == "Default__"
+end
+
+function OX.Str(v)
+    if v == nil then return "" end
+    if type(v) == "string" then return v end
+    local ok, s = pcall(function() return v:ToString() end)
+    return (ok and type(s) == "string") and s or ""
+end
+
+function OX.Prop(o, k)
+    if o == nil then return nil end
+    local ok, v = pcall(function() return o[k] end)
+    if ok then return v end
+    return nil
+end
+
+function OX.Call(o, fn, ...)
+    local args = { ... }
+    local ok, r = pcall(function() return o[fn](o, table.unpack(args)) end)
+    if ok then return r end
+    return nil
+end
+
+function OX.Addr(o)
+    local ok, a = pcall(function() return o:GetAddress() end)
+    return (ok and a) or 0
+end
+
+function OX.Trim(s) return ((s or ""):gsub("^%s+", ""):gsub("%s+$", "")) end
+function OX.Lower(s) return string.lower(s or "") end
+function OX.Bool(v) return v == true or v == 1 end
+
+function OX.EachObj(arr, fn)
+    if arr == nil then return end
+    pcall(function()
+        arr:ForEach(function(_, elem)
+            local o = elem:get()
+            if OX.Valid(o) then fn(o) end
+        end)
+    end)
+end
+
+-- Hex of FUniqueNetIdRepl.ReplicationBytes ("" when the engine hasn't filled it).
+function OX.IdHex(netid)
+    if netid == nil then return "" end
+    local parts = {}
+    pcall(function()
+        netid.ReplicationBytes:ForEach(function(_, b) table.insert(parts, string.format("%02x", b:get())) end)
+    end)
+    return table.concat(parts)
+end
+
+-- Directory of the calling mod (the folder that contains Scripts\).
+function OX.ModDir()
+    local src = (debug.getinfo(2, "S").source or ""):gsub("^@", ""):gsub("/", "\\")
+    local scripts = src:match("^(.*\\)[^\\]+$") or ""
+    return (scripts:gsub("[Ss]cripts\\?$", ""))
+end
+
+function OX.ClassName(o)
+    if not OX.Valid(o) then return "" end
+    local ok, n = pcall(function()
+        local c = o:GetClass()
+        if not OX.Valid(c) then return "" end
+        return c:GetFName():ToString()
+    end)
+    return ok and n or ""
+end
+
+--------------------------------------------------------------------------------
+-- World / game state
+--------------------------------------------------------------------------------
+-- PERF (2026-11-29): every FindAllOf walks ALL objects on the game thread. During a BR
+-- map load the fallbacks below ran dozens of times a second across the mods and caused
+-- 99 ms game-thread frames (user report: 2 FPS lows hosting a 2-player BR). Every
+-- fallback scan is now rate-limited per key; between scans the last result is reused.
+local ScanAt = {}
+-- LOAD LAG (2026-11-29): while a map loads the normal lookups fail for a few seconds and
+-- every mod fell back to a full search at once (6 mods x ~4 searches, right during the BR
+-- load). A fallback key must now have been failing for GRACE seconds before it may scan;
+-- the normal path recovers well before that, so loads see no searches at all.
+local FailSince = {}
+local GRACE = { pc = 8, gs = 8, pds = 8, chat_empty = 8 }
+local function MayScan(key, every)
+    local now = os.clock()
+    if GRACE[key] then
+        if not FailSince[key] then FailSince[key] = now return false end
+        if now - FailSince[key] < GRACE[key] then return false end
+    end
+    if ScanAt[key] and now - ScanAt[key] < every then return false end
+    ScanAt[key] = now
+    return true
+end
+local function Recovered(key) FailSince[key] = nil end
+OX.MayScan = MayScan
+
+-- FindAllOf matches the EXACT class only, so list the concrete (often Blueprint)
+-- class names too. Returns live, non-CDO instances, deduplicated.
+function OX.FindAll(classNames)
+    local out, seen = {}, {}
+    for _, cls in ipairs(classNames) do
+        local ok, list = pcall(FindAllOf, cls)
+        if ok and list then
+            for _, o in ipairs(list) do
+                local a = OX.Addr(o)
+                if a ~= 0 and not seen[a] and OX.Valid(o) and not OX.IsCDO(o) then
+                    seen[a] = true; table.insert(out, o)
+                end
+            end
+        end
+    end
+    return out
+end
+
+--------------------------------------------------------------------------------
+-- Object access.
+-- FindAllOf is unreliable on this build (UE4SS can't find FUObjectHashTables).
+-- NotifyOnNewObject from two mods deadlocked the game (2026-11-28), so it is NOT used.
+-- Instead: find UPortalWarsUIPlayerDataSubsystem ONCE with a full object walk.
+-- It lives all session and links to GameLobbyVM, TextChatVM, PartyLobbyVM,
+-- EndOfMatchVM; its Outer is the ULocalPlayer -> PlayerController -> World -> GameState.
+--------------------------------------------------------------------------------
+local Reg = {}   -- kind -> { addr -> obj }
+
+local KINDS = {
+    { "pds", function(n) return n == "portalwarsuiplayerdatasubsystem" end },
+    { "ai",  function(n) return n:find("aicontroller", 1, true) ~= nil end },
+    { "pc",  function(n) return n:find("playercontroller", 1, true) and not n:find("binding", 1, true) end },
+}
+
+local function RegAdd(kind, o)
+    local a = OX.Addr(o)
+    if a == 0 then return end
+    Reg[kind] = Reg[kind] or {}
+    Reg[kind][a] = o
+end
+
+function OX.Get(kind)
+    local out, bucket = {}, Reg[kind]
+    if not bucket then return out end
+    for a, o in pairs(bucket) do
+        if OX.Valid(o) and not OX.IsCDO(o) and OX.Addr(o) == a then table.insert(out, o)
+        else bucket[a] = nil end
+    end
+    return out
+end
+
+local LastScan = -1000
+-- Full object walk (short hitch). Throttled to once per 20s unless forced.
+function OX.Rescan(force)
+    if not force and os.clock() - LastScan < 20 then return false end
+    if OX._pdsFound and OX.InMatch() then return false end   -- never walk objects mid-match
+    LastScan = os.clock()
+    pcall(function()
+        ForEachUObject(function(obj)
+            local cn = OX.ClassName(obj); local ok = cn ~= ""
+            if ok and cn then
+                local low = cn:lower()
+                for _, k in ipairs(KINDS) do
+                    if k[2](low) then
+                        if not OX.IsCDO(obj) then RegAdd(k[1], obj) end
+                        break
+                    end
+                end
+            end
+        end)
+    end)
+    return true
+end
+
+-- On-demand: every live (non-CDO) object whose class name contains any of the
+-- given lowercase substrings. Walks all objects (short hitch) - use only on commands.
+function OX.FindByClassSubstring(subs, allowInMatch)
+    local out = {}
+    if not allowInMatch and OX.InMatch() then
+        print("[OXCommon] object scan skipped: in a live match (unsafe)\n")
+        return out
+    end
+    pcall(function()
+        ForEachUObject(function(obj)
+            local cn = OX.ClassName(obj); local ok = cn ~= ""
+            if ok and cn then
+                local low = cn:lower()
+                for _, sub in ipairs(subs) do
+                    if low:find(sub, 1, true) then
+                        if not OX.IsCDO(obj) then table.insert(out, { obj = obj, class = cn }) end
+                        break
+                    end
+                end
+            end
+        end)
+    end)
+    return out
+end
+
+function OX.StartTracking(log)
+    -- Nothing to register; the subsystem is found lazily by OX.PDS().
+    if log then log("Object access: player-data subsystem (no hooks).") end
+end
+
+local PDSCache = nil
+function OX.PDS()
+    if OX.Valid(PDSCache) then OX._pdsFound = true Recovered("pds") return PDSCache end
+    PDSCache = nil
+    if not MayScan("pds", 10) then return nil end
+    local ok, list = pcall(FindAllOf, "PortalWarsUIPlayerDataSubsystem")
+    if ok and list then
+        for _, o in ipairs(list) do if OX.Valid(o) and not OX.IsCDO(o) then PDSCache = o; return o end end
+    end
+    -- (2026-11-29) no automatic ForEachUObject fallback: full walks froze/crashed the game.
+    -- FindAllOf above is retried every 10 s instead.
+    local l = OX.Get("pds")
+    PDSCache = l[1]
+    return PDSCache
+end
+
+OX.PC_CLASSES = { "BP_PlayerController_C", "PortalWarsPlayerController", "MainMenuPlayerController_BP_C" }
+
+local function LocalPCRaw()
+    local pds = OX.PDS()
+    if pds then
+        local lp = OX.Call(pds, "GetOuter")
+        local pc = lp and OX.Prop(lp, "PlayerController")
+        if OX.Valid(pc) then OX._pcFallback = nil Recovered("pc") return pc end
+    end
+    if OX.Valid(OX._pcFallback) then return OX._pcFallback end
+    OX._pcFallback = nil
+    if not MayScan("pc", 5) then return nil end
+    for _, pc in ipairs(OX.FindAll(OX.PC_CLASSES)) do
+        if OX.Call(pc, "IsLocalController") == true then OX._pcFallback = pc return pc end
+    end
+    return nil
+end
+
+-- PERF: every mod asks for the PC / game state several times per tick; each answer is a
+-- chain of reflection calls. Reuse the answer for 0.3 s while the object is still valid.
+local MemoPC, MemoPCAt = nil, -1
+function OX.LocalPC()
+    local now = os.clock()
+    if now - MemoPCAt < 0.3 and OX.Valid(MemoPC) then return MemoPC end
+    MemoPC, MemoPCAt = LocalPCRaw(), now
+    return MemoPC
+end
+
+function OX.LocalPS()
+    local pc = OX.LocalPC()
+    local ps = pc and OX.Prop(pc, "PlayerState")
+    if OX.Valid(ps) then return ps end
+    return nil
+end
+
+OX.GS_CLASSES = { "BP_GameState_C", "PortalWarsGameStateV2", "PortalWarsGameStateBaseV2",
+                  "GF1047GameStateBase", "GameStateBase", "GameState" }
+
+local function okGS(gs) return OX.Valid(gs) and not OX.IsCDO(gs) end
+
+local GetGameStateRaw
+local MemoGS, MemoGSAt = nil, -1
+function OX.GetGameState()
+    local now = os.clock()
+    if now - MemoGSAt < 0.3 and (MemoGS == nil or okGS(MemoGS)) then return MemoGS end
+    MemoGS, MemoGSAt = GetGameStateRaw(), now
+    return MemoGS
+end
+GetGameStateRaw = function()
+    local pc = OX.LocalPC()
+    if pc then
+        local gs = nil
+        -- 1. UGameplayStatics::GetGameState(WorldContextObject) - reflected.
+        pcall(function() gs = UEH.GetGameplayStatics():GetGameState(pc) end)
+        if okGS(gs) then Recovered("gs") return gs end
+        -- (No pc:GetWorld(): crashes on this build.)
+        -- 3. Actor -> Level -> World.
+        pcall(function()
+            local lvl = OX.Valid(pc) and pc:GetOuter() or nil
+            local world = OX.Valid(lvl) and lvl:GetOuter() or nil
+            if OX.Valid(world) then gs = world.GameState end
+        end)
+        if okGS(gs) then Recovered("gs") return gs end
+    end
+    -- Fallback scan (map loading / no PC): reuse the last result, rescan at most every 5s.
+    if okGS(OX._gsFallback) then return OX._gsFallback end
+    OX._gsFallback = nil
+    if not MayScan("gs", 5) then return nil end
+    -- Prefer a non-menu game state with players.
+    local best, bestScore = nil, -1
+    local list = {}
+    for _, o in ipairs(OX.FindAll(OX.GS_CLASSES)) do table.insert(list, o) end
+    for _, gs in ipairs(list) do
+        local score = 0
+        if not OX.Lower(OX.ClassName(gs)):find("menu", 1, true) then score = score + 10 end
+        local n = 0
+        pcall(function() n = gs.PlayerArray:GetArrayNum() end)
+        if n > 0 then score = score + 5 end
+        if score > bestScore then best, bestScore = gs, score end
+    end
+    OX._gsFallback = best
+    return best
+end
+
+-- Slow: walks every UObject. Used only by the F5 diagnostic to learn real class names.
+function OX.ClassCensus(patterns)
+    local counts = {}
+    pcall(function()
+        ForEachUObject(function(obj)
+            local cn = OX.ClassName(obj); local ok = cn ~= ""
+            if ok and cn then
+                local low = cn:lower()
+                for _, p in ipairs(patterns) do
+                    if low:find(p, 1, true) then
+                        if not OX.IsCDO(obj) then counts[cn] = (counts[cn] or 0) + 1 end
+                        break
+                    end
+                end
+            end
+        end)
+    end)
+    return counts
+end
+
+-- True when the current world is a real match (not the main menu).
+function OX.InMatch(gs)
+    gs = gs or OX.GetGameState()
+    if not gs then return false end
+    if OX.Lower(OX.ClassName(gs)):find("menu", 1, true) then return false end
+    local n = 0
+    pcall(function() n = gs.PlayerArray:GetArrayNum() end)
+    return n > 0
+end
+
+function OX.IsHost(gs)
+    gs = gs or OX.GetGameState()
+    if not gs then return false end
+    if OX.Call(gs, "HasAuthority") == true then return true end
+    if OX.Valid(OX.Prop(gs, "AuthorityGameMode")) then return true end
+    return false
+end
+
+function OX.PlayerStates(gs)
+    local out = {}
+    gs = gs or OX.GetGameState()
+    if not gs then return out end
+    OX.EachObj(OX.Prop(gs, "PlayerArray"), function(ps) table.insert(out, ps) end)
+    return out
+end
+
+function OX.PSName(ps)
+    local n = OX.Str(OX.Prop(ps, "PlayerNamePrivate"))
+    if n == "" then n = OX.Str(OX.Call(ps, "GetPlayerName")) end
+    return n
+end
+
+function OX.PSIsBot(ps) return OX.Bool(OX.Prop(ps, "bIsABot")) end
+
+--------------------------------------------------------------------------------
+-- Account ids from the game's own log. FUniqueNetIdRepl.ReplicationBytes is
+-- empty on this build, but the host's PortalWars2.log records every connecting
+-- player:  "Login request: ?Name=X?...?OnlinePlatform=PSN?OnlinePlatformId=N
+--           userId: Epic:23 (EAS=[] EOS=[0002dbbb...])"
+-- The EOS product user id is stable per account across renames and platforms.
+--------------------------------------------------------------------------------
+local LOG_PATH = (os.getenv("LOCALAPPDATA") or "") .. "/PortalWars2/Saved/Logs/PortalWars2.log"
+local IdsByName = {}
+local LogOffset, LastLogRead = 0, -100
+
+local function UrlDecode(s)
+    return (s:gsub("+", " "):gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end))
+end
+
+local function ScanLog()
+    if os.clock() - LastLogRead < 2 then return end
+    LastLogRead = os.clock()
+    local f = io.open(LOG_PATH, "rb")
+    if not f then return end
+    local size = f:seek("end")
+    if size < LogOffset then LogOffset = 0 end
+    f:seek("set", LogOffset)
+    local chunk = f:read("*a") or ""
+    f:close()
+    local lastNl = chunk:match(".*()\n")
+    if not lastNl then return end
+    LogOffset = LogOffset + lastNl
+    for line in chunk:sub(1, lastNl):gmatch("[^\n]+") do
+        if line:find("Login request:", 1, true) then
+            local name = line:match("[%?&]Name=([^%?%s]+)")
+            local eos = line:match("EOS=%[(%x+)%]")
+            if name and eos and eos ~= "" then
+                name = UrlDecode(name)
+                IdsByName[OX.Lower(name)] = {
+                    eos = eos, name = name,
+                    platform = line:match("OnlinePlatform=([%w_]+)") or "",
+                    platform_id = line:match("OnlinePlatformId=([%w_]+)") or "",
+                }
+            end
+        end
+    end
+end
+
+function OX.IdFromLog(name)
+    ScanLog()
+    local e = IdsByName[OX.Lower(name or "")]
+    return e and ("eos:" .. e.eos) or ""
+end
+
+function OX.AccountInfo(name)
+    ScanLog()
+    return IdsByName[OX.Lower(name or "")]
+end
+
+function OX.PSId(ps)
+    local id = OX.IdHex(OX.Prop(ps, "UniqueId"))
+    if id ~= "" then return id end
+    if OX.PSIsBot(ps) then return "" end
+    return OX.IdFromLog(OX.PSName(ps))
+end
+
+function OX.PSTeam(ps)
+    local t = nil
+    pcall(function() t = ps.TeamID.TeamID end)
+    return t
+end
+
+--------------------------------------------------------------------------------
+-- Chat out: host broadcast via APortalWarsGameStateBaseV2::MulticastChatMessage
+-- (same path BotChatter uses; visible to unmodded clients). Match only.
+--------------------------------------------------------------------------------
+local ChatTag = nil
+local function GetChatTag()
+    if ChatTag then return ChatTag end
+    pcall(function()
+        local cdo = StaticFindObject("/Script/PortalWarsUI.Default__PortalWarsUIChatHelpers")
+        if OX.Valid(cdo) then
+            local t = cdo:GetTextChatChannelTagFromChatType(2)  -- EOF1047ChatType::Lobby
+            local name = OX.Str(t.TagName)
+            if name ~= "" and name ~= "None" then ChatTag = t end
+        end
+    end)
+    ChatTag = ChatTag or { TagName = FName("UI.Chat.Text.Channel.Lobby") }
+    return ChatTag
+end
+
+-- Returns true if the message went to in-game chat.
+function OX.Say(msg, log)
+    if log then log(msg) end
+    local gs = OX.GetGameState()
+    if not OX.InMatch(gs) then return false end
+    local ps = OX.LocalPS()
+    if not ps then return false end
+    local ok, err = pcall(function() gs:MulticastChatMessage(GetChatTag(), ps, FText("[OX] " .. msg)) end)
+    if log then
+        log("  chat send " .. (ok and "OK" or ("FAILED: " .. tostring(err))) .. " tag=" .. OX.Str(GetChatTag().TagName))
+    end
+    return ok
+end
+
+--------------------------------------------------------------------------------
+-- Chat in: poll UPortalWarsUITextChatViewModel.ChatEntries for "!" commands.
+-- handler(text, sender_name, is_local)
+--------------------------------------------------------------------------------
+-- Every live text chat view model (one per channel/widget: all, party, whisper...).
+-- CRASH HARDENING (2026-11-30): the cache no longer keeps raw object pointers between
+-- calls. Two identical UE4SS null-read crashes (02:39 loading, 03:13 menu ~10 min after a
+-- match) fit a mod touching a chat VM the menu had freed. Each VM is remembered by its
+-- object path and looked up fresh (StaticFindObject) on every call: a freed VM is simply
+-- not found. VMs whose path can't be looked up fall back to the old raw-pointer check.
+local ChatRefs = {}       -- { path = , addr = } or { raw = vm }
+local ChatCache = {}      -- resolved this call only
+local function PathOf(o)
+    local full = ""
+    pcall(function() full = o:GetFullName() end)
+    return full:match("^%S+%s+(.+)$")
+end
+local function Remember(vms)
+    -- PERF REVERT (2026-11-30 03:37): the path lookup made HostTools 1.5 -> 15 ms and OXComp
+    -- 1.3 -> 7.7 ms per run - StaticFindObject by path is slow on this build (no hash tables).
+    -- The crashes were the LoopAsync thread race (fixed in GameLoop v2), not stale VMs, so
+    -- plain cached references are used again (dropped on every world change as before).
+    if true then
+        local refs = {}
+        for _, vm in ipairs(vms) do table.insert(refs, { raw = vm }) end
+        return refs
+    end
+    local refs, raw = {}, 0
+    for _, vm in ipairs(vms) do
+        local p, a = PathOf(vm), OX.Addr(vm)
+        local back = nil
+        if p then pcall(function() back = StaticFindObject(p) end) end
+        if OX.Valid(back) and OX.Addr(back) == a then table.insert(refs, { path = p, addr = a })
+        else table.insert(refs, { raw = vm }); raw = raw + 1 end
+    end
+    if raw > 0 and not OX._chatRawLogged then
+        OX._chatRawLogged = true
+        print(string.format("[OXCommon] chat: %d of %d view models can't be found by path; raw check used for those",
+            raw, #vms) .. string.char(10))
+    end
+    return refs
+end
+local function Resolve()
+    local out = {}
+    for _, r in ipairs(ChatRefs) do
+        if r.path then
+            local o = nil
+            pcall(function() o = StaticFindObject(r.path) end)
+            if OX.Valid(o) and OX.Addr(o) == r.addr then table.insert(out, o) end
+        elseif OX.Valid(r.raw) then
+            table.insert(out, r.raw)
+        end
+    end
+    return out
+end
+function OX.ChatVMs()
+    -- drop everything on a world change BEFORE touching anything in it
+    local gsNow = OX.GetGameState()
+    local gaNow = gsNow and OX.Addr(gsNow) or 0
+    if gaNow ~= 0 and gaNow ~= OX._chatCacheWorld then OX._chatCacheWorld = gaNow; ChatRefs = {} end
+    local live = Resolve()
+    ChatCache = live
+    -- known chat VMs: only re-check the cheap PDS link; full scans at most every 60s
+    local pds = OX.PDS()
+    local pvm = pds and OX.Prop(pds, "TextChatVM")
+    local need = #live == 0
+    if not need then Recovered("chat_empty") end
+    if OX.Valid(pvm) then
+        local have = false
+        for _, vm in ipairs(live) do if OX.Addr(vm) == OX.Addr(pvm) then have = true end end
+        if not have then
+            table.insert(ChatCache, pvm)
+            for _, r in ipairs(Remember({ pvm })) do table.insert(ChatRefs, r) end
+        end
+    end
+    -- a new world (match start / back to menu) can bring a new chat VM: allow one quick rescan
+    local gs = OX.GetGameState()
+    local ga = gs and OX.Addr(gs) or 0
+    if ga ~= 0 and ga ~= OX._chatWorld then
+        OX._chatWorld = ga
+        ScanAt["chat"] = os.clock()               -- no scan while the map is still loading
+        -- wait for the world to settle; each mod waits a different time (8-20 s) so their
+        -- searches don't stack up in the same frames during the BR drop
+        local stagger = 0
+        for i = 1, #(OX.PerfMod or "") do stagger = stagger + OX.PerfMod:byte(i) end
+        ScanAt["chat_world"] = os.clock() + 8 + (stagger % 7) * 2
+    end
+    local settleScan = false
+    if ScanAt["chat_world"] and os.clock() >= ScanAt["chat_world"] then
+        ScanAt["chat_world"] = nil
+        ScanAt["chat"] = nil
+        settleScan = true
+    end
+    -- PERF (2026-11-30): the 60 s refresh below walked every object twice per mod; with
+    -- 5 mods that was ~400 ms of stutter every minute in matches (log 02:55:32, 02:56:32 ...).
+    -- In a match the chat VMs don't change after the settle scan, so: no periodic refresh.
+    if not need and not settleScan and OX.InMatch(gs) then return ChatCache end
+    if not need and not MayScan("chat", 60) then return ChatCache end
+    if need and not MayScan("chat_empty", 10) then return ChatCache end
+    local out, seen = {}, {}
+    local function add(vm)
+        local a = OX.Addr(vm)
+        if OX.Valid(vm) and not OX.IsCDO(vm) and a ~= 0 and not seen[a] then
+            seen[a] = true; table.insert(out, vm)
+        end
+    end
+    local pds = OX.PDS()
+    if pds then add(OX.Prop(pds, "TextChatVM")) end
+    local ok, list = pcall(FindAllOf, "PortalWarsUITextChatViewModel")
+    if ok and list then for _, vm in ipairs(list) do add(vm) end end
+    local ok2, subs = pcall(FindAllOf, "PortalWarsUIPlayerDataSubsystem")
+    if ok2 and subs then
+        for _, s in ipairs(subs) do if not OX.IsCDO(s) then add(OX.Prop(s, "TextChatVM")) end end
+    end
+    ChatRefs = Remember(out)
+    ChatCache = out
+    return out
+end
+
+-- Entries already present when the poller first sees a VM are skipped, so an
+-- old "!ban" in chat history doesn't re-run after a mod reload.
+function OX.ChatPoller(handler)
+    local seen = {}      -- entry key -> true
+    local primed = {}    -- vm address -> true once its existing history was marked seen
+    local counts = {}    -- vm address -> entry count at the last poll
+    local function handle(e, first)
+        if not OX.Valid(e) then return end
+        local a = OX.Addr(e)
+        local msg = OX.Trim(OX.Str(OX.Prop(e, "Message")))
+        -- Entries can be recycled (same object, new text), so key on both.
+        local key = tostring(a) .. "|" .. msg
+        if a == 0 or seen[key] then return end
+        seen[key] = true
+        if first then return end
+        if msg:sub(1, 1) == "/" then msg = "!" .. msg:sub(2) end
+        if msg:sub(1, 1) == "!" then
+            local isLocal = OX.Bool(OX.Prop(e, "bSenderIsLocalPlayer"))
+            local sender = OX.Str(OX.Prop(e, "SenderPlayerName"))
+            local ok, err = pcall(handler, msg, sender, isLocal)
+            if not ok then print("[OXCommon] command error '" .. msg .. "': " .. tostring(err) .. string.char(10)) end
+        end
+    end
+    local function at(entries, i)
+        local ok, v = pcall(function() return entries[i] end)
+        if not ok or v == nil then return nil end
+        if type(v) == "userdata" or (type(v) == "table" and v.get) then
+            local ok2, g = pcall(function() return v:get() end)
+            if ok2 and g ~= nil then return g end
+        end
+        return v
+    end
+    return function()
+        for _, vm in ipairs(OX.ChatVMs()) do
+            local entries = OX.Prop(vm, "ChatEntries")
+            local va = OX.Addr(vm)
+            if entries then
+                local first = not primed[va]
+                primed[va] = true
+                local num = 0
+                pcall(function() num = entries:GetArrayNum() end)
+                local last = counts[va]
+                counts[va] = num
+                -- PERF: only look at what is new. Same count = at most the last 3 entries
+                -- (a full chat recycles old entries); shrink or first poll = full walk.
+                local from = nil
+                if not first and last and num >= last and num > 0 then
+                    from = (num > last) and (last + 1) or math.max(1, num - 2)
+                end
+                local okIdx = from ~= nil
+                if okIdx then
+                    for i = from, num do
+                        local e = at(entries, i)
+                        if e == nil then okIdx = false break end
+                        handle(e, false)
+                    end
+                end
+                if not okIdx then
+                    pcall(function()
+                        entries:ForEach(function(_, elem) handle(elem:get(), first) end)
+                    end)
+                end
+            end
+        end
+    end
+end
+
+-- One-shot diagnostic of what the mods can see. Returns lines.
+function OX.Diagnose()
+    local L = {}
+    local function add(s) table.insert(L, s) end
+    local gs = OX.GetGameState()
+    add("gamestate=" .. (gs and OX.ClassName(gs) or "none") .. " inMatch=" .. tostring(OX.InMatch(gs)) ..
+        " host=" .. tostring(OX.IsHost(gs)) .. " players=" .. #OX.PlayerStates(gs))
+    local lps = OX.LocalPS()
+    add("localPS=" .. (lps and OX.PSName(lps) or "none"))
+    local vms = OX.ChatVMs()
+    add("chatVMs=" .. #vms)
+    for i, vm in ipairs(vms) do
+        local entries = OX.Prop(vm, "ChatEntries")
+        local n = 0
+        pcall(function() n = entries:GetArrayNum() end)
+        local lastMsg, lastLocal = "", nil
+        pcall(function()
+            entries:ForEach(function(_, elem)
+                local e = elem:get()
+                lastMsg = OX.Str(OX.Prop(e, "Message"))
+                lastLocal = OX.Prop(e, "bSenderIsLocalPlayer")
+            end)
+        end)
+        add(string.format("  chat[%d] %s entries=%d last='%s' lastIsLocal=%s", i, OX.Str(OX.Call(vm, "GetFName")), n,
+            lastMsg, tostring(lastLocal)))
+    end
+    local parts = {}
+    for _, k in ipairs(KINDS) do table.insert(parts, k[1] .. "=" .. #OX.Get(k[1])) end
+    add("  registry: " .. table.concat(parts, " "))
+    local pds = OX.PDS()
+    add("  pds=" .. tostring(pds ~= nil) .. " localPC=" .. OX.ClassName(OX.LocalPC()))
+    for _, vm in ipairs({ pds and OX.Prop(pds, "GameLobbyVM") }) do
+        add("  lobbyvm " .. OX.Str(OX.Call(vm, "GetFName")) .. " PlayerCount=" .. tostring(OX.Prop(vm, "PlayerCount")) ..
+            " hasLocal=" .. tostring(OX.Valid(OX.Prop(vm, "LocalLobbyPlayer"))))
+    end
+    return L
+end
+
+-- Resolve a typed name against a list of {name=...}: exact, then unique substring.
+function OX.Resolve(list, query)
+    local q = OX.Lower(OX.Trim(query))
+    if q == "" then return nil, "no name given" end
+    for _, p in ipairs(list) do if OX.Lower(p.name) == q then return p end end
+    local hits = {}
+    for _, p in ipairs(list) do
+        if OX.Lower(p.name):find(q, 1, true) then table.insert(hits, p) end
+    end
+    if #hits == 1 then return hits[1] end
+    if #hits == 0 then return nil, "no player matches '" .. query .. "'" end
+    local names = {}
+    for _, p in ipairs(hits) do table.insert(names, p.name) end
+    return nil, "'" .. query .. "' matches: " .. table.concat(names, ", ")
+end
+
+-- "!cmd a b c" where a may be a multi-word name: tries the longest prefix that resolves.
+function OX.ResolveArgs(list, rest)
+    local words = {}
+    for w in (rest or ""):gmatch("%S+") do table.insert(words, w) end
+    local firstErr
+    for n = #words, 1, -1 do
+        local p, err = OX.Resolve(list, table.concat(words, " ", 1, n))
+        if p then return p, table.concat(words, " ", n + 1) end
+        firstErr = firstErr or err
+    end
+    return nil, nil, firstErr or "no name given"
+end
+
+--------------------------------------------------------------------------------
+-- JSON encode (for match files)
+--------------------------------------------------------------------------------
+function OX.Json(v, ind)
+    ind = ind or ""
+    local t = type(v)
+    if t == "string" then
+        return '"' .. v:gsub('[%c"\\]', function(c)
+            local m = { ['"'] = '\\"', ['\\'] = '\\\\', ['\n'] = '\\n', ['\r'] = '\\r', ['\t'] = '\\t' }
+            return m[c] or string.format("\\u%04x", c:byte())
+        end) .. '"'
+    elseif t == "number" then
+        if v ~= v or v == math.huge or v == -math.huge then return "null" end
+        if v == math.floor(v) and math.abs(v) < 2^53 then return string.format("%d", v) end
+        return string.format("%.4f", v)
+    elseif t == "boolean" then return tostring(v)
+    elseif t == "table" then
+        local n2 = ind .. "  "
+        if #v > 0 then
+            local out = {}
+            for _, x in ipairs(v) do table.insert(out, n2 .. OX.Json(x, n2)) end
+            return "[\n" .. table.concat(out, ",\n") .. "\n" .. ind .. "]"
+        end
+        local keys = {}
+        for k in pairs(v) do table.insert(keys, tostring(k)) end
+        if #keys == 0 then return "{}" end
+        table.sort(keys)
+        local out = {}
+        for _, k in ipairs(keys) do table.insert(out, n2 .. OX.Json(k) .. ": " .. OX.Json(v[k], n2)) end
+        return "{\n" .. table.concat(out, ",\n") .. "\n" .. ind .. "}"
+    end
+    return "null"
+end
+
+--------------------------------------------------------------------------------
+-- PERF METER (2026-11-29): times every game-thread callback this mod runs (loops,
+-- keybinds) by wrapping ExecuteInGameThread for the mod that required OXCommon.
+-- Every 60 s: one log line per mod if it cost anything noticeable. Single runs
+-- over 8 ms are logged at once (max 1 per 10 s) so spikes show up with a name.
+--------------------------------------------------------------------------------
+do
+    local mod = "?"
+    for lvl = 2, 8 do
+        local info = debug.getinfo(lvl, "S")
+        local src = info and info.source or ""
+        local name = src:gsub(string.char(92), "/"):match("/Mods/([^/]+)/[Ss]cripts/")
+        if name then mod = name break end
+    end
+    OX.PerfMod = mod
+    local P = { n = 0, total = 0, max = 0, since = os.clock(), spikeAt = -100 }
+    OX.Perf = P
+    local function record(dt)
+        P.n = P.n + 1; P.total = P.total + dt
+        if dt > P.max then P.max = dt end
+        local now = os.clock()
+        if dt > 0.008 and now - P.spikeAt > 10 then
+            P.spikeAt = now
+            print(string.format("[OXPerf] %s spike: %.1f ms on the game thread\n", mod, dt * 1000))
+        end
+        if now - P.since >= 60 then
+            local secs = now - P.since
+            local busy = P.total / secs * 100
+            if P.max > 0.002 or busy > 0.2 then
+                print(string.format("[OXPerf] %s: %d runs, avg %.2f ms, max %.1f ms, %.2f%% of the game thread\n",
+                    mod, P.n, P.total / math.max(1, P.n) * 1000, P.max * 1000, busy))
+            end
+            P.n, P.total, P.max, P.since = 0, 0, 0, now
+        end
+    end
+    -- times one game-thread run and leaves a menu breadcrumb first. MENU CRASH BREADCRUMBS
+    -- (2026-11-30, cheap): in the menu the mod is named before each callback so a crash
+    -- leaves "[OXCrumb] <mod>" last in UE4SS.log; the in-match check runs at most once a second.
+    function OX._Timed(fn, ...)
+        if mod ~= "?" then
+            local cnow = os.clock()
+            if cnow - (OX._crumbAt or -10) >= 1 then
+                OX._crumbAt = cnow
+                local okm, inm = pcall(OX.InMatch)
+                OX._crumbOn = okm and inm == false
+            end
+            if OX._crumbOn then print("[OXCrumb] " .. mod .. string.char(10)) end
+        end
+        local t0 = os.clock()
+        local ok, err = pcall(fn, ...)
+        record(os.clock() - t0)
+        if not ok then error(err, 0) end
+    end
+    local raw = ExecuteInGameThread
+    if type(raw) == "function" and mod ~= "?" then
+        ExecuteInGameThread = function(fn, ...)
+            return raw(function(...) OX._Timed(fn, ...) end, ...)
+        end
+    end
+end
+
+
+--------------------------------------------------------------------------------
+-- GAME LOOP (2026-11-30). Every OX mod loop goes through here.
+-- v2 - THREAD SAFETY. UE4SS v4.0.0 runs LoopAsync callbacks on a separate OS thread
+-- inside the SAME Lua state as the game thread (LuaMod.cpp: m_async_lua = lua.new_thread(),
+-- "until we switch to lua_newstate"). Lua is not thread-safe: an async tick running while a
+-- game-thread job runs corrupts the Lua heap. Symbolized dumps (UE4SS v4.0.0 PDB) showed
+-- exactly that: a NULL userdata in the AActor __gc (02:39, 03:13) and a broken userdata in
+-- __index (03:26), plus the "Ref was not function" errors. LoopInGameThreadWithDelay runs
+-- the callback ON the game thread from the engine tick, so no Lua ever runs on two threads.
+-- v1 (kept as fallback only): LoopAsync + at most one waiting ExecuteInGameThread job.
+--------------------------------------------------------------------------------
+function OX.GameLoop(ms, fn)
+    if type(LoopInGameThreadWithDelay) == "function" then
+        local ok, err = pcall(LoopInGameThreadWithDelay, math.max(1, math.floor(ms)), function()
+            local okr, e = pcall(OX._Timed or pcall, fn)
+            if not okr then print("[OXCommon] loop error: " .. tostring(e) .. string.char(10)) end
+        end)
+        if ok then
+            if not OX._loopModeLogged then
+                OX._loopModeLogged = true
+                print("[OXCommon] " .. tostring(OX.PerfMod) .. ": loops run on the game thread (LoopInGameThreadWithDelay)" .. string.char(10))
+            end
+            return
+        end
+        print("[OXCommon] LoopInGameThreadWithDelay failed (" .. tostring(err) .. "), using LoopAsync" .. string.char(10))
+    end
+    local pending, since = false, 0
+    local function run()
+        pending = false
+        fn()
+    end
+    LoopAsync(ms, function()
+        if pending and os.time() - since < 60 then return false end
+        pending, since = true, os.time()
+        ExecuteInGameThread(run)
+        return false
+    end)
+end
+
+-- One-shot delayed job on the game thread (replaces ExecuteWithDelay, which runs its
+-- callback on the async thread - same thread-safety problem as LoopAsync).
+function OX.Later(ms, fn)
+    if type(ExecuteInGameThreadWithDelay) == "function" then
+        local ok = pcall(ExecuteInGameThreadWithDelay, math.max(1, math.floor(ms)), function()
+            pcall(OX._Timed or pcall, fn)
+        end)
+        if ok then return end
+    end
+    ExecuteWithDelay(ms, function() ExecuteInGameThread(fn) end)
+end
+
+return OX

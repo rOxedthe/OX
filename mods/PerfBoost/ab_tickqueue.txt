@@ -1,0 +1,3 @@
+# A/B: concurrent tick queue + batched ticks (UE5.5 tick manager options)
+tick.AllowConcurrentTickQueue 1
+tick.AllowBatchedTicks 1

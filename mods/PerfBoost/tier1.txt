@@ -1,0 +1,9 @@
+# AUTO TIER 1 - applied automatically when this PC can't hold smooth frames (see PerfBoost).
+# Looks a bit flatter, runs much lighter. View distance is never changed here (fairness).
+r.ShadowQuality 0
+r.Shadow.Virtual.Enable 0
+fx.Niagara.QualityLevel 0
+r.EmitterSpawnRateScale 0.5
+r.ParticleLightQuality 0
+r.SkeletalMeshLODBias 1
+r.DetailMode 0

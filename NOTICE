@@ -1,0 +1,16 @@
+OX
+Copyright (c) 2026 OX. All rights reserved except as granted by the Apache License 2.0.
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+The "OX" name, the OX logo and the OX rank art are not licensed under it; see TRADEMARKS.md.
+
+OX is an unofficial community project. It is not made, endorsed or supported by 1047 Games.
+Splitgate is a trademark of 1047 Games.
+
+Third-party components:
+- Microsoft Edge WebView2 SDK (Microsoft.Web.WebView2), redistributed with the launcher under
+  Microsoft's license (WebView2-LICENSE.txt).
+- OX mods run on UE4SS (https://github.com/UE4SS-RE/RE-UE4SS, MIT), which OX does not ship.
+  tools/ue4ss_gcfix patches the user's own UE4SS.dll to add a missing null check.
+- Some engine/game setting names in mods/PerfBoost/br.txt were found in Splitgate Reborn v2.0.0
+  HostPerformance (https://github.com/Splitgate-Architects/Splitgate-Mods).

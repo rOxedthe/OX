@@ -1,0 +1,21 @@
+# build output
+dist/
+launcher/third_party/
+__pycache__/
+*.pyc
+
+# never commit signing keys (the private key lives in %USERPROFILE%\.ox-signing anyway)
+*private*.xml
+*.pfx
+*.pem
+*.key
+
+# player data, if anyone copies a live mod folder in by mistake
+mods/MatchReporter/ratings*.txt
+mods/MatchReporter/leaderboard*.txt
+mods/MatchReporter/matches/*.json
+mods/MatchReporter/feed.txt
+mods/MatchReporter/me.txt
+mods/OXPass/pass.txt
+mods/OXPass/state.txt
+mods/OXDiscord/config.txt

@@ -1,0 +1,70 @@
+# PerfBoost (OX) - console variables applied live while the game runs.
+# One per line:  cvar value      Lines starting with # are ignored.
+# F11 toggles all of this on/off in game so you can compare FPS.
+# Rendering-cost cuts only. No gameplay values. Things that would give a
+# visibility advantage (fog, foliage, view distance) are left alone on purpose.
+
+# --- Lumen / global illumination (biggest UE5 cost on laptops) ---
+r.DynamicGlobalIlluminationMethod 0
+r.Lumen.DiffuseIndirect.Allow 0
+r.Lumen.Reflections.Allow 0
+r.Lumen.ScreenProbeGather 0
+# --- Reflections ---
+r.ReflectionMethod 0
+r.SSR.Quality 0
+r.SSGI.Enable 0
+# --- Shadows (cheapen virtual shadow maps; don't disable them - Nanite) ---
+r.Shadow.Virtual.ResolutionLodBiasDirectional 1.0
+r.Shadow.Virtual.ResolutionLodBiasLocal 1.0
+r.Shadow.MaxResolution 512
+r.Shadow.MaxCSMResolution 512
+r.Shadow.CSM.MaxCascades 1
+r.Shadow.RadiusThreshold 0.06
+r.DistanceFieldShadowing 0
+r.CapsuleShadows 0
+r.ContactShadows 0
+# --- Geometry ---
+r.Nanite.MaxPixelsPerEdge 4
+# --- Post processing ---
+r.AmbientOcclusionLevels 0
+r.AmbientOcclusionMaxQuality 0
+r.MotionBlurQuality 0
+r.DepthOfFieldQuality 0
+r.BloomQuality 1
+r.LensFlareQuality 0
+r.SceneColorFringeQuality 0
+r.FilmGrain 0
+r.LightShafts 0
+r.VolumetricCloud 0
+r.SSS.Quality 0
+r.RefractionQuality 0
+
+# ---- SMOOTHNESS (2026-11-29): fewer/smaller hitches. Spreads work across frames
+# instead of doing it in one big frame. All names verified present in the game exe.
+# Garbage collection: clean up memory less often, never as one forced spike
+gc.TimeBetweenPurgingPendingKillObjects 90
+gc.IncrementalBeginDestroyEnabled 1
+gc.AllowParallelGC 1
+s.ForceGCAfterLevelStreamedOut 0
+# BR map streaming tweaks REMOVED 2026-11-29: they made loading into lobbies slow and laggy
+# removed (slowed loading): s.AsyncLoadingTimeLimit 3
+# removed (slowed loading): s.PriorityAsyncLoadingExtraTime 10
+# removed (slowed loading): s.LevelStreamingComponentsRegistrationGranularity 5
+# removed (slowed loading): s.LevelStreamingComponentsUnregistrationGranularity 3
+# removed (slowed loading): s.UnregisterComponentsTimeLimit 0.5
+# removed (slower texture loading): r.Streaming.FramesForFullUpdate 8
+# removed (slowed loading): r.Streaming.NumStaticComponentsProcessedPerFrame 30
+# shader / PSO compile stutter: make sure precaching is on
+r.PSOPrecaching 1
+r.ShaderPipelineCache.Enabled 1
+# animation on worker threads + lower update rate for far characters (host and clients)
+a.ParallelAnimUpdate 1
+a.ParallelAnimEvaluation 1
+a.URO.Enable 1
+# Far detail (NOT view distance): distant scenery switches to simpler models sooner.
+# Nothing disappears, so no visibility advantage. Cuts the render (DRAW) thread time.
+r.StaticMeshLODDistanceScale 1.5
+foliage.LODDistanceScale 0.7
+r.SkeletalMeshLODRadiusScale 1.5
+# View distance 90% (owner's call, 2026-11-29). Same for every player with the mod.
+r.ViewDistanceScale 0.9

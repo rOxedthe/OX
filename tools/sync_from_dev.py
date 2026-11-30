@@ -1,0 +1,66 @@
+"""Copy OX mod source from the dev workspace (~/splitgate-mod) into this repo.
+
+Runs the dev pre-install check (tests/check.py) first. Copies code and shipped config only.
+Player data (ratings, leaderboards, match history, ban lists, pass progress) is never copied.
+Usage:  python tools/sync_from_dev.py [--no-check]
+"""
+import os, sys, shutil, subprocess
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DEV = os.path.expanduser("~/splitgate-mod")
+GAME_MODS = r"C:\Program Files (x86)\Steam\steamapps\common\Splitgate 2\PortalWars2\Binaries\Win64\ue4ss\Mods"
+
+MODS = ["HostTools", "MatchReporter", "PerfBoost", "LeaderboardUI", "OXPass", "OXComp", "OXQueue", "OXDiscord"]
+EXTRA = {   # shipped non-code files per mod (relative to the mod folder)
+    "HostTools": ["README.txt"],
+    "LeaderboardUI": ["hud.txt", "art/"],
+    "PerfBoost": ["*.txt"],
+    "OXDiscord": ["sender.ps1"],
+}
+
+if "--no-check" not in sys.argv:
+    r = subprocess.run([sys.executable, os.path.join(DEV, "tests", "check.py")], capture_output=True, text=True)
+    if r.returncode != 0:
+        sys.exit("dev check failed - not syncing\n" + r.stdout[-2000:] + r.stderr[-2000:])
+
+dst_root = os.path.join(REPO, "mods")
+if os.path.isdir(dst_root):
+    shutil.rmtree(dst_root)
+
+def cp(src, dst):
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    shutil.copy2(src, dst)
+
+n = 0
+for m in MODS:
+    src = os.path.join(DEV, "mods", m)
+    cp(os.path.join(src, "Scripts", "main.lua"), os.path.join(dst_root, m, "Scripts", "main.lua")); n += 1
+    for e in EXTRA.get(m, []):
+        if e.endswith("/"):
+            base = os.path.join(src, e[:-1])
+            for dp, _, fs in os.walk(base):
+                for f in fs:
+                    full = os.path.join(dp, f)
+                    cp(full, os.path.join(dst_root, m, os.path.relpath(full, src))); n += 1
+        elif e.startswith("*"):
+            for f in os.listdir(src):
+                if f.endswith(e[1:]):
+                    cp(os.path.join(src, f), os.path.join(dst_root, m, f)); n += 1
+        else:
+            cp(os.path.join(src, e), os.path.join(dst_root, m, e)); n += 1
+cp(os.path.join(DEV, "mods", "shared", "OXCommon", "OXCommon.lua"), os.path.join(dst_root, "shared", "OXCommon", "OXCommon.lua")); n += 1
+# the reward track lives in the game folder (edited there); ship the current one
+cp(os.path.join(GAME_MODS, "OXPass", "rewards.txt"), os.path.join(dst_root, "OXPass", "rewards.txt")); n += 1
+# empty ban list template
+with open(os.path.join(dst_root, "HostTools", "banlist.txt"), "w", newline="\n") as f:
+    f.write("# HostTools ban list. One ban per line:  id | name | reason | date\n"
+            "# id blank = name-only ban. Edit while the game is closed, or press F6 in game.\n")
+n += 1
+os.makedirs(os.path.join(dst_root, "MatchReporter", "matches"), exist_ok=True)
+open(os.path.join(dst_root, "MatchReporter", "matches", ".keep"), "w").close()
+
+for sub in ["ue4ss_gcfix"]:
+    d = os.path.join(REPO, "tools", sub)
+    if os.path.isdir(d): shutil.rmtree(d)
+    shutil.copytree(os.path.join(DEV, "tools", sub), d)
+print("synced", n, "mod files into", dst_root)

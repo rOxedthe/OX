@@ -1,0 +1,15 @@
+# PerfBoost HOST MODE - for a PC that hosts/spectates lobbies (AutoHost).
+# Applied on top of perf.txt with !hostmode on (or "host on" in perf_cmd.txt).
+# The match simulation (CPU) is untouched; only this PC's own rendering is cut.
+t.MaxFPS 30
+r.ScreenPercentage 25
+r.Shadow.Virtual.Enable 0
+r.ShadowQuality 0
+r.Tonemapper.Quality 0
+r.ViewDistanceScale 0.4
+r.SkeletalMeshLODBias 3
+r.StaticMeshLODDistanceScale 4
+r.ParticleLightQuality 0
+r.EmitterSpawnRateScale 0.25
+fx.Niagara.QualityLevel 0
+foliage.DensityScale 0

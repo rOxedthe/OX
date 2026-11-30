@@ -1,0 +1,40 @@
+# OX
+
+A free community client for **Splitgate 2** lobby hosts: ranked battle royale, the OX Pass, host tools and hosting performance mods, installed and kept up to date by the **OX Launcher**.
+
+## For players and hosts
+
+1. Install UE4SS once with [SGL](https://github.com/SGLifers/SGL) (Mods tab, enable any mod).
+2. Download `OXLauncher-<version>.zip` from [Releases](../../releases/latest) and extract it somewhere in your user folder (for example `Documents\OXLauncher`).
+3. Open `OXLauncher.exe`, press **Install OX**, then **PLAY**.
+
+The launcher updates itself and the OX mods, and shows patch notes when something new ships.
+It never overwrites your ratings, bans, OX Pass progress or match history.
+
+| Mod | What it does |
+| --- | --- |
+| HostTools | Kick, ban, safe `!start` (`!help` in chat) |
+| MatchReporter | Ranked BR: RP, tiers, match history, `!top`, `!rank` |
+| PerfBoost | Hosting performance: BR profile, auto quality, F11, `!fps` |
+| LeaderboardUI | In-game leaderboard, ranked and OX Pass pages (F12) |
+| OXPass | 50-level battle pass with titles, badges, banners, name colours |
+| OXComp | Comp mode: ready check, Bo3/Bo5, POI claims |
+| OXQueue | Serverless queue through custom lobbies (Ctrl+Q) |
+| OXDiscord | Posts match results to a Discord webhook |
+
+## Building
+
+Windows only. Needs Python 3 and nothing else (the launcher compiles with the C# compiler built into Windows).
+
+```
+python launcher/build.py        # -> dist/OXLauncher/ and dist/OXLauncher-<version>.zip
+```
+
+Releases are signed: see `tools/release/release.py`. Only the OX owner holds the release key.
+
+## License
+
+Copyright (c) 2026 OX. Code is licensed under the [Apache License 2.0](LICENSE).
+The OX name and logo are not; see [TRADEMARKS.md](TRADEMARKS.md).
+
+OX is an unofficial community project, not affiliated with or endorsed by 1047 Games. Splitgate is a trademark of 1047 Games.

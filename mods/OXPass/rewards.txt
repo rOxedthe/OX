@@ -1,0 +1,58 @@
+# OX PASS - SEASON 1 reward track (one reward per level).
+# level | type | value      types: title, banner, color, badge, unlock
+#   title  -> shown with your name (Career page, welcome line)
+#   banner -> rank banner art on your Career card (Mods\LeaderboardUIrtanners\<first word>.png)
+#   color  -> your name colour on leaderboards / Career
+#   badge  -> short tag shown before your name
+#   unlock -> text matched against game cosmetic paths (see entitlements.txt) -> unlocked in the Locker
+
+1  | title  | Recruit
+2  | badge  | OX
+3  | title  | Portal Rookie
+4  | banner | Bronze Plate
+5  | title  | Gate Hopper
+6  | color  | Bronze
+7  | badge  | S1
+8  | banner | Silver Plate
+9  | badge  | GRIND
+10 | title  | Splitter
+11 | badge  | SPLIT
+12 | color  | Silver
+13 | badge  | PORTAL
+14 | banner | Gold Plate
+15 | title  | Portal Veteran
+16 | badge  | RIFT
+17 | badge  | ACE
+18 | color  | Gold
+19 | badge  | VOID
+20 | title  | Gate Crasher
+21 | badge  | CLUTCH
+22 | banner | Platinum Plate
+23 | badge  | SNIPE
+24 | badge  | WARP
+25 | title  | Rift Walker
+26 | color  | Teal
+27 | badge  | APEX
+28 | banner | Diamond Plate
+29 | badge  | TITAN
+30 | title  | Void Runner
+31 | badge  | ECHO
+32 | badge  | NOVA
+33 | badge  | PULSE
+34 | color  | Ice
+35 | title  | Portal Master
+36 | banner | Proelium Plate
+37 | badge  | BLITZ
+38 | badge  | OMEN
+39 | badge  | SURGE
+40 | title  | Gatekeeper
+41 | badge  | PRIME
+42 | color  | Crimson
+43 | badge  | ZERO
+44 | badge  | FLUX
+45 | title  | Apex Splitter
+46 | badge  | HAVOC
+47 | badge  | LEGEND
+48 | banner | Champion Plate
+49 | color  | Champion
+50 | title  | OX Legend

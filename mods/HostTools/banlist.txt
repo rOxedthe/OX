@@ -1,0 +1,2 @@
+# HostTools ban list. One ban per line:  id | name | reason | date
+# id blank = name-only ban. Edit while the game is closed, or press F6 in game.

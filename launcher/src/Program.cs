@@ -1,0 +1,520 @@
+// OX Launcher. Copyright (c) 2026 OX. Licensed under the Apache License 2.0 (see LICENSE and NOTICE).
+// OX Launcher - native host. A borderless WinForms window with a WebView2 page (ui\index.html).
+// The page talks to this host with JSON messages: {id, cmd, args} -> {id, ok, data | error}.
+// Host-initiated events: {event, data}.
+//
+// Built with the C# 5 compiler that ships with Windows (.NET Framework 4.8), see build.ps1.
+// So: no string interpolation, no ?. operator, no nameof.
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+using System.Windows.Forms;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
+
+namespace OXLauncher
+{
+    static class Program
+    {
+        [STAThread]
+        static void Main()
+        {
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            Application.Run(new MainForm());
+        }
+    }
+
+    public partial class MainForm : Form
+    {
+        public const string Version = "0.1.0";
+        const string GameExe = "PortalWars2-Win64-Shipping";
+        const string SteamAppId = "2918300";
+
+        readonly WebView2 web = new WebView2();
+        readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 64 * 1024 * 1024 };
+        readonly string appDir = AppDomain.CurrentDomain.BaseDirectory;
+        readonly string dataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "OXLauncher");
+        Dictionary<string, object> settings = new Dictionary<string, object>();
+        Timer poll = new Timer { Interval = 2000 };
+        bool lastRunning;
+        bool busy;
+
+        [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int val, int size);
+
+        public MainForm()
+        {
+            Text = "OX Launcher";
+            FormBorderStyle = FormBorderStyle.None;
+            StartPosition = FormStartPosition.CenterScreen;
+            ClientSize = new Size(1200, 740);
+            MinimumSize = new Size(1000, 640);
+            BackColor = Color.FromArgb(10, 11, 15);
+            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+            web.Dock = DockStyle.Fill;
+            web.DefaultBackgroundColor = BackColor;
+            Controls.Add(web);
+            LoadSettings();
+            Load += async (s, e) => await InitWeb();
+            poll.Tick += (s, e) =>
+            {
+                bool r = GameRunning();
+                if (r != lastRunning) { lastRunning = r; Emit("game", new Dictionary<string, object> { { "running", r } }); }
+            };
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            try { int round = 2; DwmSetWindowAttribute(Handle, 33, ref round, 4); } catch { }   // Win11 rounded corners
+            try { int dark = 1; DwmSetWindowAttribute(Handle, 20, ref dark, 4); } catch { }
+        }
+
+        // Borderless: let the edges resize the window. WebView2 covers the client area, so we pad 1px
+        // and let WM_NCHITTEST return the resize zones around it.
+        protected override void WndProc(ref Message m)
+        {
+            const int WM_NCHITTEST = 0x84;
+            base.WndProc(ref m);
+            if (m.Msg == WM_NCHITTEST && WindowState == FormWindowState.Normal)
+            {
+                Point p = PointToClient(new Point(m.LParam.ToInt32() & 0xFFFF, m.LParam.ToInt32() >> 16));
+                int g = 6; bool l = p.X < g, r = p.X >= ClientSize.Width - g, t = p.Y < g, b = p.Y >= ClientSize.Height - g;
+                if (t && l) m.Result = (IntPtr)13; else if (t && r) m.Result = (IntPtr)14;
+                else if (b && l) m.Result = (IntPtr)16; else if (b && r) m.Result = (IntPtr)17;
+                else if (l) m.Result = (IntPtr)10; else if (r) m.Result = (IntPtr)11;
+                else if (t) m.Result = (IntPtr)12; else if (b) m.Result = (IntPtr)15;
+            }
+        }
+
+        async Task InitWeb()
+        {
+            Padding = new Padding(4);
+            try
+            {
+                Directory.CreateDirectory(dataDir);
+                var env = await CoreWebView2Environment.CreateAsync(null, Path.Combine(dataDir, "WebView2"));
+                await web.EnsureCoreWebView2Async(env);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("OX Launcher needs the Microsoft Edge WebView2 Runtime (built into Windows 11).\n\n" + ex.Message,
+                    "OX Launcher", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                Close(); return;
+            }
+            var core = web.CoreWebView2;
+            core.Settings.IsNonClientRegionSupportEnabled = true;   // CSS app-region: drag = title bar
+            core.Settings.AreDefaultContextMenusEnabled = false;
+            core.Settings.IsStatusBarEnabled = false;
+            core.Settings.AreBrowserAcceleratorKeysEnabled = Debugger.IsAttached || File.Exists(Path.Combine(appDir, "devtools.txt"));
+            core.Settings.AreDevToolsEnabled = core.Settings.AreBrowserAcceleratorKeysEnabled;
+            core.SetVirtualHostNameToFolderMapping("ox.launcher", Path.Combine(appDir, "ui"), CoreWebView2HostResourceAccessKind.Deny);
+            Directory.CreateDirectory(CustomDir);   // the user's own hero art; never shipped
+            core.SetVirtualHostNameToFolderMapping("ox.user", CustomDir, CoreWebView2HostResourceAccessKind.Allow);
+            core.NewWindowRequested += (s, e) => { e.Handled = true; OpenUrl(e.Uri); };
+            core.WebMessageReceived += OnMessage;
+            core.Navigate("https://ox.launcher/index.html");
+            lastRunning = GameRunning();
+            poll.Start();
+        }
+
+        // ---------------------------------------------------------------- messaging
+        void OnMessage(object sender, CoreWebView2WebMessageReceivedEventArgs e)
+        {
+            if (!e.Source.StartsWith("https://ox.launcher/")) return;
+            Dictionary<string, object> msg;
+            try { msg = json.Deserialize<Dictionary<string, object>>(e.WebMessageAsJson); } catch { return; }
+            object id = msg.ContainsKey("id") ? msg["id"] : null;
+            string cmd = msg.ContainsKey("cmd") ? msg["cmd"] as string : null;
+            var args = (msg.ContainsKey("args") ? msg["args"] : null) as Dictionary<string, object> ?? new Dictionary<string, object>();
+            try
+            {
+                object data = Dispatch(cmd, args, id);
+                if (data is NoReply) return;
+                Reply(id, true, data, null);
+            }
+            catch (Exception ex) { Reply(id, false, null, ex.Message); }
+        }
+
+        class NoReply { }
+
+        void Reply(object id, bool ok, object data, string error)
+        {
+            var r = new Dictionary<string, object> { { "id", id }, { "ok", ok }, { "data", data }, { "error", error } };
+            Post(json.Serialize(r));
+        }
+
+        void Emit(string ev, object data)
+        {
+            Post(json.Serialize(new Dictionary<string, object> { { "event", ev }, { "data", data } }));
+        }
+
+        void Post(string s)
+        {
+            if (InvokeRequired) { BeginInvoke(new Action(() => Post(s))); return; }
+            if (web.CoreWebView2 != null) web.CoreWebView2.PostWebMessageAsJson(s);
+        }
+
+        static string Str(Dictionary<string, object> a, string k) { return a.ContainsKey(k) && a[k] != null ? a[k].ToString() : ""; }
+
+        object Dispatch(string cmd, Dictionary<string, object> a, object id)
+        {
+            switch (cmd)
+            {
+                case "state": return State();
+                case "readMod": return ReadModFile(Str(a, "path"));
+                case "listMod": return ListModDir(Str(a, "path"));
+                case "setMod": SetModEnabled(Str(a, "name"), Str(a, "on") == "True"); return State();
+                case "install": RunInstall(id); return new NoReply();
+                case "launch": return Launch();
+                case "openFolder": return OpenFolder(Str(a, "which"));
+                case "openUrl": OpenUrl(Str(a, "url")); return null;
+                case "browseGame": return BrowseGame();
+                case "setSetting": settings[Str(a, "key")] = a.ContainsKey("value") ? a["value"] : null; SaveSettings(); return settings;
+                case "writeMod": WriteModFile(Str(a, "path"), Str(a, "text")); return null;
+                case "update.check": CheckUpdate(id); return new NoReply();
+                case "update.apply": ApplyUpdate(id); return new NoReply();
+                case "update.notes": return LocalNotes();
+                case "update.seen": settings["lastSeenVersion"] = Version; SaveSettings(); return null;
+                case "hero.pick": return PickHero();
+                case "hero.clear": foreach (var f in Directory.GetFiles(CustomDir, "hero.*")) File.Delete(f); return null;
+                case "win":
+                    string w = Str(a, "action");
+                    if (w == "min") WindowState = FormWindowState.Minimized;
+                    else if (w == "max") WindowState = WindowState == FormWindowState.Maximized ? FormWindowState.Normal : FormWindowState.Maximized;
+                    else if (w == "close") Close();
+                    return null;
+            }
+            throw new Exception("unknown command " + cmd);
+        }
+
+        // ---------------------------------------------------------------- settings
+        string SettingsPath { get { return Path.Combine(dataDir, "settings.json"); } }
+        void LoadSettings()
+        {
+            try { if (File.Exists(SettingsPath)) settings = json.Deserialize<Dictionary<string, object>>(File.ReadAllText(SettingsPath)); } catch { }
+            if (settings == null) settings = new Dictionary<string, object>();
+        }
+        void SaveSettings()
+        {
+            Directory.CreateDirectory(dataDir);
+            File.WriteAllText(SettingsPath, json.Serialize(settings));
+        }
+
+        // ---------------------------------------------------------------- game paths
+        string GameDir()
+        {
+            object o;
+            if (settings.TryGetValue("gameDir", out o) && o != null && IsGameDir(o.ToString())) return o.ToString();
+            foreach (var c in GameCandidates()) if (IsGameDir(c)) return c;
+            return null;
+        }
+        static bool IsGameDir(string d) { return !string.IsNullOrEmpty(d) && Directory.Exists(Path.Combine(d, @"PortalWars2\Binaries\Win64")); }
+
+        static IEnumerable<string> GameCandidates()
+        {
+            var list = new List<string>();
+            try
+            {
+                using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Valve\Steam"))
+                {
+                    string steam = k == null ? null : k.GetValue("SteamPath") as string;
+                    if (steam != null)
+                    {
+                        string vdf = Path.Combine(steam, @"steamapps\libraryfolders.vdf");
+                        if (File.Exists(vdf))
+                            foreach (Match m in Regex.Matches(File.ReadAllText(vdf), "\"path\"\\s+\"([^\"]+)\""))
+                                list.Add(Path.Combine(m.Groups[1].Value.Replace(@"\\", @"\"), @"steamapps\common\Splitgate 2"));
+                    }
+                }
+            }
+            catch { }
+            list.Add(@"C:\Program Files (x86)\Steam\steamapps\common\Splitgate 2");
+            return list;
+        }
+
+        string Win64 { get { var g = GameDir(); return g == null ? null : Path.Combine(g, @"PortalWars2\Binaries\Win64"); } }
+        string ModsDir { get { var w = Win64; return w == null ? null : Path.Combine(w, @"ue4ss\Mods"); } }
+        string PayloadDir { get { return Path.Combine(appDir, "payload"); } }
+
+        static bool GameRunning() { return Process.GetProcessesByName(GameExe).Length > 0; }
+
+        // ---------------------------------------------------------------- state
+        static readonly string[] OxMods = { "HostTools", "MatchReporter", "PerfBoost", "LeaderboardUI", "OXPass", "OXComp", "OXQueue", "OXDiscord" };
+
+        object State()
+        {
+            var s = new Dictionary<string, object>();
+            string g = GameDir(), w = Win64, mods = ModsDir;
+            s["version"] = Version;
+            s["gameDir"] = g;
+            s["gameFound"] = g != null;
+            s["running"] = GameRunning();
+            s["ue4ss"] = w != null && File.Exists(Path.Combine(w, @"ue4ss\UE4SS.dll")) && File.Exists(Path.Combine(w, "dwmapi.dll"));
+            s["gcfix"] = w != null && File.Exists(Path.Combine(w, @"ue4ss\UE4SS.dll.pre-gcfix"));
+            s["oxInstalled"] = ReadOr(mods == null ? null : Path.Combine(mods, @"shared\OXCommon\ox_version.txt"), null);
+            s["oxBundled"] = ReadOr(Path.Combine(PayloadDir, "version.txt"), null);
+            s["oxPresent"] = mods != null && OxMods.Any(m => Directory.Exists(Path.Combine(mods, m)));
+            s["settings"] = settings;
+            s["repo"] = BuildInfo.Repo;
+            s["hero"] = HeroUrl();
+            s["lastSeenVersion"] = settings.ContainsKey("lastSeenVersion") ? settings["lastSeenVersion"] : null;
+            var list = new List<object>();
+            if (mods != null && Directory.Exists(mods))
+            {
+                var enabled = ReadModsTxt(mods);
+                var names = new HashSet<string>(enabled.Keys, StringComparer.OrdinalIgnoreCase);
+                foreach (var d in Directory.GetDirectories(mods))
+                {
+                    string n = Path.GetFileName(d);
+                    if (n == "shared" || n.StartsWith("_")) continue;
+                    if (Directory.Exists(Path.Combine(d, "Scripts")) || Directory.Exists(Path.Combine(d, "dlls")) || names.Contains(n)) names.Add(n);
+                }
+                foreach (var n in names.OrderBy(x => x))
+                {
+                    bool present = Directory.Exists(Path.Combine(mods, n));
+                    bool on = enabled.ContainsKey(n) && enabled[n];
+                    if (!present) continue;
+                    list.Add(new Dictionary<string, object> { { "name", n }, { "on", on }, { "ox", OxMods.Contains(n) || n.StartsWith("OX") } });
+                }
+            }
+            s["mods"] = list;
+            return s;
+        }
+
+        static string ReadOr(string path, string dflt)
+        {
+            try { return path != null && File.Exists(path) ? File.ReadAllText(path).Trim() : dflt; } catch { return dflt; }
+        }
+
+        static Dictionary<string, bool> ReadModsTxt(string mods)
+        {
+            var r = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+            string p = Path.Combine(mods, "mods.txt");
+            if (!File.Exists(p)) return r;
+            foreach (var line in File.ReadAllLines(p))
+            {
+                var m = Regex.Match(line, @"^\s*([^;:\s][^:]*?)\s*:\s*([01])\s*$");
+                if (m.Success) r[m.Groups[1].Value] = m.Groups[2].Value == "1";
+            }
+            return r;
+        }
+
+        void SetModEnabled(string name, bool on)
+        {
+            if (GameRunning()) throw new Exception("Close Splitgate 2 first.");
+            string mods = ModsDir;
+            if (mods == null) throw new Exception("Game not found.");
+            if (!Regex.IsMatch(name, @"^[A-Za-z0-9_\- ]+$") || !Directory.Exists(Path.Combine(mods, name))) throw new Exception("No such mod.");
+            string p = Path.Combine(mods, "mods.txt");
+            var lines = File.Exists(p) ? File.ReadAllLines(p).ToList() : new List<string>();
+            var rx = new Regex(@"^\s*" + Regex.Escape(name) + @"\s*:", RegexOptions.IgnoreCase);
+            bool found = false;
+            for (int i = 0; i < lines.Count; i++) if (rx.IsMatch(lines[i])) { lines[i] = name + " : " + (on ? "1" : "0"); found = true; }
+            if (!found) lines.Add(name + " : " + (on ? "1" : "0"));
+            File.WriteAllLines(p, lines, Encoding.ASCII);
+        }
+
+        // Read-only access for the page: files under ue4ss\Mods only.
+        string SafeModPath(string rel)
+        {
+            string mods = ModsDir;
+            if (mods == null) throw new Exception("Game not found.");
+            string full = Path.GetFullPath(Path.Combine(mods, rel));
+            if (!full.StartsWith(Path.GetFullPath(mods) + "\\", StringComparison.OrdinalIgnoreCase)) throw new Exception("Path outside Mods.");
+            return full;
+        }
+        object ReadModFile(string rel)
+        {
+            string p = SafeModPath(rel);
+            if (!File.Exists(p)) return null;
+            using (var fs = new FileStream(p, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (var sr = new StreamReader(fs)) return sr.ReadToEnd();
+        }
+        object ListModDir(string rel)
+        {
+            string p = SafeModPath(rel);
+            if (!Directory.Exists(p)) return new string[0];
+            return Directory.GetFiles(p).Select(Path.GetFileName).OrderBy(x => x).ToArray();
+        }
+        // Writes are limited to a few config files the page edits.
+        static readonly string[] Writable = { @"OXDiscord\config.txt", @"MatchReporter\testmode.txt" };
+        void WriteModFile(string rel, string text)
+        {
+            if (!Writable.Contains(rel, StringComparer.OrdinalIgnoreCase)) throw new Exception("Not writable from the launcher.");
+            if (GameRunning()) throw new Exception("Close Splitgate 2 first.");
+            File.WriteAllText(SafeModPath(rel), text);
+        }
+
+        // ---------------------------------------------------------------- hero art (local only)
+        string CustomDir { get { return Path.Combine(dataDir, "custom"); } }
+        static readonly string[] HeroExt = { ".png", ".jpg", ".jpeg", ".webp", ".gif" };
+        string HeroUrl()
+        {
+            if (!Directory.Exists(CustomDir)) return null;
+            var f = Directory.GetFiles(CustomDir, "hero.*").FirstOrDefault(x => HeroExt.Contains(Path.GetExtension(x).ToLowerInvariant()));
+            return f == null ? null : "https://ox.user/" + Path.GetFileName(f) + "?v=" + File.GetLastWriteTimeUtc(f).Ticks;
+        }
+        object PickHero()
+        {
+            using (var d = new OpenFileDialog { Title = "Choose hero art", Filter = "Images|*.png;*.jpg;*.jpeg;*.webp;*.gif" })
+            {
+                if (d.ShowDialog(this) != DialogResult.OK) return null;
+                string ext = Path.GetExtension(d.FileName).ToLowerInvariant();
+                if (!HeroExt.Contains(ext)) throw new Exception("Pick a PNG, JPG, WEBP or GIF.");
+                if (new FileInfo(d.FileName).Length > 30L * 1024 * 1024) throw new Exception("That image is over 30 MB.");
+                Directory.CreateDirectory(CustomDir);
+                foreach (var f in Directory.GetFiles(CustomDir, "hero.*")) File.Delete(f);
+                File.Copy(d.FileName, Path.Combine(CustomDir, "hero" + ext));
+            }
+            return HeroUrl();
+        }
+
+        // ---------------------------------------------------------------- actions
+        object Launch()
+        {
+            if (GameRunning()) return "running";
+            OpenUrl("steam://rungameid/" + SteamAppId);
+            object after;
+            if (settings.TryGetValue("afterLaunch", out after) && after != null)
+            {
+                if (after.ToString() == "minimize") WindowState = FormWindowState.Minimized;
+                else if (after.ToString() == "close") { var t = new Timer { Interval = 1500 }; t.Tick += (s, e) => Close(); t.Start(); }
+            }
+            return "started";
+        }
+
+        object OpenFolder(string which)
+        {
+            string p = null;
+            if (which == "game") p = GameDir();
+            else if (which == "mods") p = ModsDir;
+            else if (which == "matches") p = ModsDir == null ? null : Path.Combine(ModsDir, @"MatchReporter\matches");
+            else if (which == "data") p = dataDir;
+            if (p == null || !Directory.Exists(p)) throw new Exception("Folder not found.");
+            Process.Start("explorer.exe", "\"" + p + "\"");
+            return null;
+        }
+
+        static void OpenUrl(string url)
+        {
+            if (url.StartsWith("https://") || url.StartsWith("steam://")) Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+        }
+
+        object BrowseGame()
+        {
+            using (var d = new FolderBrowserDialog { Description = "Select the \"Splitgate 2\" folder (the one that contains PortalWars2)" })
+            {
+                if (d.ShowDialog(this) != DialogResult.OK) return State();
+                if (!IsGameDir(d.SelectedPath)) throw new Exception("That folder doesn't contain PortalWars2\\Binaries\\Win64.");
+                settings["gameDir"] = d.SelectedPath; SaveSettings();
+            }
+            return State();
+        }
+
+        // ---------------------------------------------------------------- install / update
+        // Same rules as tools/host_pack/install_ox.ps1: back up existing OX mods, copy the payload,
+        // keep host-edited config files, never ship or touch ratings/bans/pass/match data,
+        // enable the mods in mods.txt, apply the UE4SS gc null-check fix.
+        static readonly string[] KeepIfPresent = { "rewards.txt", "perf.txt", "br.txt", "hostmode.txt", "tier1.txt", "tier2.txt", "mappass.txt", "hud.txt", "banlist.txt", "config.txt" };
+
+        void RunInstall(object id)
+        {
+            if (busy) { Reply(id, false, null, "An install is already running."); return; }
+            busy = true;
+            Task.Run(() =>
+            {
+                try
+                {
+                    InstallCore();
+                    Reply(id, true, State(), null);
+                }
+                catch (Exception ex) { Log("ERROR: " + ex.Message); Reply(id, false, null, ex.Message); }
+                finally { busy = false; }
+            });
+        }
+
+        void Log(string s) { Emit("log", s); }
+
+        void InstallCore()
+        {
+            if (GameRunning()) throw new Exception("Close Splitgate 2 first.");
+            string w = Win64, mods = ModsDir;
+            if (w == null) throw new Exception("Splitgate 2 not found. Set the game folder in Settings.");
+            if (!File.Exists(Path.Combine(w, @"ue4ss\UE4SS.dll")) || !File.Exists(Path.Combine(w, "dwmapi.dll")))
+                throw new Exception("UE4SS isn't installed. Install it with SGL first (Mods tab, enable any mod), then come back.");
+            string src = Path.Combine(PayloadDir, "Mods");
+            if (!Directory.Exists(src)) throw new Exception("This launcher has no OX payload folder.");
+
+            var names = Directory.GetDirectories(src).Select(Path.GetFileName).Where(n => n != "shared").ToList();
+            var had = names.Concat(new[] { @"shared\OXCommon" }).Where(n => Directory.Exists(Path.Combine(mods, n))).ToList();
+            if (had.Count > 0)
+            {
+                string bak = Path.Combine(mods, "_ox_backup_" + DateTime.Now.ToString("yyyyMMdd_HHmmss"));
+                foreach (var n in had) CopyDir(Path.Combine(mods, n), Path.Combine(bak, n.Replace('\\', '_')), false);
+                Log("Backed up current OX mods to " + Path.GetFileName(bak));
+            }
+
+            int copied = 0, kept = 0;
+            foreach (var f in Directory.GetFiles(src, "*", SearchOption.AllDirectories))
+            {
+                string rel = f.Substring(src.Length + 1), dst = Path.Combine(mods, rel);
+                Directory.CreateDirectory(Path.GetDirectoryName(dst));
+                if (File.Exists(dst) && KeepIfPresent.Contains(Path.GetFileName(f), StringComparer.OrdinalIgnoreCase)) { kept++; continue; }
+                File.Copy(f, dst, true); copied++;
+            }
+            Log("Copied " + copied + " files (" + kept + " of your config files kept)");
+
+            foreach (var n in names) SetModEnabledNoCheck(mods, n);
+            Log("Enabled " + string.Join(", ", names));
+
+            string ver = ReadOr(Path.Combine(PayloadDir, "version.txt"), "unknown");
+            File.WriteAllText(Path.Combine(mods, @"shared\OXCommon\ox_version.txt"), ver);
+
+            string patch = Path.Combine(PayloadDir, "patch_gc_nullcheck.ps1");
+            if (File.Exists(patch))
+            {
+                var psi = new ProcessStartInfo("powershell.exe", "-NoProfile -ExecutionPolicy Bypass -File \"" + patch + "\" -Dll \"" + Path.Combine(w, @"ue4ss\UE4SS.dll") + "\"")
+                { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
+                using (var p = Process.Start(psi))
+                {
+                    string o = p.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd();
+                    p.WaitForExit();
+                    foreach (var line in o.Split('\n')) if (line.Trim().Length > 0) Log("UE4SS fix: " + line.Trim());
+                    if (p.ExitCode != 0) throw new Exception("UE4SS crash fix failed (exit " + p.ExitCode + ").");
+                }
+            }
+            Log("Done. OX " + ver + " installed.");
+        }
+
+        void SetModEnabledNoCheck(string mods, string name)
+        {
+            string p = Path.Combine(mods, "mods.txt");
+            var lines = File.Exists(p) ? File.ReadAllLines(p).ToList() : new List<string>();
+            var rx = new Regex(@"^\s*" + Regex.Escape(name) + @"\s*:", RegexOptions.IgnoreCase);
+            bool found = false;
+            for (int i = 0; i < lines.Count; i++) if (rx.IsMatch(lines[i])) { lines[i] = name + " : 1"; found = true; }
+            if (!found) lines.Add(name + " : 1");
+            File.WriteAllLines(p, lines, Encoding.ASCII);
+        }
+
+        static void CopyDir(string from, string to, bool overwrite)
+        {
+            Directory.CreateDirectory(to);
+            foreach (var f in Directory.GetFiles(from, "*", SearchOption.AllDirectories))
+            {
+                string dst = Path.Combine(to, f.Substring(from.Length + 1));
+                Directory.CreateDirectory(Path.GetDirectoryName(dst));
+                File.Copy(f, dst, overwrite);
+            }
+        }
+    }
+}

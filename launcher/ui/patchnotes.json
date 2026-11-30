@@ -1,0 +1,17 @@
+[
+  {
+    "version": "0.1.0",
+    "date": "2026-11-30",
+    "title": "First OX Launcher",
+    "items": [
+      "One-click PLAY through Steam, with game, UE4SS and OX status at a glance.",
+      "Install and update all OX mods. Your ranks, bans, pass progress and settings are always kept.",
+      "Ranked BR leaderboard with rank emblems, plus a test-mode board.",
+      "OX Pass: your level, the full 50-level reward track and the pass leaderboard.",
+      "Turn any UE4SS mod on or off.",
+      "Settings for the game folder, ranked test mode and the Discord webhook.",
+      "Signed auto-updates with patch notes like these.",
+      "New Valk sea-and-sky theme."
+    ]
+  }
+]

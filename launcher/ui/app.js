@@ -1,0 +1,364 @@
+// OX Launcher. Copyright (c) 2026 OX. Apache-2.0.
+// OX Launcher page logic. Talks to the C# host via chrome.webview messages.
+"use strict";
+
+// ------------------------------------------------------------------ host bridge
+const host = (() => {
+  const wv = window.chrome && window.chrome.webview;
+  const pending = new Map();
+  const listeners = {};
+  let next = 1;
+  if (wv) wv.addEventListener("message", (e) => {
+    const m = e.data;
+    if (m && m.event) { (listeners[m.event] || []).forEach((f) => f(m.data)); return; }
+    const p = pending.get(m.id);
+    if (!p) return;
+    pending.delete(m.id);
+    m.ok ? p.resolve(m.data) : p.reject(new Error(m.error || "failed"));
+  });
+  return {
+    call(cmd, args) {
+      if (!wv) return Promise.reject(new Error("not running inside the launcher"));
+      const id = next++;
+      return new Promise((resolve, reject) => { pending.set(id, { resolve, reject }); wv.postMessage({ id, cmd, args: args || {} }); });
+    },
+    on(ev, f) { (listeners[ev] = listeners[ev] || []).push(f); },
+  };
+})();
+
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+function setHero(url) {
+  const img = $("#heroCustom");
+  if (url) { if (img.getAttribute("src") !== url) img.src = url; img.hidden = false; $("#heroShade").hidden = false; $("#hero").classList.add("has-custom"); }
+  else { img.hidden = true; img.removeAttribute("src"); $("#heroShade").hidden = true; $("#hero").classList.remove("has-custom"); }
+}
+let toastTimer;
+function toast(msg, err) {
+  const t = $("#toast");
+  t.textContent = msg; t.className = "toast" + (err ? " err" : ""); t.hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => (t.hidden = true), err ? 6000 : 3000);
+}
+async function call(cmd, args) {
+  try { return await host.call(cmd, args); } catch (e) { toast(e.message, true); throw e; }
+}
+
+// ------------------------------------------------------------------ ranks (mirror of MatchReporter GameRank)
+const TIERS = ["Bronze", "Silver", "Gold", "Platinum", "Diamond", "Proelium", "Champion"];
+const ROMAN = { 4: "IV", 3: "III", 2: "II", 1: "I" };
+function gameRank(rp, pos) {
+  rp = Math.max(0, rp || 0);
+  if (rp >= 7200 && pos && pos <= 10) { const d = 4 - Math.min(3, Math.floor((rp - 7200) / 300)); return { tier: 6, div: d, label: "Champion " + ROMAN[d] }; }
+  if (rp >= 7200) return { tier: 5, div: 1, label: "Proelium I" };
+  const i = Math.min(5, Math.floor(rp / 1200)), d = 4 - Math.min(3, Math.floor((rp - i * 1200) / 300));
+  return { tier: i, div: d, label: TIERS[i] + " " + ROMAN[d] };
+}
+const emblem = (r) => `img/ranks/${TIERS[r.tier].toLowerCase()}_${ROMAN[r.div].toLowerCase()}.png`;
+function divProgress(rp, r) {
+  if (r.tier >= 5 && rp >= 7200) return 1;
+  return ((rp % 300) / 300);
+}
+
+// ------------------------------------------------------------------ data
+const data = { state: null, me: "", ratings: [], test: [], feed: [], pass: [], rewards: [] };
+
+function parseRatings(text) {
+  const out = [];
+  (text || "").split(/\r?\n/).forEach((l) => {
+    if (!l.trim() || l.startsWith("#")) return;
+    const f = l.split("|").map((x) => x.trim());
+    if (f.length < 10) return;
+    out.push({ key: f[0], name: f[1], rp: +f[2], matches: +f[3], wins: +f[4], losses: +f[5], kills: +f[7], deaths: +f[8],
+      bot: f[9] === "bot", peak: +(f[10] || f[2]), top3: +(f[13] || 0) });
+  });
+  out.sort((a, b) => b.rp - a.rp);
+  return out;
+}
+function parseFeed(text) {
+  const matches = [];
+  let cur = null;
+  (text || "").split(/\r?\n/).forEach((l) => {
+    const f = l.split("|");
+    if (f[0] === "match") { cur = { t: +f[1], map: f[2], squads: +f[3], winner: f[4], test: f[5] === "1", players: [] }; matches.push(cur); }
+    else if (f[0] === "p" && cur) cur.players.push({ name: f[2], place: +f[3], of: +f[4], delta: +f[5], rp: +f[6], tier: f[7], kills: +f[8], move: f[9] });
+  });
+  return matches.reverse();
+}
+function parsePipe(text, min) {
+  return (text || "").split(/\r?\n/).filter((l) => l.trim() && !l.trim().startsWith("#")).map((l) => l.split("|").map((x) => x.trim())).filter((f) => f.length >= min);
+}
+
+async function loadData() {
+  const read = (p) => host.call("readMod", { path: p }).catch(() => null);
+  const [me, r, rt, feed, pass, rewards] = await Promise.all([
+    read("MatchReporter\\me.txt"), read("MatchReporter\\ratings.txt"), read("MatchReporter\\ratings-test.txt"),
+    read("MatchReporter\\feed.txt"), read("OXPass\\pass.txt"), read("OXPass\\rewards.txt"),
+  ]);
+  data.me = (me || "").trim();
+  data.ratings = parseRatings(r).filter((x) => !x.bot);
+  data.test = parseRatings(rt);
+  data.feed = parseFeed(feed);
+  data.pass = parsePipe(pass, 2).map((f) => ({ name: f[0], xp: +f[1], last: f[2] || "" })).sort((a, b) => b.xp - a.xp);
+  data.rewards = parsePipe(rewards, 3).map((f) => ({ level: +f[0], type: f[1], value: f[2] })).filter((x) => x.level > 0);
+}
+
+const passLevel = (xp) => Math.min(50, 1 + Math.floor((xp || 0) / 1000));
+
+// ------------------------------------------------------------------ render
+function renderState() {
+  const s = data.state;
+  if (!s) return;
+  const play = $("#play"), st = $("#playStatus");
+  play.classList.toggle("running", !!s.running);
+  play.textContent = s.running ? "RUNNING" : "PLAY";
+  play.disabled = !s.gameFound || s.running;
+  st.textContent = !s.gameFound ? "Splitgate 2 not found. Set the folder in Settings."
+    : s.running ? "Splitgate 2 is running. Close it to change mods."
+    : s.oxInstalled ? "OX " + s.oxInstalled + " ready." : s.oxPresent ? "OX mods found (installed by hand)." : "OX isn't installed yet.";
+
+  const checks = [
+    [s.gameFound, "Splitgate 2", s.gameFound ? s.gameDir : "Not found"],
+    [s.ue4ss, "UE4SS mod loader", s.ue4ss ? "Installed" : "Install it with SGL first (Mods tab), then come back."],
+    [s.gcfix ? true : (s.ue4ss ? "warn" : false), "UE4SS crash fix", s.gcfix ? "Applied" : "Applied when you install OX"],
+    [s.oxInstalled || s.oxPresent ? (s.oxInstalled && s.oxBundled && s.oxInstalled < s.oxBundled ? "warn" : true) : false, "OX mods",
+      s.oxInstalled ? (s.oxBundled && s.oxInstalled < s.oxBundled ? `${s.oxInstalled} installed, ${s.oxBundled} available` : `${s.oxInstalled}, up to date`)
+      : s.oxPresent ? "Present (not installed by the launcher)" : "Not installed"],
+  ];
+  $("#checks").innerHTML = checks.map(([ok, t, d]) =>
+    `<li><span class="dot ${ok === true ? "ok" : ok === "warn" ? "warn" : "bad"}"></span><div><div>${esc(t)}</div><div class="detail">${esc(d)}</div></div></li>`).join("");
+  const ib = $("#install");
+  const upd = s.oxInstalled && s.oxBundled && s.oxInstalled < s.oxBundled;
+  ib.textContent = s.oxInstalled ? (upd ? "Update OX" : "Reinstall OX") : "Install OX";
+  ib.disabled = !s.gameFound || !s.ue4ss || s.running || !s.oxBundled;
+  $("#installNote").textContent = s.running ? "Close the game first." : "Your ranks, bans, pass progress and settings are kept.";
+
+  $("#gameDir").textContent = s.gameDir || "Not found";
+  $("#aboutVer").textContent = "Version " + s.version + (s.oxBundled ? " · OX payload " + s.oxBundled : "");
+  $("#afterLaunch").value = (s.settings && s.settings.afterLaunch) || "keep";
+  setHero(s.hero);
+  renderMods();
+}
+
+function renderPlayer() {
+  const me = data.me && data.ratings.find((r) => r.name.toLowerCase() === data.me.toLowerCase());
+  const pass = data.me && data.pass.find((p) => p.name.toLowerCase() === data.me.toLowerCase());
+  if (!data.me) { $("#playerCard").innerHTML = ""; return; }
+  const rp = me ? me.rp : 0, pos = me ? data.ratings.indexOf(me) + 1 : 0, r = gameRank(rp, pos);
+  $("#playerCard").innerHTML = `<img src="${emblem(r)}" alt="">
+    <div style="flex:1;min-width:0"><div class="pc-name">${esc(data.me)}</div><div class="pc-tier">${esc(r.label)} &middot; ${rp} RP</div>
+    <div class="bar"><i style="width:${Math.round(divProgress(rp, r) * 100)}%"></i></div>
+    <div class="pc-meta">${me ? `#${pos} &middot; ${me.matches} matches` : "Unranked"}${pass ? ` &middot; Pass Lv ${passLevel(pass.xp)}` : ""}</div></div>`;
+}
+
+function renderRecent() {
+  const el = $("#recent");
+  const list = data.feed.filter((m) => !m.test).slice(0, 6);
+  if (!list.length) { el.innerHTML = `<div class="empty">No ranked matches on this PC yet.</div>`; return; }
+  el.innerHTML = list.map((m) => {
+    const p = m.players.find((x) => data.me && x.name.toLowerCase() === data.me.toLowerCase()) || m.players[0];
+    const when = new Date(m.t * 1000).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+    const d = p ? p.delta : 0;
+    return `<div class="match"><div class="place ${p && p.place === 1 ? "p1" : ""}">${p ? "#" + p.place : "-"}</div>
+      <div><div class="map">${esc(m.map)}</div><div class="sub">${esc(when)} &middot; ${m.squads} squads${p ? ` &middot; ${p.kills} kills &middot; ${esc(p.tier)}` : ""}</div></div>
+      <div class="delta ${d > 0 ? "up" : d < 0 ? "down" : ""}">${p ? (d > 0 ? "+" : "") + d + " RP" : ""}</div></div>`;
+  }).join("");
+}
+
+let board = "real";
+function renderBoard() {
+  const rows = board === "real" ? data.ratings : data.test;
+  $("#boardEmpty").hidden = rows.length > 0;
+  $("#board").innerHTML = rows.slice(0, 200).map((p, i) => {
+    const r = gameRank(p.rp, i + 1), me = data.me && p.name.toLowerCase() === data.me.toLowerCase();
+    return `<tr class="${me ? "me" : ""}"><td class="pos">${i + 1}</td><td class="name">${esc(p.name)}${p.bot ? '<span class="tag">bot</span>' : ""}${me ? '<span class="tag">you</span>' : ""}</td>
+      <td><div class="rank"><img src="${emblem(r)}" alt="">${esc(r.label)}</div></td><td class="r">${p.rp}</td><td class="r">${p.matches}</td><td class="r">${p.wins}</td>
+      <td class="r">${p.top3}</td><td class="r">${(p.kills / Math.max(1, p.deaths)).toFixed(2)}</td><td class="r">${p.peak}</td></tr>`;
+  }).join("");
+}
+
+function renderPass() {
+  const me = data.me && data.pass.find((p) => p.name.toLowerCase() === data.me.toLowerCase());
+  const xp = me ? me.xp : 0, lv = passLevel(xp), into = lv >= 50 ? 1000 : xp - (lv - 1) * 1000;
+  $("#passSummary").innerHTML = `<div class="lvl-big">${lv}</div><div><div class="label">${esc(data.me || "You")} &middot; Level ${lv} of 50</div>
+    <div class="bar"><i style="width:${into / 10}%"></i></div><div class="muted small" style="margin-top:6px">${lv >= 50 ? "Max level" : `${into} / 1000 XP to level ${lv + 1}`}</div></div>`;
+  const labels = { title: "Title", badge: "Badge", banner: "Banner", color: "Name colour", unlock: "Cosmetic" };
+  $("#track").innerHTML = data.rewards.map((r) => `<div class="tier ${r.level <= lv ? "got" : "locked"} ${r.level === lv ? "cur" : ""}">
+      <div class="n">${r.level}</div><div><div class="kind">${esc(labels[r.type] || r.type)}</div><div class="val">${esc(r.value)}</div></div></div>`).join("");
+  const cur = $("#track .cur");
+  if (cur) cur.scrollIntoView({ inline: "center", block: "nearest" });
+  $("#passBoard").innerHTML = data.pass.slice(0, 100).map((p, i) => `<tr class="${me === p ? "me" : ""}"><td class="pos">${i + 1}</td><td class="name">${esc(p.name)}</td>
+    <td class="r">${passLevel(p.xp)}</td><td class="r">${p.xp}</td><td class="r muted">${esc(p.last)}</td></tr>`).join("");
+}
+
+const MOD_INFO = {
+  HostTools: "Kick, ban and a safe !start for lobby hosts. !help in chat.",
+  MatchReporter: "Ranked BR: RP, tiers, match history, !top and !rank.",
+  PerfBoost: "Hosting performance: BR profile, auto quality, F11 toggle, !fps.",
+  LeaderboardUI: "In-game leaderboard, ranked and OX Pass pages (F12).",
+  OXPass: "The OX Pass: XP from matches, 50 levels of rewards.",
+  OXComp: "Comp mode: ready check, Bo3/Bo5, POI claims.",
+  OXQueue: "Serverless queue through custom lobbies (Ctrl+Q).",
+  OXDiscord: "Posts match results to a Discord webhook (set it in Settings).",
+  OXDev: "Developer tools. Leave off.",
+  OXShieldWatch: "Diagnostics for the shield-popping bug.",
+  OXSkins: "Experimental colour presets.",
+};
+function renderMods() {
+  const s = data.state;
+  const card = (m) => `<div class="mod"><div class="info"><div class="t">${esc(m.name)}</div><div class="d">${esc(MOD_INFO[m.name] || "UE4SS mod")}</div></div>
+    <label class="switch" title="${m.on ? "On" : "Off"}"><input type="checkbox" data-mod="${esc(m.name)}" ${m.on ? "checked" : ""} ${s.running ? "disabled" : ""}><span></span></label></div>`;
+  const mods = s.mods || [];
+  $("#oxMods").innerHTML = mods.filter((m) => m.ox).map(card).join("") || `<div class="muted">No OX mods installed. Install from the Play tab.</div>`;
+  $("#otherMods").innerHTML = mods.filter((m) => !m.ox).map(card).join("") || `<div class="muted">None.</div>`;
+}
+
+async function refresh() {
+  try { data.state = await host.call("state"); } catch (e) { toast(e.message, true); return; }
+  renderState();
+  if (data.state.gameFound) {
+    await loadData();
+    const tm = await host.call("readMod", { path: "MatchReporter\\testmode.txt" }).catch(() => null);
+    $("#testMode").checked = !!(tm && tm.trim() === "on");
+    const cfg = await host.call("readMod", { path: "OXDiscord\\config.txt" }).catch(() => null);
+    const m = cfg && cfg.match(/^\s*webhook_url\s*=\s*(\S*)/m);
+    $("#webhook").value = m ? m[1] : "";
+  }
+  renderPlayer(); renderRecent(); renderBoard(); renderPass();
+}
+
+// ------------------------------------------------------------------ events
+document.querySelectorAll(".nav").forEach((b) => b.addEventListener("click", () => {
+  document.querySelectorAll(".nav").forEach((x) => x.classList.toggle("active", x === b));
+  document.querySelectorAll(".page").forEach((p) => p.classList.toggle("active", p.id === "page-" + b.dataset.page));
+  if (b.dataset.page === "pass") { const cur = $("#track .cur"); if (cur) cur.scrollIntoView({ inline: "center", block: "nearest" }); }
+}));
+document.querySelectorAll("[data-win]").forEach((b) => b.addEventListener("click", () => host.call("win", { action: b.dataset.win })));
+document.querySelectorAll("#boardSeg button").forEach((b) => b.addEventListener("click", () => {
+  board = b.dataset.board;
+  document.querySelectorAll("#boardSeg button").forEach((x) => x.classList.toggle("on", x === b));
+  renderBoard();
+}));
+
+$("#play").addEventListener("click", async () => {
+  const r = await call("launch");
+  if (r === "started") { $("#playStatus").textContent = "Starting Splitgate 2 through Steam…"; }
+});
+$("#install").addEventListener("click", async () => {
+  const b = $("#install"), log = $("#log");
+  b.disabled = true; log.hidden = false; log.textContent = "";
+  try { data.state = await call("install"); toast("OX installed."); } catch (e) { /* toast shown */ }
+  await refresh();
+});
+host.on("log", (line) => { const log = $("#log"); log.hidden = false; log.textContent += line + "\n"; log.scrollTop = log.scrollHeight; });
+host.on("game", () => refresh());
+
+$("#oxMods").parentElement.addEventListener("change", async (e) => {
+  const i = e.target.closest("input[data-mod]");
+  if (!i) return;
+  try { data.state = await call("setMod", { name: i.dataset.mod, on: i.checked }); renderMods(); }
+  catch (err) { i.checked = !i.checked; }
+});
+$("#openMods").addEventListener("click", () => call("openFolder", { which: "mods" }));
+$("#openGame").addEventListener("click", () => call("openFolder", { which: "game" }));
+$("#openData").addEventListener("click", () => call("openFolder", { which: "data" }));
+$("#browseGame").addEventListener("click", async () => { data.state = await call("browseGame"); refresh(); });
+$("#pickHero").addEventListener("click", async () => { const r = await call("hero.pick"); if (r !== null) { setHero(r); toast("Hero art set."); } });
+$("#clearHero").addEventListener("click", async () => { await call("hero.clear"); setHero(null); });
+$("#afterLaunch").addEventListener("change", (e) => call("setSetting", { key: "afterLaunch", value: e.target.value }));
+$("#testMode").addEventListener("change", async (e) => {
+  try { await call("writeMod", { path: "MatchReporter\\testmode.txt", text: e.target.checked ? "on" : "off" }); toast("Test mode " + (e.target.checked ? "on" : "off") + ". Applies next game start."); }
+  catch (err) { e.target.checked = !e.target.checked; }
+});
+$("#saveWebhook").addEventListener("click", async () => {
+  const url = $("#webhook").value.trim();
+  if (url && !/^https:\/\/(discord\.com|discordapp\.com|ptb\.discord\.com|canary\.discord\.com)\/api\/webhooks\//.test(url)) { toast("That isn't a Discord webhook URL.", true); return; }
+  let cfg = (await host.call("readMod", { path: "OXDiscord\\config.txt" }).catch(() => null)) || "";
+  cfg = /^\s*webhook_url\s*=.*$/m.test(cfg) ? cfg.replace(/^\s*webhook_url\s*=.*$/m, "webhook_url = " + url) : cfg + (cfg && !cfg.endsWith("\n") ? "\n" : "") + "webhook_url = " + url + "\n";
+  await call("writeMod", { path: "OXDiscord\\config.txt", text: cfg });
+  toast(url ? "Webhook saved." : "Webhook removed.");
+});
+window.addEventListener("focus", () => refresh());
+
+// ------------------------------------------------------------------ updates + patch notes
+const vcmp = (a, b) => { const x = String(a || "0").split(".").map(Number), y = String(b || "0").split(".").map(Number);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (x[i] || 0) - (y[i] || 0); if (d) return d; } return 0; };
+const notesHtml = (list) => list.map((n) => `<div class="ver"><b>${esc(n.version)}</b><i>${esc(n.title || "")}</i><span>${esc(n.date || "")}</span></div>
+  <ul>${(n.items || []).map((i) => `<li>${esc(i)}</li>`).join("")}</ul>`).join("");
+let update = null;
+const modal = { el: $("#modal"), mode: "" };
+function openModal(mode, eyebrow, title, list) {
+  modal.mode = mode;
+  $("#modalEyebrow").textContent = eyebrow; $("#modalTitle").textContent = title;
+  $("#modalNotes").innerHTML = notesHtml(list) || `<p class="muted">No patch notes.</p>`;
+  $("#modalProgress").hidden = true;
+  $("#modalGo").textContent = mode === "update" ? "Update now" : "Let's go";
+  $("#modalLater").hidden = mode !== "update";
+  $("#modalGo").disabled = $("#modalLater").disabled = false;
+  modal.el.hidden = false; $("#modalGo").focus();
+}
+function closeModal() {
+  modal.el.hidden = true;
+  if (modal.mode === "whatsnew") host.call("update.seen").catch(() => {});
+}
+$("#modalLater").addEventListener("click", closeModal);
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !modal.el.hidden && !$("#modalGo").disabled) closeModal(); });
+$("#modalGo").addEventListener("click", async () => {
+  if (modal.mode !== "update") { closeModal(); return; }
+  $("#modalGo").disabled = $("#modalLater").disabled = true;
+  $("#modalProgress").hidden = false;
+  try { await call("update.apply"); $("#modalProgress span").textContent = "Restarting…"; }
+  catch (e) { $("#modalGo").disabled = $("#modalLater").disabled = false; $("#modalProgress").hidden = true; }
+});
+host.on("update.progress", (p) => {
+  $("#modalProgress i").style.width = p.pct + "%";
+  $("#modalProgress span").textContent = p.stage === "install" ? "Installing…" : `Downloading… ${p.pct}%`;
+});
+function showUpdate() { if (update) openModal("update", "Update available", `OX Launcher ${update.latest}`, update.notes || []); }
+$("#updateBarBtn").addEventListener("click", showUpdate);
+
+async function checkUpdates(manual) {
+  $("#updateStatus").textContent = "Checking…";
+  let r;
+  try { r = await host.call("update.check"); } catch (e) { $("#updateStatus").textContent = e.message; return; }
+  if (!r.configured) { $("#updateStatus").textContent = "This build has no update channel."; return; }
+  if (r.error) { $("#updateStatus").textContent = "Couldn't check: " + r.error; if (manual) toast("Couldn't check for updates: " + r.error, true); return; }
+  if (r.available) {
+    update = r;
+    $("#updateStatus").textContent = `Version ${r.latest} is available.`;
+    $("#updateBarText").textContent = `OX Launcher ${r.latest} is out.`;
+    $("#updateBar").hidden = false;
+    if (modal.el.hidden) showUpdate();
+  } else {
+    $("#updateStatus").textContent = `Up to date (${r.current}).`;
+    if (manual) toast("You're on the latest version.");
+  }
+}
+$("#checkUpdates").addEventListener("click", () => checkUpdates(true));
+$("#showNotes").addEventListener("click", async () => {
+  const notes = (await host.call("update.notes").catch(() => null)) || [];
+  openModal("notes", "Patch notes", "What's changed", notes);
+});
+$("#autoOx").addEventListener("change", (e) => call("setSetting", { key: "autoUpdateOx", value: e.target.checked }));
+
+async function startup() {
+  await refresh();
+  const s = data.state;
+  if (!s) return;
+  $("#autoOx").checked = !(s.settings && s.settings.autoUpdateOx === false);
+  // What's new: once per version, after an update (or on first run)
+  if (vcmp(s.version, s.lastSeenVersion) > 0) {
+    const notes = ((await host.call("update.notes").catch(() => null)) || [])
+      .filter((n) => vcmp(n.version, s.version) <= 0 && (!s.lastSeenVersion || vcmp(n.version, s.lastSeenVersion) > 0));
+    if (notes.length) openModal("whatsnew", s.lastSeenVersion ? "Updated" : "Welcome", `What's new in ${s.version}`, notes);
+    else host.call("update.seen").catch(() => {});
+  }
+  // the new launcher carries new OX mods: install them if the host already uses the launcher's OX
+  const autoOx = !(s.settings && s.settings.autoUpdateOx === false);
+  if (autoOx && s.oxInstalled && s.oxBundled && s.oxInstalled < s.oxBundled && s.ue4ss && !s.running) {
+    $("#log").hidden = false; $("#log").textContent = "Updating OX mods to " + s.oxBundled + "…\n";
+    try { await host.call("install"); toast("OX mods updated to " + s.oxBundled + "."); } catch (e) { toast("OX mod update failed: " + e.message, true); }
+    await refresh();
+  }
+  if (modal.el.hidden) checkUpdates(false); else setTimeout(() => checkUpdates(false), 4000);
+}
+startup();
