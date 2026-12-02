@@ -1,0 +1,43 @@
+# OX rebuilt abilities - change a number, it applies on the next use (no restart)
+# Factions mode master switch: 1 = on, 0 = off (F7 in game toggles it; host only)
+factions = 1
+# Ground Slam (Sabrask). Key is read at game start.
+slam_key = B
+slam_radius = 600
+slam_damage = 60
+slam_hop = 950
+slam_down = 3200
+slam_knock = 650
+slam_cooldown = 10
+slam_friendly = 0
+
+# Adrenaline Rush (Aeros). Multipliers: 1.35 = 35% faster.
+rush_key = Z
+rush_time = 6
+rush_cooldown = 20
+rush_speed = 1.6
+rush_accel = 2.2
+rush_thruster = 2.5
+rush_jump = 1.25
+
+# Wall Hack (Meridian): outlines enemies in front of you through walls.
+hack_key = H
+hack_range = 6000
+hack_angle = 75
+hack_time = 5
+hack_scan_time = 1.2
+hack_cooldown = 25
+
+# Barrier Wall (Sabrask): a solid wall in front of you. Sizes in cm, times in seconds.
+wall_key = Q
+wall_width = 450
+wall_height = 300
+wall_thick = 25
+wall_distance = 250
+wall_time = 20
+wall_cooldown = 15
+wall_max = 1
+
+# Ability bar on screen (1 = on, 0 = off). hud_y = distance from the bottom edge.
+hud = 1
+hud_y = 140

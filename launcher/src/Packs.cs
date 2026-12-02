@@ -172,7 +172,7 @@ namespace OXLauncher
             if (packBusy || busy) err = "Another install is running.";
             else if (GameRunning()) err = "Close Splitgate 2 first.";
             else if (ModsDir == null) err = "Splitgate 2 not found. Set the game folder in Settings.";
-            else if (!File.Exists(Path.Combine(Win64, @"ue4ss\UE4SS.dll"))) err = "UE4SS isn't installed. Install it with SGL first.";
+            else if (!File.Exists(Path.Combine(Win64, @"ue4ss\UE4SS.dll"))) err = "UE4SS isn't installed yet. Press Install OX first (it installs UE4SS too).";
             if (err != null) { Reply(id, false, null, err); return false; }
             packBusy = true;
             return true;

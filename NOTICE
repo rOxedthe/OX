@@ -10,7 +10,10 @@ Splitgate is a trademark of 1047 Games.
 Third-party components:
 - Microsoft Edge WebView2 SDK (Microsoft.Web.WebView2), redistributed with the launcher under
   Microsoft's license (WebView2-LICENSE.txt).
-- OX mods run on UE4SS (https://github.com/UE4SS-RE/RE-UE4SS, MIT), which OX does not ship.
-  tools/ue4ss_gcfix patches the user's own UE4SS.dll to add a missing null check.
+- OX mods run on UE4SS (https://github.com/UE4SS-RE/RE-UE4SS, MIT, Copyright (c) 2022 Narknon).
+  The launcher bundles SGL's Splitgate build of UE4SS v4.0.0 (https://github.com/SGLifers/SGL, MIT,
+  Copyright (c) 2026 Daniel Klingel) in launcher/third_party/ue4ss and installs it only when a player
+  has none; both licence texts are installed next to UE4SS.dll.
+  tools/ue4ss_gcfix patches UE4SS.dll to add a missing null check.
 - Some engine/game setting names in mods/PerfBoost/br.txt were found in Splitgate Reborn v2.0.0
   HostPerformance (https://github.com/Splitgate-Architects/Splitgate-Mods).

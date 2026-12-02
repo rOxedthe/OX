@@ -87,7 +87,7 @@ namespace OXLauncher
                     if (File.Exists(dll)) File.Delete(off);   // something (SGL) reinstalled it meanwhile: keep theirs
                     else File.Move(off, dll);
                 }
-                if (!File.Exists(dll)) throw new Exception("UE4SS isn't installed. Install it with SGL first.");
+                if (!File.Exists(dll)) throw new Exception("UE4SS isn't installed yet. Press Install OX first.");
             }
             else
             {

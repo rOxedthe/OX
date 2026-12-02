@@ -87,6 +87,8 @@ shutil.copytree(os.path.join(REPO, "mods", "LeaderboardUI", "art", "emblems"), o
 P = os.path.join(OUT, "payload")
 shutil.copytree(os.path.join(REPO, "mods"), os.path.join(P, "Mods"))
 shutil.copy(os.path.join(REPO, "tools", "ue4ss_gcfix", "patch_gc_nullcheck.ps1"), P)
+# UE4SS itself (MIT, SGL's Splitgate build), installed by the launcher only when the player has none
+shutil.copytree(os.path.join(L, "third_party", "ue4ss"), os.path.join(P, "UE4SS"), ignore=shutil.ignore_patterns("README.md"))
 # OX payload version: date of the newest mod file, so it only changes when the mods change
 newest = max(os.path.getmtime(os.path.join(dp, f)) for dp, _, fs in os.walk(os.path.join(REPO, "mods")) for f in fs)
 open(os.path.join(P, "version.txt"), "w").write(datetime.datetime.fromtimestamp(newest).strftime("%Y%m%d.%H%M"))

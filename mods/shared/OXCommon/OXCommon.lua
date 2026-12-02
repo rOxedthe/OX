@@ -495,6 +495,15 @@ function OX.Say(msg, log)
     return ok
 end
 
+-- Host only: a chat line without the "[OX] " prefix (machine messages other OX clients read).
+function OX.SayRaw(msg)
+    local gs = OX.GetGameState()
+    if not OX.InMatch(gs) then return false end
+    local ps = OX.LocalPS()
+    if not ps then return false end
+    return (pcall(function() gs:MulticastChatMessage(GetChatTag(), ps, FText(msg)) end))
+end
+
 --------------------------------------------------------------------------------
 -- Chat in: poll UPortalWarsUITextChatViewModel.ChatEntries for "!" commands.
 -- handler(text, sender_name, is_local)

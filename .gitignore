@@ -1,6 +1,6 @@
 # build output
 dist/
-launcher/third_party/
+launcher/third_party/webview2/
 __pycache__/
 *.pyc
 

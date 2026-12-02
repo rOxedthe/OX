@@ -35,7 +35,7 @@ namespace OXLauncher
 
     public partial class MainForm : Form
     {
-        public const string Version = "0.2.0";
+        public const string Version = "0.3.0";
         const string GameExe = "PortalWars2-Win64-Shipping";
         const string SteamAppId = "2918300";
 
@@ -435,7 +435,7 @@ namespace OXLauncher
         // Same rules as tools/host_pack/install_ox.ps1: back up existing OX mods, copy the payload,
         // keep host-edited config files, never ship or touch ratings/bans/pass/match data,
         // enable the mods in mods.txt, apply the UE4SS gc null-check fix.
-        static readonly string[] KeepIfPresent = { "rewards.txt", "perf.txt", "br.txt", "hostmode.txt", "tier1.txt", "tier2.txt", "mappass.txt", "hud.txt", "banlist.txt", "config.txt" };
+        static readonly string[] KeepIfPresent = { "abilities.txt", "rewards.txt", "perf.txt", "br.txt", "hostmode.txt", "tier1.txt", "tier2.txt", "mappass.txt", "hud.txt", "banlist.txt", "config.txt" };
 
         void RunInstall(object id)
         {
@@ -460,8 +460,7 @@ namespace OXLauncher
             if (GameRunning()) throw new Exception("Close Splitgate 2 first.");
             string w = Win64, mods = ModsDir;
             if (w == null) throw new Exception("Splitgate 2 not found. Set the game folder in Settings.");
-            if (!File.Exists(Path.Combine(w, @"ue4ss\UE4SS.dll")) || !File.Exists(Path.Combine(w, "dwmapi.dll")))
-                throw new Exception("UE4SS isn't installed. Install it with SGL first (Mods tab, enable any mod), then come back.");
+            InstallUe4ssIfMissing(w);
             string src = Path.Combine(PayloadDir, "Mods");
             if (!Directory.Exists(src)) throw new Exception("This launcher has no OX payload folder.");
 
@@ -504,6 +503,30 @@ namespace OXLauncher
                 }
             }
             Log("Done. OX " + ver + " installed.");
+        }
+
+        // UE4SS (the mod loader) ships inside the launcher: if the player has none, put it in place.
+        // Never overwrites anything that is already there. If mods are switched off (dwmapi.dll.ox-off),
+        // the loader counts as installed and stays off.
+        void InstallUe4ssIfMissing(string w)
+        {
+            bool dll = File.Exists(Path.Combine(w, @"ue4ss\UE4SS.dll"));
+            bool loader = File.Exists(Path.Combine(w, "dwmapi.dll")) || File.Exists(Path.Combine(w, "dwmapi.dll.ox-off"));
+            if (dll && loader) return;
+            string src = Path.Combine(PayloadDir, "UE4SS");
+            if (!Directory.Exists(src))
+                throw new Exception("UE4SS isn't installed and this launcher doesn't include it. Install it with SGL (Mods tab, enable any mod), then come back.");
+            int n = 0;
+            foreach (var f in Directory.GetFiles(src, "*", SearchOption.AllDirectories))
+            {
+                string rel = f.Substring(src.Length + 1), dst = Path.Combine(w, rel);
+                if (rel.Equals("dwmapi.dll", StringComparison.OrdinalIgnoreCase) && loader) continue;
+                if (File.Exists(dst)) continue;
+                Directory.CreateDirectory(Path.GetDirectoryName(dst));
+                File.Copy(f, dst, false); n++;
+            }
+            Directory.CreateDirectory(Path.Combine(w, @"ue4ss\Mods"));
+            Log("Installed UE4SS (the mod loader): " + n + " files");
         }
 
         void SetModEnabledNoCheck(string mods, string name)
