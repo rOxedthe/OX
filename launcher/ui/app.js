@@ -118,7 +118,7 @@ function renderState() {
 
   const checks = [
     [s.gameFound, "Splitgate 2", s.gameFound ? s.gameDir : "Not found"],
-    [s.ue4ss, "UE4SS mod loader", s.ue4ss ? "Installed" : "Install it with SGL first (Mods tab), then come back."],
+    [s.ue4ss ? true : (s.ue4ssBundled ? "warn" : false), "UE4SS mod loader", s.ue4ss ? "Installed" : (s.ue4ssBundled ? "Not installed yet. Install OX installs it." : "Install it with SGL first (Mods tab), then come back.")],
     [s.gameBuild ? (s.gamePatched ? "warn" : true) : "warn", "Game build", s.gameBuild ? (s.gamePatched ? `${s.gameBuild} (new, not tested with OX yet)` : `${s.gameBuild}`) : "Couldn't read it from Steam"],
     [s.gcfix ? true : (s.ue4ss ? "warn" : false), "UE4SS crash fix", s.gcfix ? "Applied" : "Applied when you install OX"],
     [s.oxInstalled || s.oxPresent ? (s.oxInstalled && s.oxBundled && s.oxInstalled < s.oxBundled ? "warn" : true) : false, "OX mods",
@@ -130,7 +130,7 @@ function renderState() {
   const ib = $("#install");
   const upd = s.oxInstalled && s.oxBundled && s.oxInstalled < s.oxBundled;
   ib.textContent = s.oxInstalled ? (upd ? "Update OX" : "Reinstall OX") : "Install OX";
-  ib.disabled = !s.gameFound || !s.ue4ss || s.running || !s.oxBundled;
+  ib.disabled = !s.gameFound || (!s.ue4ss && !s.ue4ssBundled) || s.running || !s.oxBundled;
   $("#installNote").textContent = s.running ? "Close the game first." : "Your ranks, bans, pass progress and settings are kept.";
 
   $("#gameDir").textContent = s.gameDir || "Not found";

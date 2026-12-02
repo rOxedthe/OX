@@ -35,7 +35,7 @@ namespace OXLauncher
 
     public partial class MainForm : Form
     {
-        public const string Version = "0.3.0";
+        public const string Version = "0.3.1";
         const string GameExe = "PortalWars2-Win64-Shipping";
         const string SteamAppId = "2918300";
 
@@ -269,6 +269,7 @@ namespace OXLauncher
             s["ue4ss"] = w != null && File.Exists(Path.Combine(w, @"ue4ss\UE4SS.dll")) && File.Exists(Path.Combine(w, "dwmapi.dll"));
             s["gcfix"] = w != null && File.Exists(Path.Combine(w, @"ue4ss\UE4SS.dll.pre-gcfix"));
             s["oxInstalled"] = ReadOr(mods == null ? null : Path.Combine(mods, @"shared\OXCommon\ox_version.txt"), null);
+            s["ue4ssBundled"] = Directory.Exists(Path.Combine(PayloadDir, "UE4SS"));
             s["oxBundled"] = ReadOr(Path.Combine(PayloadDir, "version.txt"), null);
             s["oxPresent"] = mods != null && OxMods.Any(m => Directory.Exists(Path.Combine(mods, m)));
             s["settings"] = settings;

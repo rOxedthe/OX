@@ -1,6 +1,6 @@
 [
   {
-    "version": "0.3.0",
+    "version": "0.3.1",
     "date": "2026-12-02",
     "title": "Factions abilities and one-click setup",
     "items": [
@@ -8,7 +8,7 @@
       "New: OXFactions, a host-run mode that brings back faction abilities: Barrier Wall (Q), Ground Slam (B), Adrenaline Rush (Z) and Wall Hack (H).",
       "Everyone in an OX host's lobby can use them: your OX asks the host's OX, which runs the ability on your character so all players see it.",
       "Abilities only work in a live match, not in the pre-match area. The host can switch the mode off with F7.",
-      "Ability bar on the match HUD shows cooldowns. Numbers and keys live in OXFactions\u0007bilities.txt."
+      "Ability bar on the match HUD shows cooldowns. Numbers and keys live in OXFactions/abilities.txt."
     ]
   },
   {
