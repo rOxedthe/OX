@@ -58,7 +58,7 @@ namespace OXLauncher
             ClientSize = new Size(1200, 740);
             MinimumSize = new Size(1000, 640);
             BackColor = Color.FromArgb(10, 11, 15);
-            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+            ApplyUserIcon();
             web.Dock = DockStyle.Fill;
             web.DefaultBackgroundColor = BackColor;
             Controls.Add(web);
@@ -184,8 +184,8 @@ namespace OXLauncher
                 case "update.apply": ApplyUpdate(id); return new NoReply();
                 case "update.notes": return LocalNotes();
                 case "update.seen": settings["lastSeenVersion"] = Version; SaveSettings(); return null;
-                case "hero.pick": return PickHero();
-                case "hero.clear": foreach (var f in Directory.GetFiles(CustomDir, "hero.*")) File.Delete(f); return null;
+                case "hero.pick": { var u = PickHero(); ApplyUserIcon(); return u; }
+                case "hero.clear": foreach (var f in Directory.GetFiles(CustomDir, "hero.*")) File.Delete(f); ApplyUserIcon(); return null;
                 case "packs.list": return PacksList();
                 case "packs.catalog": PacksCatalog(id); return new NoReply();
                 case "packs.install": PacksInstallCatalog(id, Str(a, "id")); return new NoReply();
