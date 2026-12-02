@@ -119,6 +119,7 @@ function renderState() {
   const checks = [
     [s.gameFound, "Splitgate 2", s.gameFound ? s.gameDir : "Not found"],
     [s.ue4ss, "UE4SS mod loader", s.ue4ss ? "Installed" : "Install it with SGL first (Mods tab), then come back."],
+    [s.gameBuild ? (s.gamePatched ? "warn" : true) : "warn", "Game build", s.gameBuild ? (s.gamePatched ? `${s.gameBuild} (new, not tested with OX yet)` : `${s.gameBuild}`) : "Couldn't read it from Steam"],
     [s.gcfix ? true : (s.ue4ss ? "warn" : false), "UE4SS crash fix", s.gcfix ? "Applied" : "Applied when you install OX"],
     [s.oxInstalled || s.oxPresent ? (s.oxInstalled && s.oxBundled && s.oxInstalled < s.oxBundled ? "warn" : true) : false, "OX mods",
       s.oxInstalled ? (s.oxBundled && s.oxInstalled < s.oxBundled ? `${s.oxInstalled} installed, ${s.oxBundled} available` : `${s.oxInstalled}, up to date`)
@@ -137,6 +138,35 @@ function renderState() {
   $("#afterLaunch").value = (s.settings && s.settings.afterLaunch) || "keep";
   setHero(s.hero);
   renderMods();
+  renderPatch();
+}
+
+function renderPatch() {
+  const s = data.state;
+  const on = $("#modsOn"), tg = on.closest(".mods-toggle");
+  on.checked = !s.modsOff;
+  on.disabled = s.running || !s.gameFound || (!s.ue4ss && !s.modsOff);
+  tg.classList.toggle("off", !!s.modsOff);
+  $("#modsOnText").textContent = s.modsOff ? "Mods off: Splitgate starts vanilla" : "Mods on";
+  if (s.modsOff && !s.running && s.gameFound) $("#playStatus").textContent = "Mods are off. Splitgate will start without UE4SS.";
+
+  const b = $("#patchBanner"), crash = s.lastCrash;
+  let show = false;
+  if (s.gameUpdating) {
+    show = true; b.className = "banner info";
+    $("#patchTitle").textContent = "Steam is updating Splitgate";
+    $("#patchText").textContent = "Wait for Steam to finish before playing with mods.";
+  } else if (crash && !s.modsOff) {
+    show = true; b.className = "banner";
+    $("#patchTitle").textContent = "Splitgate crashed with mods on";
+    $("#patchText").textContent = `${crash.time}, after ${crash.minutes} min (game build ${crash.build}). Play without mods, or turn mods off one at a time on the Mods page to find the cause.`;
+  } else if (s.gamePatched && !s.modsOff) {
+    show = true; b.className = "banner";
+    $("#patchTitle").textContent = "Splitgate was updated";
+    $("#patchText").textContent = `Game build ${s.gameBuild}. OX was tested on build ${s.testedBuild || s.modsBuild || "?"}. Game patches can break mods until OX ships a fix. Try it, or play without mods for now.`;
+  }
+  b.hidden = !show;
+  $("#patchAck").hidden = !!s.gameUpdating;
 }
 
 function renderPlayer() {
@@ -205,7 +235,7 @@ const MOD_INFO = {
 };
 function renderMods() {
   const s = data.state;
-  const card = (m) => `<div class="mod"><div class="info"><div class="t">${esc(m.name)}</div><div class="d">${esc(MOD_INFO[m.name] || "UE4SS mod")}</div></div>
+  const card = (m) => `<div class="mod"><div class="info"><div class="t">${esc(m.name)}${m.pack ? `<span class="tag pack-tag">${esc(m.pack)}</span>` : ""}</div><div class="d">${esc(MOD_INFO[m.name] || "UE4SS mod")}</div></div>
     <label class="switch" title="${m.on ? "On" : "Off"}"><input type="checkbox" data-mod="${esc(m.name)}" ${m.on ? "checked" : ""} ${s.running ? "disabled" : ""}><span></span></label></div>`;
   const mods = s.mods || [];
   $("#oxMods").innerHTML = mods.filter((m) => m.ox).map(card).join("") || `<div class="muted">No OX mods installed. Install from the Play tab.</div>`;
@@ -223,8 +253,85 @@ async function refresh() {
     const m = cfg && cfg.match(/^\s*webhook_url\s*=\s*(\S*)/m);
     $("#webhook").value = m ? m[1] : "";
   }
-  renderPlayer(); renderRecent(); renderBoard(); renderPass();
+  renderPlayer(); renderRecent(); renderBoard(); renderPass(); renderPacks();
 }
+
+// ------------------------------------------------------------------ mod packs
+const packs = { installed: [], catalog: null, catalogError: "", loading: false };
+const packMeta = (p) => [p.author && "by " + p.author, p.version && "v" + p.version].filter(Boolean).join(" · ");
+function renderPacks() {
+  const s = data.state || {};
+  const blocked = s.running || !s.gameFound || !s.ue4ss;
+  $("#packsInstalled").innerHTML = packs.installed.map((p) => `<div class="pack"><div><div class="t">${esc(p.name)}</div>
+      <div class="d">${esc(p.description || "")}</div><div class="m">${esc([packMeta(p), (p.mods || []).join(", ")].filter(Boolean).join(" · "))}</div></div>
+      <button class="btn ghost" data-pack-remove="${esc(p.id)}" ${s.running ? "disabled" : ""}>Remove</button></div>`).join("")
+    || `<div class="muted">No packs installed.</div>`;
+  const cat = packs.catalog;
+  $("#packsCatalog").innerHTML = packs.loading ? `<div class="muted">Loading…</div>`
+    : packs.catalogError ? `<div class="muted">${esc(packs.catalogError)}</div>`
+    : !cat ? `<div class="muted">Press Refresh to see community packs.</div>`
+    : !cat.length ? `<div class="muted">No community packs listed yet.</div>`
+    : cat.map((p) => {
+        const inst = packs.installed.find((x) => x.id === p.id), upd = !!(inst && p.version && vcmp(p.version, inst.version) > 0);
+        const label = upd ? "Update" : inst ? "Installed" : "Install";
+        return `<div class="pack"><div><div class="t">${esc(p.name)}</div><div class="d">${esc(p.description || "")}</div>
+          <div class="m">${esc(packMeta(p))}${p.size ? " · " + Math.max(1, Math.round(p.size / 1024)) + " KB" : ""}</div></div>
+          <button class="btn ${inst && !upd ? "ghost" : "primary"}" data-pack-install="${esc(p.id)}" ${blocked || (inst && !upd) ? "disabled" : ""}>${label}</button></div>`;
+      }).join("");
+}
+async function loadPacks() {
+  try { const r = await host.call("packs.list"); packs.installed = r.installed || []; if (r.catalog) packs.catalog = r.catalog; } catch (e) { /* not in launcher */ }
+  renderPacks();
+}
+async function loadCatalog() {
+  packs.loading = true; packs.catalogError = ""; renderPacks();
+  try {
+    const r = await host.call("packs.catalog");
+    if (!r.configured) packs.catalogError = "This build has no pack catalog.";
+    else if (r.error) packs.catalogError = "Couldn't load the catalog: " + r.error;
+    else packs.catalog = r.packs || [];
+  } catch (e) { packs.catalogError = e.message; }
+  packs.loading = false; renderPacks();
+}
+function packLogStart() { const l = $("#packLog"); l.hidden = false; l.textContent = ""; }
+host.on("packs.progress", (p) => { const l = $("#packLog"); l.hidden = false; l.textContent = l.textContent.replace(/Downloading… \d+%\n$/, "") + `Downloading… ${p.pct}%\n`; });
+// install/uninstall logs go to whichever log box is open
+host.on("log", (line) => { const l = $("#packLog"); if (!l.hidden && $("#page-mods").classList.contains("active")) { l.textContent += line + "\n"; l.scrollTop = l.scrollHeight; } });
+async function afterPackChange(msg) { if (msg) toast(msg); await refresh(); await loadPacks(); }
+$("#packsCatalog").addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-pack-install]"); if (!b) return;
+  b.disabled = true; packLogStart();
+  try { const r = await call("packs.install", { id: b.dataset.packInstall }); await afterPackChange(`${r.name} installed. It loads next time Splitgate starts.`); }
+  catch (err) { b.disabled = false; }
+});
+$("#packsInstalled").addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-pack-remove]"); if (!b) return;
+  const p = packs.installed.find((x) => x.id === b.dataset.packRemove);
+  if (!confirm(`Remove ${p ? p.name : "this pack"}? Its mods are deleted from the Mods folder.`)) return;
+  try { await call("packs.remove", { id: b.dataset.packRemove }); await afterPackChange("Pack removed."); } catch (err) { /* toast shown */ }
+});
+$("#packFile").addEventListener("click", async () => {
+  packLogStart();
+  try { const r = await call("packs.installFile"); if (r) await afterPackChange(`${r.name} installed. It loads next time Splitgate starts.`); else $("#packLog").hidden = true; }
+  catch (err) { /* toast shown */ }
+});
+$("#packRefresh").addEventListener("click", loadCatalog);
+$("#packMake").addEventListener("click", () => {
+  const list = ((data.state && data.state.mods) || []).filter((m) => !m.ox);
+  $("#pkMods").innerHTML = list.map((m) => `<label><input type="checkbox" value="${esc(m.name)}" ${m.on ? "checked" : ""}>${esc(m.name)}</label>`).join("")
+    || `<div class="muted">No non-OX mods installed to pack.</div>`;
+  $("#packModal").hidden = false; $("#pkName").focus();
+});
+$("#pkCancel").addEventListener("click", () => ($("#packModal").hidden = true));
+$("#pkSave").addEventListener("click", async () => {
+  const mods = [...document.querySelectorAll("#pkMods input:checked")].map((i) => i.value);
+  try {
+    const r = await call("packs.export", { name: $("#pkName").value, author: $("#pkAuthor").value, version: $("#pkVersion").value, description: $("#pkDesc").value, mods });
+    if (!r) return;
+    $("#packModal").hidden = true;
+    toast(`Saved ${r.path.split("\\").pop()}${r.skipped ? ` (${r.skipped} player-data files left out)` : ""}.`);
+  } catch (err) { /* toast shown */ }
+});
 
 // ------------------------------------------------------------------ events
 document.querySelectorAll(".nav").forEach((b) => b.addEventListener("click", () => {
@@ -260,6 +367,14 @@ $("#oxMods").parentElement.addEventListener("change", async (e) => {
 });
 $("#openMods").addEventListener("click", () => call("openFolder", { which: "mods" }));
 $("#openGame").addEventListener("click", () => call("openFolder", { which: "game" }));
+$("#openCrashes").addEventListener("click", () => call("openFolder", { which: "crashes" }));
+$("#modsOn").addEventListener("change", async (e) => {
+  try { data.state = await call("loader.set", { on: e.target.checked }); renderState(); toast(e.target.checked ? "Mods on." : "Mods off. Splitgate starts vanilla until you turn them back on."); }
+  catch (err) { e.target.checked = !e.target.checked; }
+});
+$("#patchVanilla").addEventListener("click", async () => { try { data.state = await call("loader.set", { on: false }); renderState(); toast("Mods off for now."); } catch (e) { /* toast shown */ } });
+$("#patchAck").addEventListener("click", async () => { try { data.state = await call("game.ack"); renderState(); } catch (e) { /* toast shown */ } });
+host.on("crash", () => refresh());
 $("#openData").addEventListener("click", () => call("openFolder", { which: "data" }));
 $("#browseGame").addEventListener("click", async () => { data.state = await call("browseGame"); refresh(); });
 $("#pickHero").addEventListener("click", async () => { const r = await call("hero.pick"); if (r !== null) { setHero(r); toast("Hero art set."); } });
@@ -342,6 +457,7 @@ $("#autoOx").addEventListener("change", (e) => call("setSetting", { key: "autoUp
 
 async function startup() {
   await refresh();
+  loadPacks().then(() => { if (data.state && data.state.gameFound) loadCatalog(); });
   const s = data.state;
   if (!s) return;
   $("#autoOx").checked = !(s.settings && s.settings.autoUpdateOx === false);

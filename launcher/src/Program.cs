@@ -35,7 +35,7 @@ namespace OXLauncher
 
     public partial class MainForm : Form
     {
-        public const string Version = "0.1.0";
+        public const string Version = "0.2.0";
         const string GameExe = "PortalWars2-Win64-Shipping";
         const string SteamAppId = "2918300";
 
@@ -67,7 +67,7 @@ namespace OXLauncher
             poll.Tick += (s, e) =>
             {
                 bool r = GameRunning();
-                if (r != lastRunning) { lastRunning = r; Emit("game", new Dictionary<string, object> { { "running", r } }); }
+                if (r != lastRunning) { lastRunning = r; OnGameRunningChanged(r); Emit("game", new Dictionary<string, object> { { "running", r } }); }
             };
         }
 
@@ -186,6 +186,14 @@ namespace OXLauncher
                 case "update.seen": settings["lastSeenVersion"] = Version; SaveSettings(); return null;
                 case "hero.pick": return PickHero();
                 case "hero.clear": foreach (var f in Directory.GetFiles(CustomDir, "hero.*")) File.Delete(f); return null;
+                case "packs.list": return PacksList();
+                case "packs.catalog": PacksCatalog(id); return new NoReply();
+                case "packs.install": PacksInstallCatalog(id, Str(a, "id")); return new NoReply();
+                case "packs.installFile": PacksInstallFile(id); return new NoReply();
+                case "packs.remove": return PacksRemove(Str(a, "id"));
+                case "packs.export": return PacksExport(a);
+                case "loader.set": return SetLoader(Str(a, "on") == "True");
+                case "game.ack": return AckBuild();
                 case "win":
                     string w = Str(a, "action");
                     if (w == "min") WindowState = FormWindowState.Minimized;
@@ -268,6 +276,7 @@ namespace OXLauncher
             s["hero"] = HeroUrl();
             s["lastSeenVersion"] = settings.ContainsKey("lastSeenVersion") ? settings["lastSeenVersion"] : null;
             var list = new List<object>();
+            var owners = PackOwners();
             if (mods != null && Directory.Exists(mods))
             {
                 var enabled = ReadModsTxt(mods);
@@ -283,10 +292,11 @@ namespace OXLauncher
                     bool present = Directory.Exists(Path.Combine(mods, n));
                     bool on = enabled.ContainsKey(n) && enabled[n];
                     if (!present) continue;
-                    list.Add(new Dictionary<string, object> { { "name", n }, { "on", on }, { "ox", OxMods.Contains(n) || n.StartsWith("OX") } });
+                    list.Add(new Dictionary<string, object> { { "name", n }, { "on", on }, { "ox", OxMods.Contains(n) || n.StartsWith("OX") }, { "pack", owners.ContainsKey(n) ? owners[n] : null } });
                 }
             }
             s["mods"] = list;
+            AddPatchState(s);
             return s;
         }
 
@@ -399,6 +409,7 @@ namespace OXLauncher
             else if (which == "mods") p = ModsDir;
             else if (which == "matches") p = ModsDir == null ? null : Path.Combine(ModsDir, @"MatchReporter\matches");
             else if (which == "data") p = dataDir;
+            else if (which == "crashes") p = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"PortalWars2\.sentry-native\reports");
             if (p == null || !Directory.Exists(p)) throw new Exception("Folder not found.");
             Process.Start("explorer.exe", "\"" + p + "\"");
             return null;
@@ -428,7 +439,7 @@ namespace OXLauncher
 
         void RunInstall(object id)
         {
-            if (busy) { Reply(id, false, null, "An install is already running."); return; }
+            if (busy || packBusy) { Reply(id, false, null, "An install is already running."); return; }
             busy = true;
             Task.Run(() =>
             {

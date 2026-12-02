@@ -46,10 +46,16 @@
           <button id="play" class="play">PLAY</button>
           <div class="play-status" id="playStatus">Checking&hellip;</div>
         </div>
+        <label class="mods-toggle" title="Off = Splitgate starts without any UE4SS mods (nothing is deleted)">
+          <span class="switch"><input type="checkbox" id="modsOn"><span></span></span><span id="modsOnText">Mods on</span></label>
         <div class="player-card" id="playerCard"></div>
       </div>
     </div>
 
+    <div class="banner" id="patchBanner" hidden>
+      <div><b id="patchTitle">Splitgate was updated</b><div class="small" id="patchText"></div></div>
+      <div class="row-actions"><button class="btn" id="patchVanilla">Play without mods</button><button class="btn ghost" id="patchAck">Mods work fine</button></div>
+    </div>
     <div class="grid2">
       <div class="panel">
         <div class="panel-head"><h2>Status</h2></div>
@@ -109,6 +115,17 @@
     <div class="mods" id="oxMods"></div>
     <h3 class="sub">Other UE4SS mods</h3>
     <div class="mods" id="otherMods"></div>
+
+    <div class="page-head" style="margin-top:28px">
+      <h1>Mod packs</h1>
+      <div class="row-actions"><button class="btn" id="packFile">Install from file</button><button class="btn" id="packMake">Create a pack</button></div>
+    </div>
+    <p class="muted">A pack is a bundle of UE4SS mods in one zip. Share yours with your lobby, or install community packs. Packs never replace OX mods, and removing one puts things back.</p>
+    <h3 class="sub">Installed packs</h3>
+    <div class="packs" id="packsInstalled"></div>
+    <h3 class="sub">Community packs <button class="btn ghost small" id="packRefresh">Refresh</button></h3>
+    <div class="packs" id="packsCatalog"></div>
+    <pre class="log" id="packLog" hidden></pre>
   </section>
 
   <!-- SETTINGS -->
@@ -145,7 +162,7 @@
       </div>
       <div class="row">
         <div><div class="label">Launcher</div><div class="muted small" id="aboutVer"></div></div>
-        <button class="btn ghost" id="openData">Open data folder</button>
+        <div class="row-actions"><button class="btn ghost" id="openCrashes">Crash reports</button><button class="btn ghost" id="openData">Open data folder</button></div>
       </div>
     </div>
     <div class="legal muted small">
@@ -170,6 +187,22 @@
       <button class="btn ghost" id="modalLater">Later</button>
       <button class="btn primary" id="modalGo">Update now</button>
     </div>
+  </div>
+</div>
+<!-- create a pack -->
+<div class="modal-bg" id="packModal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="packModalTitle">
+    <div class="modal-head"><div class="eyebrow">Mod packs</div><h1 id="packModalTitle">Create a pack</h1></div>
+    <div class="form">
+      <label>Name<input id="pkName" maxlength="48" placeholder="My lobby pack"></label>
+      <label>Author<input id="pkAuthor" maxlength="48"></label>
+      <label>Version<input id="pkVersion" maxlength="16" value="1.0.0"></label>
+      <label>Description<input id="pkDesc" maxlength="200"></label>
+      <div class="label">Mods in this pack</div>
+      <div class="pick" id="pkMods"></div>
+      <div class="muted small">OX mods aren't included (players get them from the launcher). Player data such as ranks, bans and logs is left out.</div>
+    </div>
+    <div class="modal-actions"><button class="btn ghost" id="pkCancel">Cancel</button><button class="btn primary" id="pkSave">Save pack…</button></div>
   </div>
 </div>
 <script src="boot.js"></script>

@@ -90,6 +90,31 @@ shutil.copy(os.path.join(REPO, "tools", "ue4ss_gcfix", "patch_gc_nullcheck.ps1")
 # OX payload version: date of the newest mod file, so it only changes when the mods change
 newest = max(os.path.getmtime(os.path.join(dp, f)) for dp, _, fs in os.walk(os.path.join(REPO, "mods")) for f in fs)
 open(os.path.join(P, "version.txt"), "w").write(datetime.datetime.fromtimestamp(newest).strftime("%Y%m%d.%H%M"))
+# Splitgate build this release was tested on (the launcher warns when the installed game is newer).
+# Taken from the builder's Steam install, or OX_GAME_BUILD=<buildid> to set it by hand.
+def steam_buildid():
+    if os.environ.get("OX_GAME_BUILD"):
+        return os.environ["OX_GAME_BUILD"]
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as k:
+            steam = winreg.QueryValueEx(k, "SteamPath")[0]
+        libs = re.findall(r'"path"\s+"([^"]+)"', open(os.path.join(steam, "steamapps", "libraryfolders.vdf"), encoding="utf-8").read())
+        for lib in [steam] + [l.replace("\\\\", "\\") for l in libs]:
+            acf = os.path.join(lib, "steamapps", "appmanifest_2918300.acf")
+            if os.path.exists(acf):
+                m = re.search(r'"buildid"\s+"(\d+)"', open(acf, encoding="utf-8").read())
+                if m:
+                    return m.group(1)
+    except Exception:
+        pass
+    return None
+gb = steam_buildid()
+if gb:
+    open(os.path.join(P, "game_build.txt"), "w").write(gb)
+    print("tested game build:", gb)
+else:
+    print("note: Splitgate 2 build unknown - the launcher won't warn about game patches")
 
 # --- legal ----------------------------------------------------------------------------------------
 for f in ["LICENSE", "NOTICE", "TRADEMARKS.md"]:

@@ -1,0 +1,29 @@
+name: build
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  launcher:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build OX Launcher
+        run: python launcher/build.py
+        env:
+          OX_GAME_BUILD: ""
+      - name: Check pack catalog is signed
+        shell: pwsh
+        run: |
+          $rsa = New-Object System.Security.Cryptography.RSACng
+          $rsa.FromXmlString((Get-Content launcher/ox_release_public.xml -Raw))
+          $ok = $rsa.VerifyData([IO.File]::ReadAllBytes("packs/catalog.json"), [Convert]::FromBase64String((Get-Content packs/catalog.json.sig -Raw).Trim()),
+            [Security.Cryptography.HashAlgorithmName]::SHA256, [Security.Cryptography.RSASignaturePadding]::Pkcs1)
+          if (-not $ok) { Write-Host "::warning::packs/catalog.json changed but isn't re-signed yet (the owner runs tools/packs/sign_catalog.py)" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OXLauncher-unsigned-build
+          path: dist/OXLauncher

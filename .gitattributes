@@ -3,3 +3,5 @@
 *.cs text eol=crlf
 *.png binary
 *.ico binary
+packs/catalog.json -text
+packs/catalog.json.sig -text

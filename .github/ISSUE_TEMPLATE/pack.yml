@@ -1,0 +1,16 @@
+name: List a mod pack
+description: Ask for your mod pack to be listed in the launcher (see packs/README.md)
+labels: [pack]
+body:
+  - type: input
+    id: url
+    attributes: { label: Zip download URL (https, never changes) }
+    validations: { required: true }
+  - type: input
+    id: source
+    attributes: { label: Source code link }
+    validations: { required: true }
+  - type: textarea
+    id: what
+    attributes: { label: What the pack does, and which mods are in it }
+    validations: { required: true }

@@ -11,6 +11,10 @@ A free community client for **Splitgate 2** lobby hosts: ranked battle royale, t
 The launcher updates itself and the OX mods, and shows patch notes when something new ships.
 It never overwrites your ratings, bans, OX Pass progress or match history.
 
+- **Mod packs:** install community packs in one click, or bundle your own mods into a pack for your lobby. See [packs/README.md](packs/README.md).
+- **Mods are optional:** the Play page has a mods on/off switch. Off starts Splitgate vanilla, and nothing is deleted. Players without OX can still join OX lobbies.
+- **Game patches:** when Steam updates Splitgate, the launcher warns if OX hasn't been tested on the new build, and tells you if the game crashed with mods on.
+
 | Mod | What it does |
 | --- | --- |
 | HostTools | Kick, ban, safe `!start` (`!help` in chat) |

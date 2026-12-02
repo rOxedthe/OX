@@ -217,3 +217,21 @@ input[type=password] { width: 300px; user-select: text; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 10px; padding: 18px 26px 22px; }
 .legal { margin-top: 18px; display: grid; gap: 4px; }
 .logo.sm { font-size: 11px; padding: 1px 5px; border-radius: 4px; margin-right: 6px; }
+
+/* 0.2.0: mods switch, game patch banner, mod packs */
+.mods-toggle { display: inline-flex; align-items: center; gap: 10px; margin-top: 12px; cursor: pointer; user-select: none; }
+.mods-toggle.off #modsOnText { color: #ffb4b4; }
+.banner { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 0 0 16px; padding: 14px 18px;
+  border-radius: 12px; background: rgba(200, 40, 60, .14); border: 1px solid rgba(220, 70, 90, .45); }
+.banner.info { background: rgba(120, 190, 255, .10); border-color: rgba(120, 190, 255, .35); }
+.packs { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; margin-bottom: 8px; }
+.pack { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; padding: 14px 16px; border-radius: 12px;
+  background: rgba(255, 255, 255, .04); border: 1px solid rgba(255, 255, 255, .08); }
+.pack .t { font-weight: 600; } .pack .d { opacity: .75; font-size: 13px; margin-top: 3px; } .pack .m { opacity: .55; font-size: 12px; margin-top: 6px; }
+h3.sub .btn.small { margin-left: 8px; padding: 2px 10px; font-size: 12px; vertical-align: middle; }
+.form { display: grid; gap: 10px; padding: 4px 0 8px; }
+.form label { display: grid; gap: 4px; font-size: 13px; opacity: .9; }
+.form input { padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(255,255,255,.14); background: rgba(0,0,0,.25); color: inherit; font: inherit; }
+.pick { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; max-height: 180px; overflow: auto; }
+.pick label { display: flex; grid-template-columns: none; gap: 8px; align-items: center; }
+.tag.pack-tag { background: rgba(120, 190, 255, .18); }

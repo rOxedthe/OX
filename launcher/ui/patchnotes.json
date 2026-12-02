@@ -1,5 +1,18 @@
 [
   {
+    "version": "0.2.0",
+    "date": "2026-12-02",
+    "title": "Mod packs and game patches",
+    "items": [
+      "Mod packs: install community packs in one click, install a pack zip, or bundle your own mods into a pack to share with your lobby.",
+      "Packs from the OX catalog are signed and checksum-checked. Packs never replace OX mods, and removing one cleans up after it.",
+      "Mods on/off switch on the Play page. Off starts Splitgate without UE4SS, and nothing is deleted.",
+      "Game patch warning: the launcher spots when Steam updates Splitgate and tells you if OX hasn't been tested on that build yet.",
+      "Crash detection: if Splitgate crashes with mods on, the launcher says so and offers to play without mods.",
+      "Status now shows the game build. Settings has a shortcut to the crash reports folder."
+    ]
+  },
+  {
     "version": "0.1.0",
     "date": "2026-11-30",
     "title": "First OX Launcher",
