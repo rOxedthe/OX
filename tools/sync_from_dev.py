@@ -62,11 +62,32 @@ with open(os.path.join(DEV, "mods", "OXSkins", "players.txt"), encoding="utf-8")
     for line in f:
         if "|" in line and not line.lstrip().startswith("#"):
             used.add(line.split("|", 1)[1].strip().split()[0])
+used.discard("valk")   # "valk" = the worn Valk model (below), not a recolour preset
 with open(os.path.join(GAME_MODS, "OXSkins", "presets.txt"), encoding="utf-8") as f:
     keep = [l for l in f if l.lstrip().startswith("#") or l.split("|", 1)[0].strip() in used]
 with open(os.path.join(dst_root, "OXSkins", "presets.txt"), "w", encoding="utf-8", newline=chr(10)) as f:
     f.writelines(keep)
 n += 1
+# Valk models (2026-12-08, user: "he doesn't see the valk skin"). players.txt "oxed | valk" makes every OX player
+# build the owner's worn Valk on the owner. Ships only the model files the two demos use; nobody else wears them
+# (auto-apply is dev-only). profiles.txt maps the worn skin -> Demo 2; Demo 1 = models.txt on the slot skin.
+SK = os.path.join(GAME_MODS, "OXSkins")
+cp(os.path.join(SK, "profiles.txt"), os.path.join(dst_root, "OXSkins", "profiles.txt")); n += 1
+need = {"clear.png"}
+for mf in ("models.txt", "models_vw.txt"):
+    cp(os.path.join(SK, mf), os.path.join(dst_root, "OXSkins", mf)); n += 1
+    with open(os.path.join(SK, mf), encoding="utf-8") as f:
+        for line in f:
+            t = line.split("#", 1)[0].split()
+            if len(t) >= 3 and t[0] in ("model", "part") and t[1] == "=":
+                need.add(t[2] + ".oxm")
+for name in sorted(n_ for n_ in need if n_.endswith(".oxm")):
+    with open(os.path.join(SK, "models", name), encoding="utf-8") as f:
+        for _ in range(5):
+            l = f.readline()
+            if l.startswith("texture "): need.add(l[8:].strip())
+for name in sorted(need):
+    cp(os.path.join(SK, "models", name), os.path.join(dst_root, "OXSkins", "models", name)); n += 1
 # UEHelpers (UE4SS's own shared Lua helper, MIT) - the bundled UE4SS has no Mods\shared, and without it
 # OXCommon used to fail to load on fresh installs (0.3.3: friends saw no OX at all).
 cp(os.path.join(GAME_MODS, "shared", "UEHelpers", "UEHelpers.lua"), os.path.join(dst_root, "shared", "UEHelpers", "UEHelpers.lua")); n += 1

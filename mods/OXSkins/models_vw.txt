@@ -1,0 +1,61 @@
+# VALK DEMO 2 v4: the user's Valk zip (2) with her own skeleton + weights, mapped onto Splitgate bones (rig4.py), baked lighting.
+# models/valk_user/v4. 2026-12-06. Older walking version: models_vv.txt
+model = vw_spine3_a_1
+bone = Spine3
+offset = 0 0 0
+scale = 1
+part = vw_head_a_1 Head
+part = vw_head_a_2 Head
+part = vw_hips_a_1 Hips
+part = vw_hips_a_2 Hips
+part = vw_leftarm_a LeftArm
+part = vw_leftfoot_a LeftFoot
+part = vw_leftforearm_a LeftForeArm fp=1
+part = vw_lefthand_a LeftHand fp=1
+part = vw_lefthandthumb1_a LeftHandThumb1 fp=1
+part = vw_lefthandthumb2_a LeftHandThumb2 fp=1
+part = vw_lefthandthumb3_a LeftHandThumb3 fp=1
+part = vw_leftinhandindex1_a LeftInHandIndex1 fp=1
+part = vw_leftinhandindex3_a LeftInHandIndex3 fp=1
+part = vw_leftinhandmiddle1_a LeftInHandMiddle1 fp=1
+part = vw_leftinhandmiddle2_a LeftInHandMiddle2 fp=1
+part = vw_leftinhandmiddle3_a LeftInHandMiddle3 fp=1
+part = vw_leftinhandpinky1_a LeftInHandPinky1 fp=1
+part = vw_leftinhandpinky2_a LeftInHandPinky2 fp=1
+part = vw_leftinhandpinky3_a LeftInHandPinky3 fp=1
+part = vw_leftinhandring3_a LeftInHandRing3 fp=1
+part = vw_leftleg_a LeftLeg
+part = vw_leftshoulder_a LeftShoulder
+part = vw_lefttoebase_a LeftToeBase
+part = vw_leftupleg_a LeftUpLeg
+part = vw_neck_a Neck
+part = vw_rightarm_a RightArm
+part = vw_rightfoot_a RightFoot
+part = vw_rightforearm_a RightForeArm fp=1
+part = vw_righthand_a RightHand fp=1
+part = vw_righthandthumb1_a RightHandThumb1 fp=1
+part = vw_righthandthumb2_a RightHandThumb2 fp=1
+part = vw_righthandthumb3_a RightHandThumb3 fp=1
+part = vw_rightinhandindex1_a RightInHandIndex1 fp=1
+part = vw_rightinhandindex2_a RightInHandIndex2 fp=1
+part = vw_rightinhandindex3_a RightInHandIndex3 fp=1
+part = vw_rightinhandmiddle1_a RightInHandMiddle1 fp=1
+part = vw_rightinhandmiddle2_a RightInHandMiddle2 fp=1
+part = vw_rightinhandmiddle3_a RightInHandMiddle3 fp=1
+part = vw_rightinhandpinky1_a RightInHandPinky1 fp=1
+part = vw_rightinhandpinky2_a RightInHandPinky2 fp=1
+part = vw_rightinhandpinky3_a RightInHandPinky3 fp=1
+part = vw_rightinhandring1_a RightInHandRing1 fp=1
+part = vw_rightinhandring2_a RightInHandRing2 fp=1
+part = vw_rightinhandring3_a RightInHandRing3 fp=1
+part = vw_rightleg_a RightLeg
+part = vw_rightshoulder_a RightShoulder
+part = vw_righttoebase_a RightToeBase
+part = vw_rightupleg_a RightUpLeg
+part = vw_spine_a Spine
+part = vw_spine2_a Spine2
+part = vw_spine3_a_2 Spine3
+part = vw_spine3_a_3 Spine3
+part = vw_spine3_a_4 Spine3
+part = vw_spine3_a_5 Spine3
+hidebody = 1

@@ -279,6 +279,7 @@ local function Revert()
     Log("reverted " .. n .. " material slot(s)")
 end
 
+local BaseMissLogged = {}
 local function Apply(presetName, targets)
     local presets = LoadPresets()
     local rules = presets[presetName]
@@ -295,15 +296,32 @@ local function Apply(presetName, targets)
         for i = 0, n - 1 do
             local m = OX.Call(x.comp, "GetMaterial", i)
             if OX.Valid(m) then
+                -- 2026-12-08 "@base | mat:<path with {part}>": build on another material instead of the worn one.
+                -- Platinum/camo skins grey out their Diffuse (colour comes from overlay tints), so the maps wrap
+                -- looked grey chrome; the plain skin material shows the texture in full colour.
+                local src = m
+                local baseRule
+                for _, r in ipairs(rules) do if r.match == "@base" then baseRule = r end end
+                if baseRule and baseRule.value:find("^mat:") then
+                    local part = (ShortMat(m) or ""):match("_(%a+)$")
+                    if part then
+                        local path = baseRule.value:sub(5):gsub("{part}", part)
+                        local b
+                        pcall(function() b = StaticFindObject(path) end)
+                        if not OX.Valid(b) then pcall(function() b = LoadAsset(path) end) end
+                        if OX.Valid(b) then src = b
+                        elseif not BaseMissLogged[path] then BaseMissLogged[path] = true; Log("apply: base material not found: " .. path) end
+                    end
+                end
                 -- which parameters does this material expose?
-                local cp = ChainParams(m)
+                local cp = ChainParams(src)
                 local vec, sca, tex = cp.vector, cp.scalar, cp.texture
                 local todo = {}
                 for _, p in ipairs(vec) do local r = RuleFor(rules, p, "v"); if r then table.insert(todo, { "v", p, r.value }) end end
                 for _, p in ipairs(sca) do local r = RuleFor(rules, p, "s"); if r then table.insert(todo, { "s", p, r.value }) end end
                 for _, p in ipairs(tex) do local r = RuleFor(rules, p, "t"); if r then table.insert(todo, { "t", p, r.value }) end end
                 if #todo > 0 then
-                    local mid = OX.Call(x.comp, "CreateDynamicMaterialInstance", i, m, FName("OX_" .. presetName))
+                    local mid = OX.Call(x.comp, "CreateDynamicMaterialInstance", i, src, FName("OX_" .. presetName))
                     if OX.Valid(mid) then
                         table.insert(Originals, { comp = x.comp, slot = i, material = m })
                         slots = slots + 1
@@ -1678,7 +1696,7 @@ local function PlayersMenuPass()
         if name and name ~= "" and me ~= "" and OX.Lower(name) == me then preset = pr end
     end
     f:close()
-    if not preset then return end
+    if not preset or preset == "valk" then return end   -- Valk previews are the locker pass's job
     local pc = OX.LocalPC()
     local gsl = Cached("/Script/Engine.Default__GameplayStatics")
     if not OX.Valid(pc) or not gsl then return end
@@ -1760,7 +1778,40 @@ OX.GameLoop(3000, function()
                         if cn:find("^SkinBP_") and cn:find("_TP_.*C$") then skinLoaded = true break end
                     end
                 end
-                if skinLoaded then                        -- no try limit (2026-12-08 user: "remove any limiters")
+                if skinLoaded and preset == "valk" then
+                    -- 2026-12-08 user: "he doesn't see the valk skin". players.txt "<name> | valk": build the Valk
+                    -- profile that player is wearing (Demo 1 on the slot skin, Demo 2 on Eve...) on their character
+                    -- here, so everyone with OX sees the owner's Valk. Our own character is left to auto-apply.
+                    if pawn ~= MyPawn() and OX.Addr(pawn) ~= OX.Addr(MyPawn() or pawn) then
+                        local skin, mesh
+                        for _, x in ipairs(targets) do
+                            local cn = OX.ClassName(x.actor)
+                            if cn:find("^SkinBP_") and cn:find("_TP_.*C$") and OX.ClassName(x.comp):find("SkeletalMesh") then
+                                skin, mesh = x.actor, x.comp break
+                            end
+                        end
+                        if skin then
+                            local cn = OX.ClassName(skin)
+                            local prof = ProfileFor(cn, Profiles(), true)
+                            Styled[addr] = true; StyledCount = StyledCount + 1
+                            if prof then
+                                pcall(BuildPreviewOn, skin, mesh, { file = prof.file, name = prof.name })
+                                -- the pawn's grey base mannequin showed through hidden bodies: switch it off (bones keep animating)
+                                for _, c in ipairs(MeshComponents(pawn)) do
+                                    if OX.ClassName(c):find("SkeletalMesh") then
+                                        pcall(function() c.VisibilityBasedAnimTickOption = 0 end)
+                                        pcall(function() c:SetVisibility(false, false) end)
+                                    end
+                                end
+                                Log("players: " .. prof.name .. " on " .. name .. " (" .. cn .. ")")
+                            else
+                                Log("players: " .. name .. " wears " .. cn .. " - not a Valk skin, normal look")
+                            end
+                        end
+                    else
+                        Styled[addr] = true
+                    end
+                elseif skinLoaded then                    -- no try limit (2026-12-08 user: "remove any limiters")
                     StyleTries[addr] = (StyleTries[addr] or 0) + 1
                     local keepOrig, keepBody = Originals, BodyReplaced
                     Originals, BodyReplaced = {}, false     -- our own Valk body swap must not skip their skin

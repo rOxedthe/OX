@@ -1,0 +1,5 @@
+# Extra Valk profiles (OXSkins). The original Valk (models.txt, slot.txt skin = Coco Chaos) is always profile 1.
+# <skin key> | <models file> | <name> | <subtitle> | <icon in models\> | <locker preview models file>
+# 2026-12-05: Eve = the user's Valk model from the zip (v2). The first try (models_vu*.txt, wrong model) is kept but unused.
+# 2026-12-06: Demo 2 = zip (2) with the user's own skeleton (models_vw / models_vx_pose, models/valk_user/v4). Older: models_vv*.txt
+eve | models_vw.txt | VALK DEMO 2 | SEA AND SKY | vv_icon.png | models_vx_pose.txt

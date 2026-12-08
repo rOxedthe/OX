@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.3.6",
+    "date": "2026-12-08",
+    "title": "Maps skin in full colour, Valk visible to everyone",
+    "items": [
+      "Fixed: kup's maps skin looked grey and chrome. Platinum Fray's material washed the maps out; it now shows in full colour.",
+      "Oxed's Valk skin (Demo 1 and Demo 2) now shows for everyone with OX. Only Oxed can wear it.",
+      "After updating, click Install OX once and restart Splitgate."
+    ]
+  },
+  {
     "version": "0.3.5",
     "date": "2026-12-08",
     "title": "Fix: player skins not showing",

@@ -9,6 +9,7 @@
 #   Textures: skins\MI_<part>_maps.png if it exists, else the shared skins\maps.png.
 #   Fray is a camo material (inspect 2026-12-05): Base/G/B_Overlay colours multiply the Diffuse, *_Desaturate
 #   greys it out, CamoRoughness 0.15-0.25 + ORM make the chrome, Transition* is the colour-shift shimmer.
+maps | @base              | mat:/CHR_SBK_Fray/Materials/MI_SBK_Fray_{part}.MI_SBK_Fray_{part}
 maps | diffuse            | png:auto
 maps | orm                | png:orm_matte.png
 maps | overlay            | 1,1,1,1
