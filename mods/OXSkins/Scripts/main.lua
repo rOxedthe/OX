@@ -1694,16 +1694,29 @@ OX.GameLoop(3000, function()
             local pawn = OX.Prop(ps, "PawnPrivate")
             if OX.Valid(pawn) then
                 local addr = OX.Addr(pawn)
-                if addr ~= 0 and not Styled[addr] and (StyleTries[addr] or 0) < 5 then
+                -- 2026-12-08 fix: the pawn's own meshes are placeholders and the real skin actor
+                -- (SkinBP_..._TP_..._C) attaches seconds later. Styling before it exists "succeeded" on
+                -- the placeholders and never touched the skin. Wait for the skin actor, then style it.
+                local targets, skinLoaded = {}, false
+                if addr ~= 0 and not Styled[addr] then
+                    targets = Targets(pawn)
+                    for _, x in ipairs(targets) do
+                        local cn = OX.ClassName(x.actor)
+                        if cn:find("^SkinBP_") and cn:find("_TP_.*C$") then skinLoaded = true break end
+                    end
+                end
+                if skinLoaded and (StyleTries[addr] or 0) < 5 then
                     StyleTries[addr] = (StyleTries[addr] or 0) + 1
                     local keepOrig, keepBody = Originals, BodyReplaced
                     Originals, BodyReplaced = {}, false     -- our own Valk body swap must not skip their skin
-                    pcall(Apply, preset, Targets(pawn))
+                    pcall(Apply, preset, targets)
                     local n = #Originals
                     Originals, BodyReplaced = keepOrig, keepBody
                     if n > 0 then
                         Styled[addr] = true; StyledCount = StyledCount + 1
                         Log("players: '" .. preset .. "' on " .. name .. " (" .. n .. " slots)")
+                    else
+                        Log("players: '" .. preset .. "' on " .. name .. " matched nothing (try " .. StyleTries[addr] .. ")")
                     end
                 end
             end

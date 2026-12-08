@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.3.3",
+    "date": "2026-12-08",
+    "title": "Player skin fix",
+    "items": [
+      "Fixed: player skins (kup's maps skin) didn't show. OX tried to style the character before the real skin finished loading, then gave up. It now waits for the skin and applies it once it's there.",
+      "Player skins show on characters in matches. Press F6 to see yourself in third person."
+    ]
+  },
+  {
     "version": "0.3.2",
     "date": "2026-12-08",
     "title": "Third person, player skins, Factions off by default",
