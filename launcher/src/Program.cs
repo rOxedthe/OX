@@ -35,7 +35,7 @@ namespace OXLauncher
 
     public partial class MainForm : Form
     {
-        public const string Version = "0.3.1";
+        public const string Version = "0.3.2";
         const string GameExe = "PortalWars2-Win64-Shipping";
         const string SteamAppId = "2918300";
 
@@ -436,6 +436,14 @@ namespace OXLauncher
         // Same rules as tools/host_pack/install_ox.ps1: back up existing OX mods, copy the payload,
         // keep host-edited config files, never ship or touch ratings/bans/pass/match data,
         // enable the mods in mods.txt, apply the UE4SS gc null-check fix.
+        // 0.3.2: abilities.txt from 0.3.1 or older (factions on by default, test numbers) is replaced once,
+        // so Factions starts OFF with the real numbers. A file written since then (has the marker) is kept.
+        static bool IsOldAbilities(string path)
+        {
+            if (!Path.GetFileName(path).Equals("abilities.txt", StringComparison.OrdinalIgnoreCase)) return false;
+            try { return File.ReadAllText(path).IndexOf("REAL 1047 numbers", StringComparison.Ordinal) < 0; }
+            catch { return false; }
+        }
         static readonly string[] KeepIfPresent = { "abilities.txt", "rewards.txt", "perf.txt", "br.txt", "hostmode.txt", "tier1.txt", "tier2.txt", "mappass.txt", "hud.txt", "banlist.txt", "config.txt" };
 
         void RunInstall(object id)
@@ -479,7 +487,7 @@ namespace OXLauncher
             {
                 string rel = f.Substring(src.Length + 1), dst = Path.Combine(mods, rel);
                 Directory.CreateDirectory(Path.GetDirectoryName(dst));
-                if (File.Exists(dst) && KeepIfPresent.Contains(Path.GetFileName(f), StringComparer.OrdinalIgnoreCase)) { kept++; continue; }
+                if (File.Exists(dst) && KeepIfPresent.Contains(Path.GetFileName(f), StringComparer.OrdinalIgnoreCase) && !IsOldAbilities(dst)) { kept++; continue; }
                 File.Copy(f, dst, true); copied++;
             }
             Log("Copied " + copied + " files (" + kept + " of your config files kept)");

@@ -1,0 +1,3 @@
+# OXSkins per-player skins: <in-game name> | <preset from presets.txt>
+# Every OX player sees this preset on that player. Players without OX see the normal skin.
+kup | maps

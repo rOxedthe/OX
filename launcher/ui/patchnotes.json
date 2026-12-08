@@ -1,5 +1,18 @@
 [
   {
+    "version": "0.3.2",
+    "date": "2026-12-08",
+    "title": "Third person, player skins, Factions off by default",
+    "items": [
+      "Third person camera for everyone: F6 = view from behind, F7 = view your face. Press the same key again to go back to first person.",
+      "Player skins: OX players now see kup in his custom maps skin (the 5 Splitgate maps). Players without OX still see his normal skin.",
+      "Factions is not working properly yet, so it is now OFF by default. You can still turn it on yourself: F9 in game (host only) or factions = 1 in OXFactions/abilities.txt.",
+      "The Factions on/off key moved from F7 to F9 (F7 is now third person).",
+      "Faction abilities now use the real numbers from Splitgate 2's own files (damage, radius, durations and cooldowns), so cooldowns are much longer than before.",
+      "Updating replaces an old abilities.txt from 0.3.1 once, so everyone starts with Factions off and the real numbers. Changes you make after this update are kept."
+    ]
+  },
+  {
     "version": "0.3.1",
     "date": "2026-12-02",
     "title": "Factions abilities and one-click setup",

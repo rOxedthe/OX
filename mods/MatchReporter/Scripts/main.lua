@@ -1653,9 +1653,9 @@ local function DescribeMenuStack(label, scene)
     end)
 end
 
-RegisterKeyBind(Key.F9, function()
+RegisterKeyBind(Key.F9, { ModifierKey.CONTROL, ModifierKey.ALT }, function()   -- dev inspect (object walk); F9 alone = Factions
     ExecuteInGameThread(function()
-        Log("F9 menu stack inspect:")
+        Log("Ctrl+Alt+F9 menu stack inspect:")
         DescribeMenuStack("template", StaticFindObject("/Game/UI/MainMenu/WBP_S_MainMenu.Default__WBP_S_MainMenu_C"))
         Log("F9 leaderboard inspect:")
         local found = OX.FindByClassSubstring({ "portalwarsuileaderboardsubsystem", "leaderboardsscene",
@@ -1676,4 +1676,4 @@ RegisterKeyBind(Key.F9, function()
     end)
 end)
 
-Log("Loaded. Ratings: " .. RATINGS_PATH .. " | !top !rank !last !resetstats | F8 scoreboard | F9 lb inspect | F10/!lb open leaderboard")
+Log("Loaded. Ratings: " .. RATINGS_PATH .. " | !top !rank !last !resetstats | F8 scoreboard | Ctrl+Alt+F9 lb inspect | F10/!lb open leaderboard")

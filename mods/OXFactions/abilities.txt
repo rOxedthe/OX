@@ -1,43 +1,96 @@
-# OX rebuilt abilities - change a number, it applies on the next use (no restart)
-# Factions mode master switch: 1 = on, 0 = off (F7 in game toggles it; host only)
-factions = 1
+# OX rebuilt abilities - REAL 1047 numbers from Release 1.3 (Aug 2025) applied 2026-12-08; old values in abilities.txt.bak-before-real-numbers.
+# - change a number, it applies on the next use (no restart)
+# Factions mode master switch: 1 = on, 0 = off (F9 in game toggles it; host only). Off by default.
+factions = 0
 # Ground Slam (Sabrask). Key is read at game start.
 slam_key = B
-slam_radius = 600
-slam_damage = 60
+slam_radius = 750
+slam_damage = 50
 slam_hop = 950
 slam_down = 3200
-slam_knock = 650
-slam_cooldown = 10
+slam_knock = 1000
+slam_cooldown = 45
 slam_friendly = 0
 
 # Adrenaline Rush (Aeros). Multipliers: 1.35 = 35% faster.
 rush_key = Z
-rush_time = 6
-rush_cooldown = 20
-rush_speed = 1.6
-rush_accel = 2.2
-rush_thruster = 2.5
-rush_jump = 1.25
+rush_time = 10
+rush_cooldown = 50
+rush_speed = 1.25
+rush_accel = 1
+rush_thruster = 1
+rush_jump = 1
 
 # Wall Hack (Meridian): outlines enemies in front of you through walls.
 hack_key = H
-hack_range = 6000
-hack_angle = 75
-hack_time = 5
-hack_scan_time = 1.2
-hack_cooldown = 25
+hack_range = 7500
+hack_angle = 45
+hack_time = 3
+hack_scan_time = 2.5
+hack_cooldown = 50
+# hack_mode: powerup = 1047's own Wall Hack power-up scanner, native = original Meridian C++ ability, ox = old hand-built scan
+hack_mode = powerup
+hack_scan_cue = 1
 
 # Barrier Wall (Sabrask): a solid wall in front of you. Sizes in cm, times in seconds.
 wall_key = Q
+# Wall look: a game actor (default: the Creative-mode wall). Leave empty for the plain block.
+wall_actor = /Game/Creative/Asset_Library/SSL/Walls/Blueprints/BP_SMSSLCreativeWallA4x4
 wall_width = 450
-wall_height = 300
+wall_height = 220
 wall_thick = 25
-wall_distance = 250
-wall_time = 20
-wall_cooldown = 15
+wall_distance = 400
+wall_time = 8
+wall_cooldown = 75
 wall_max = 1
 
 # Ability bar on screen (1 = on, 0 = off). hud_y = distance from the bottom edge.
-hud = 1
+hud = 0
 hud_y = 140
+
+# Equipment (rebuilt). Grenades are thrown along your aim and go off after the fuse (seconds).
+# Frag (Sabrask): damage at the centre, less toward the edge of frag_radius (cm).
+frag_key = G
+frag_damage = 75
+frag_radius = 600
+frag_fuse = 2
+frag_cooldown = 12
+# Smoke (Sabrask): a smoke cloud for smoke_time seconds.
+smoke_key = T
+smoke_time = 8
+smoke_scale = 4
+smoke_count = 5
+smoke_radius = 400
+smoke_size = 450
+smoke_cooldown = 20
+# Heal grenade (Meridian): heals you and teammates within heal_radius.
+heal_key = Y
+heal_amount = 75
+heal_radius = 600
+heal_cooldown = 20
+# Stim shot (Aeros): instant self heal.
+stim_key = U
+stim_amount = 40
+stim_cooldown = 15
+# Throw strength
+throw_speed = 1100
+throw_up = 250
+# Wall hack outline tuning (testing)
+hack_bounds = 1
+
+# Classes (factions): F8 cycles Sabrask / Meridian / Aeros; only your class kit works. 0 = everyone gets everything.
+classes = 1
+class_key = F8
+class_screen = 0
+class_screen_key = F4
+# 1 = send ability effects to all players through the network (crashed the game when another player was in the match)
+cue_all = 0
+# Real Q ability tile: distance left of the G tile, and lift
+ability_offset = 175
+ability_raise = 0
+ability_icon_scale = 0.7
+ability_offset_portal = 330
+
+# SSL loading screen (after the class select / when you arrive in the range)
+loading_screen = 0
+loading_time = 4.5

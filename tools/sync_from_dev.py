@@ -10,12 +10,17 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEV = os.path.expanduser("~/splitgate-mod")
 GAME_MODS = r"C:\Program Files (x86)\Steam\steamapps\common\Splitgate 2\PortalWars2\Binaries\Win64\ue4ss\Mods"
 
-MODS = ["HostTools", "MatchReporter", "PerfBoost", "LeaderboardUI", "OXPass", "OXComp", "OXQueue", "OXDiscord"]
+MODS = ["HostTools", "MatchReporter", "PerfBoost", "LeaderboardUI", "OXPass", "OXComp", "OXQueue", "OXDiscord",
+        "OXFactions", "OXSkins"]
 EXTRA = {   # shipped non-code files per mod (relative to the mod folder)
     "HostTools": ["README.txt"],
     "LeaderboardUI": ["hud.txt", "art/"],
     "PerfBoost": ["*.txt"],
     "OXDiscord": ["sender.ps1"],
+    "OXFactions": ["abilities.txt"],
+    # OXSkins ships in player mode only (no dev.txt): per-player skins from players.txt.
+    # The Valk skins, models, profiles, looks.txt and export\ stay on the owner's PC.
+    "OXSkins": ["players.txt", "skins/maps.png", "skins/orm_matte.png"],
 }
 
 if "--no-check" not in sys.argv:
@@ -51,6 +56,17 @@ for m in MODS:
 cp(os.path.join(DEV, "mods", "shared", "OXCommon", "OXCommon.lua"), os.path.join(dst_root, "shared", "OXCommon", "OXCommon.lua")); n += 1
 # the reward track lives in the game folder (edited there); ship the current one
 cp(os.path.join(GAME_MODS, "OXPass", "rewards.txt"), os.path.join(dst_root, "OXPass", "rewards.txt")); n += 1
+# OXSkins presets: only the presets that players.txt uses (never the owner's Valk presets)
+used = set()
+with open(os.path.join(DEV, "mods", "OXSkins", "players.txt"), encoding="utf-8") as f:
+    for line in f:
+        if "|" in line and not line.lstrip().startswith("#"):
+            used.add(line.split("|", 1)[1].strip().split()[0])
+with open(os.path.join(GAME_MODS, "OXSkins", "presets.txt"), encoding="utf-8") as f:
+    keep = [l for l in f if l.lstrip().startswith("#") or l.split("|", 1)[0].strip() in used]
+with open(os.path.join(dst_root, "OXSkins", "presets.txt"), "w", encoding="utf-8", newline=chr(10)) as f:
+    f.writelines(keep)
+n += 1
 # empty ban list template
 with open(os.path.join(dst_root, "HostTools", "banlist.txt"), "w", newline="\n") as f:
     f.write("# HostTools ban list. One ban per line:  id | name | reason | date\n"

@@ -1,0 +1,24 @@
+# preset | text in parameter name | value
+# Colors are linear 0..1: r,g,b[,a]. Textures: png:<file in Mods\OXSkins\skins\>.
+# First matching rule wins. Run Ctrl+F8 in a match and check inspect.txt for real names.
+#
+# valk = Valkyrie ice look (reference: Downloads\oar2.jpg)
+#   bodysuit dark navy-teal, wraps icy blue, accents deep red, trim silver, glow icy cyan
+# maps = Platinum Fray covered in the 5 Splitgate maps (art/map_skin), chrome off.
+#   A rule only touches its own kind of parameter (colour / scalar: / png:); first match per parameter wins.
+#   Textures: skins\MI_<part>_maps.png if it exists, else the shared skins\maps.png.
+#   Fray is a camo material (inspect 2026-12-05): Base/G/B_Overlay colours multiply the Diffuse, *_Desaturate
+#   greys it out, CamoRoughness 0.15-0.25 + ORM make the chrome, Transition* is the colour-shift shimmer.
+maps | diffuse            | png:auto
+maps | orm                | png:orm_matte.png
+maps | overlay            | 1,1,1,1
+maps | secondary color    | 1,1,1,1
+maps | transition emissive| 0,0,0,1
+maps | transition color   | 1,1,1,1
+maps | emissive intensity | scalar:0
+maps | desaturate         | scalar:0
+maps | hueshift           | scalar:0
+maps | roughness shift    | scalar:0
+maps | rough              | scalar:0.9
+maps | metal              | scalar:0
+maps | spec               | scalar:0.3
