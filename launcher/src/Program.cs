@@ -35,7 +35,7 @@ namespace OXLauncher
 
     public partial class MainForm : Form
     {
-        public const string Version = "0.3.4";
+        public const string Version = "0.3.5";
         const string GameExe = "PortalWars2-Win64-Shipping";
         const string SteamAppId = "2918300";
 
@@ -393,7 +393,16 @@ namespace OXLauncher
         object Launch()
         {
             if (GameRunning()) return "running";
-            OpenUrl("steam://rungameid/" + SteamAppId);
+            // 0.3.5: friends' PLAY did nothing when the steam:// link handler was broken; fall back to steam.exe itself.
+            try { OpenUrl("steam://rungameid/" + SteamAppId); }
+            catch
+            {
+                string steam = null;
+                try { steam = Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\Valve\Steam", "SteamExe", null) as string; } catch { }
+                if (string.IsNullOrEmpty(steam) || !File.Exists(steam)) steam = @"C:\Program Files (x86)\Steam\steam.exe";
+                if (!File.Exists(steam)) throw new Exception("Couldn't start Steam. Open Steam and start Splitgate from your library.");
+                Process.Start(new ProcessStartInfo(steam, "-applaunch " + SteamAppId) { UseShellExecute = false });
+            }
             object after;
             if (settings.TryGetValue("afterLaunch", out after) && after != null)
             {

@@ -1,5 +1,16 @@
 [
   {
+    "version": "0.3.5",
+    "date": "2026-12-08",
+    "title": "Fix: player skins not showing",
+    "items": [
+      "Fixed: your own player skin (like kup's maps skin) didn't show in the locker and menus. The game hides your name in menus, so OX now uses the name saved from your last match. Play one match after updating if it doesn't show right away.",
+      "Player skins in matches now keep retrying until the skin loads, instead of giving up after 5 tries.",
+      "Fixed: PLAY did nothing on some PCs. It now starts Steam directly if the normal way fails, and tells you if Splitgate is already running.",
+      "After updating, click Install OX once and restart Splitgate."
+    ]
+  },
+  {
     "version": "0.3.4",
     "date": "2026-12-08",
     "title": "Fix: OX not loading on new installs",

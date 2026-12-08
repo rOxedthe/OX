@@ -349,6 +349,7 @@ document.querySelectorAll("#boardSeg button").forEach((b) => b.addEventListener(
 $("#play").addEventListener("click", async () => {
   const r = await call("launch");
   if (r === "started") { $("#playStatus").textContent = "Starting Splitgate 2 through Steam…"; }
+  else if (r === "running") { toast("Splitgate is already running. If you can't see it, end PortalWars2 in Task Manager and press PLAY again."); }
 });
 $("#install").addEventListener("click", async () => {
   const b = $("#install"), log = $("#log");

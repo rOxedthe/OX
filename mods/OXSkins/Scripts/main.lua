@@ -1658,7 +1658,62 @@ local function LockerPass()
     end
     PreviewValk(list, pc)
 end
-OX.GameLoop(1500, function() if DEV then LockerPass() end end)
+-- players.txt in menus (2026-12-08, user: "kup can't see his skin"): your own locker / lobby character
+-- gets your players.txt preset too, for everyone (not just dev). Party previews of OTHER players are skipped
+-- (their wrapper can't be tied to a name), so nobody else wears your look in your party screen.
+local MenuStyled, MenuMeLogged = {}, nil
+local function PlayersMenuPass()
+    if MyPawn() then MenuStyled = {} return end                -- in a match the players.txt loop handles it
+    local f = io.open(MOD_DIR .. "players.txt", "r")
+    if not f then return end
+    local me = OX.Lower(OX.PSName(OX.LocalPS()) or "")
+    if me == "" or me == "player" then                         -- menus show the placeholder "player": MatchReporter saves the real name in matches
+        local mf = io.open(MOD_DIR .. "../MatchReporter/me.txt", "r")
+        if mf then me = OX.Lower(OX.Trim(mf:read("*a") or "")); mf:close() end
+    end
+    if me ~= MenuMeLogged then MenuMeLogged = me; Log("players: you are '" .. me .. "' (players.txt matches this name)") end
+    local preset
+    for line in f:lines() do
+        local name, pr = line:match("^%s*([^#|]-)%s*|%s*(%S+)")
+        if name and name ~= "" and me ~= "" and OX.Lower(name) == me then preset = pr end
+    end
+    f:close()
+    if not preset then return end
+    local pc = OX.LocalPC()
+    local gsl = Cached("/Script/Engine.Default__GameplayStatics")
+    if not OX.Valid(pc) or not gsl then return end
+    for _, path in ipairs(PREVIEW_CLS) do
+        local cls = (not path:find("_Party%.")) and Cached(path) or nil
+        if cls then
+            local got = {}
+            pcall(function() gsl:GetAllActorsOfClass(pc, cls, got) end)
+            for _, pa in ipairs(List(got)) do
+                local att = {}
+                pcall(function() pa:GetAttachedActors(att, true, true) end)
+                for _, x in ipairs(List(att)) do
+                    local cn, a = OX.ClassName(x), OX.Addr(x)
+                    if a ~= 0 and not MenuStyled[a] and cn:find("^SkinBP_") and cn:find("_TP_.*C$") then
+                        local t = {}
+                        for _, c in ipairs(MeshComponents(x)) do table.insert(t, { actor = x, comp = c }) end
+                        local keep = Originals
+                        Originals = {}
+                        pcall(Apply, preset, t)
+                        local n = #Originals
+                        Originals = keep
+                        if n > 0 then
+                            MenuStyled[a] = true
+                            Log("players: '" .. preset .. "' on your menu character " .. cn .. " (" .. n .. " slots)")
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+OX.GameLoop(1500, function()
+    if DEV then LockerPass() end
+    PlayersMenuPass()
+end)
 
 
 -- No-keys capture (2026-12-02: Ctrl+F10 never reached the game on the user's keyboard).
@@ -1705,7 +1760,7 @@ OX.GameLoop(3000, function()
                         if cn:find("^SkinBP_") and cn:find("_TP_.*C$") then skinLoaded = true break end
                     end
                 end
-                if skinLoaded and (StyleTries[addr] or 0) < 5 then
+                if skinLoaded then                        -- no try limit (2026-12-08 user: "remove any limiters")
                     StyleTries[addr] = (StyleTries[addr] or 0) + 1
                     local keepOrig, keepBody = Originals, BodyReplaced
                     Originals, BodyReplaced = {}, false     -- our own Valk body swap must not skip their skin
@@ -1716,7 +1771,9 @@ OX.GameLoop(3000, function()
                         Styled[addr] = true; StyledCount = StyledCount + 1
                         Log("players: '" .. preset .. "' on " .. name .. " (" .. n .. " slots)")
                     else
-                        Log("players: '" .. preset .. "' on " .. name .. " matched nothing (try " .. StyleTries[addr] .. ")")
+                        if StyleTries[addr] <= 3 then
+                            Log("players: '" .. preset .. "' on " .. name .. " matched nothing yet (try " .. StyleTries[addr] .. ")")
+                        end
                     end
                 end
             end
