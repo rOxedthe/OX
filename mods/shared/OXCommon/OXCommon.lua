@@ -3,7 +3,10 @@
     Load with: local OX = require("OXCommon")
 ]]
 
-local UEH = require("UEHelpers")
+-- 2026-12-08: optional. UEHelpers ships with a standard UE4SS install (Mods\shared), but not with every
+-- UE4SS bundle; when it was missing this require killed OXCommon and with it every OX mod.
+local UEH
+do local ok, m = pcall(require, "UEHelpers"); if ok then UEH = m end end
 local OX = {}
 
 --------------------------------------------------------------------------------

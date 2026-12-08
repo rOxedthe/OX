@@ -136,7 +136,7 @@ function renderState() {
   $("#gameDir").textContent = s.gameDir || "Not found";
   $("#aboutVer").textContent = "Version " + s.version + (s.oxBundled ? " · OX payload " + s.oxBundled : "");
   $("#afterLaunch").value = (s.settings && s.settings.afterLaunch) || "keep";
-  setHero(s.hero);
+  setHero(s.hero || "hero.png");   // the OX chibi Valk is the default; Settings > Hero art overrides it
   renderMods();
   renderPatch();
 }
@@ -378,7 +378,7 @@ host.on("crash", () => refresh());
 $("#openData").addEventListener("click", () => call("openFolder", { which: "data" }));
 $("#browseGame").addEventListener("click", async () => { data.state = await call("browseGame"); refresh(); });
 $("#pickHero").addEventListener("click", async () => { const r = await call("hero.pick"); if (r !== null) { setHero(r); toast("Hero art set."); } });
-$("#clearHero").addEventListener("click", async () => { await call("hero.clear"); setHero(null); });
+$("#clearHero").addEventListener("click", async () => { await call("hero.clear"); setHero("hero.png"); });
 $("#afterLaunch").addEventListener("change", (e) => call("setSetting", { key: "afterLaunch", value: e.target.value }));
 $("#testMode").addEventListener("change", async (e) => {
   try { await call("writeMod", { path: "MatchReporter\\testmode.txt", text: e.target.checked ? "on" : "off" }); toast("Test mode " + (e.target.checked ? "on" : "off") + ". Applies next game start."); }
@@ -422,7 +422,7 @@ $("#modalGo").addEventListener("click", async () => {
   $("#modalGo").disabled = $("#modalLater").disabled = true;
   $("#modalProgress").hidden = false;
   try { await call("update.apply"); $("#modalProgress span").textContent = "Restarting…"; }
-  catch (e) { $("#modalGo").disabled = $("#modalLater").disabled = false; $("#modalProgress").hidden = true; }
+  catch (e) { $("#modalGo").disabled = $("#modalLater").disabled = false; $("#modalProgress span").textContent = "Update failed: " + e.message; $("#modalProgress i").style.width = "0%"; }
 });
 host.on("update.progress", (p) => {
   $("#modalProgress i").style.width = p.pct + "%";

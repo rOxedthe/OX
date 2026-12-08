@@ -1,5 +1,16 @@
 [
   {
+    "version": "0.3.4",
+    "date": "2026-12-08",
+    "title": "Fix: OX not loading on new installs",
+    "items": [
+      "Fixed: on PCs that got UE4SS from this launcher, none of OX loaded (no Career, Ranked, OX Pass or skins). A helper file UE4SS normally comes with was missing; it's now included, and OX no longer depends on it.",
+      "After updating, click Install OX once and restart Splitgate.",
+      "New look: the OX chibi Valk is now the default Play page art and app icon. Settings > Hero art can still replace it.",
+      "If an update fails, the update window now says why instead of doing nothing."
+    ]
+  },
+  {
     "version": "0.3.3",
     "date": "2026-12-08",
     "title": "Player skin fix",

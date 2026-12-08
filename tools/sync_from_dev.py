@@ -67,6 +67,9 @@ with open(os.path.join(GAME_MODS, "OXSkins", "presets.txt"), encoding="utf-8") a
 with open(os.path.join(dst_root, "OXSkins", "presets.txt"), "w", encoding="utf-8", newline=chr(10)) as f:
     f.writelines(keep)
 n += 1
+# UEHelpers (UE4SS's own shared Lua helper, MIT) - the bundled UE4SS has no Mods\shared, and without it
+# OXCommon used to fail to load on fresh installs (0.3.3: friends saw no OX at all).
+cp(os.path.join(GAME_MODS, "shared", "UEHelpers", "UEHelpers.lua"), os.path.join(dst_root, "shared", "UEHelpers", "UEHelpers.lua")); n += 1
 # empty ban list template
 with open(os.path.join(dst_root, "HostTools", "banlist.txt"), "w", newline="\n") as f:
     f.write("# HostTools ban list. One ban per line:  id | name | reason | date\n"
