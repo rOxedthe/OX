@@ -1,0 +1,6 @@
+# dubl (2026-12-09): floating X on the back (back bling) and on the face; suit plain white
+model = dubl_badge
+bone = Spine3
+offset = 0 0 0
+scale = 1
+part = dubl_face Head

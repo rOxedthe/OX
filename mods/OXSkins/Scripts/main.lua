@@ -738,7 +738,23 @@ local function ReadModelSettings(file)
     return s
 end
 
+-- 2026-12-09 freeze fix: every spawn / first-person refresh re-read the .oxm text (Demo 2 spawn = ~4 s frozen,
+-- first-person refresh = ~0.6 s). Parsed geometry is now kept per (file, offset, scale, winding); nothing edits
+-- it after loading (BuildPiece/CreateMeshSection only read it). OxmWarm pre-reads the worn Valk in menus.
+local OxmCache, OxmCacheN = {}, 0
+local LoadOxmRaw
 local function LoadOxm(name, s)
+    local key = string.format("%s|%s|%s|%s|%s|%s", name, s.offset[1], s.offset[2], s.offset[3], s.scale, tostring(s.winding))
+    local hit = OxmCache[key]
+    if hit then return hit end
+    local geo, err = LoadOxmRaw(name, s)
+    if geo then
+        if OxmCacheN > 600 then OxmCache, OxmCacheN = {}, 0 end
+        OxmCache[key] = geo; OxmCacheN = OxmCacheN + 1
+    end
+    return geo, err
+end
+LoadOxmRaw = function(name, s)
     local f = io.open(MOD_DIR .. "models\\" .. name .. ".oxm", "r")
     if not f then return nil, "no file models\\" .. name .. ".oxm" end
     local V, N, UV, T, tex = {}, {}, {}, {}, nil
@@ -1410,6 +1426,44 @@ local function Profiles()
     end
     return list
 end
+-- Pre-read the Valk model files in menus (2026-12-09 freeze fix): one file per 100 ms tick, never in a match,
+-- so a spawn finds everything already in OxmCache. Owner PC (dev) and PCs that show someone's Valk (players.txt
+-- "| valk") warm every profile; other PCs skip it (no memory spent).
+-- 2026-12-09 OFF: it read a 10-30 ms file every 100 ms (142 files) - stutter in the home screen, and in the
+-- practice range where MyPawn() is nil. Spawns read through OxmCache on demand instead.
+local WarmQueue, WarmDone, WarmT0 = nil, true, 0
+OX.GameLoop(100, function()
+    if WarmDone or MyPawn() then return end
+    if not WarmQueue then
+        local want = DEV
+        if not want then
+            local pf = io.open(MOD_DIR .. "players.txt", "r")
+            if pf then
+                for line in pf:lines() do if line:match("^[^#]*|%s*valk") then want = true end end
+                pf:close()
+            end
+        end
+        if not want then WarmDone = true return end
+        WarmQueue, WarmT0 = {}, os.clock()
+        local seen = {}
+        for _, prof in ipairs(Profiles()) do
+            for _, file in ipairs({ prof.file, prof.preview }) do
+                if file and not seen[file] then
+                    seen[file] = true
+                    local st = ReadModelSettings(file)
+                    if st then
+                        table.insert(WarmQueue, { st.model, st })
+                        for _, pc in ipairs(st.parts or {}) do table.insert(WarmQueue, { pc.model, pc }) end
+                    end
+                end
+            end
+        end
+        Log("warm: pre-reading " .. #WarmQueue .. " Valk model files in the background")
+    end
+    local job = table.remove(WarmQueue, 1)
+    if job then pcall(LoadOxm, job[1], job[2])
+    else WarmDone = true; Log(string.format("warm: done (%.1f s, %d files cached)", os.clock() - WarmT0, OxmCacheN)) end
+end)
 local function ProfileFor(name, list, actor)
     for _, p in ipairs(list) do
         if (actor and IsSlotActor(name, p.key)) or (not actor and IsSlotName(name, p.key)) then return p end
@@ -1679,6 +1733,65 @@ end
 -- players.txt in menus (2026-12-08, user: "kup can't see his skin"): your own locker / lobby character
 -- gets your players.txt preset too, for everyone (not just dev). Party previews of OTHER players are skipped
 -- (their wrapper can't be tied to a name), so nobody else wears your look in your party screen.
+-- players.txt line: <name> | <preset> [| <skins>]  (2026-12-09 user: "an option to make it the theme for all
+-- skins or select skins"). No third column (or "all") = every skin; else a comma list of words found in the
+-- worn skin's class name, e.g. "fray, rhinok" -> SkinBP_SBK_Fray_TP_Platinum_01_C matches "fray".
+local function ParsePlayerLine(line)
+    if line:match("^%s*#") then return nil end
+    local name, preset, rest = line:match("^%s*([^|]-)%s*|%s*([^|%s]+)%s*(.*)$")
+    if not name or name == "" then return nil end
+    local skins, opts = nil, {}
+    local list = rest and rest:match("^|%s*(.-)%s*$")
+    if list and list:find("|", 1, true) then                    -- 4th column: options, e.g. "noguns"
+        local o
+        list, o = list:match("^(.-)%s*|%s*(.-)%s*$")
+        for w in (o or ""):gmatch("[%w_]+") do opts[OX.Lower(w)] = true end
+    end
+    if list and list ~= "" and OX.Lower(list) ~= "all" then
+        skins = {}
+        for raw in list:gmatch("[^,]+") do
+            local w = OX.Lower(OX.Trim(raw)):gsub("%s+", "")
+            if w ~= "" then table.insert(skins, w) end
+        end
+        if #skins == 0 then skins = nil end
+    end
+    return OX.Lower(name), preset, skins, opts
+end
+local function SkinAllowed(skins, cn)
+    if not skins then return true end
+    local low = OX.Lower(cn or "")
+    for _, w in ipairs(skins) do if low:find(w, 1, true) then return true end end
+    return false
+end
+-- several lines per player are allowed (2026-12-09): the first whose skin list fits the worn skin wins,
+-- e.g. "oxed | dubl | rhinok" then "oxed | valk" = dubl's look on Rhinok, Valk on the Valk skins.
+local function PickLook(entries, cn)
+    for _, e in ipairs(entries or {}) do if SkinAllowed(e.skins, cn) then return e end end
+    return nil
+end
+-- a look can bring its own 3D pieces: OXSkins\models_<preset>.txt (same format as models.txt), built on the
+-- skin actor like the locker preview (e.g. dubl's black X badge on the back)
+local function LookModel(skin, preset)
+    local file = "models_" .. preset .. ".txt"
+    local chk = io.open(MOD_DIR .. file, "r")
+    if not chk then
+        -- no 3D pieces for this look (any more): clear old ones, e.g. a floating badge from an earlier version
+        local pcls = StaticFindObject("/Script/ProceduralMeshComponent.ProceduralMeshComponent")
+        if OX.Valid(pcls) then
+            for _, c in ipairs(List(OX.Call(skin, "K2_GetComponentsByClass", pcls))) do
+                if OX.Valid(c) then pcall(function() c:K2_DestroyComponent(c) end) end
+            end
+        end
+        return
+    end
+    chk:close()
+    for _, c in ipairs(MeshComponents(skin)) do
+        if OX.ClassName(c):find("SkeletalMesh") then
+            pcall(BuildPreviewOn, skin, c, { file = file, name = preset })
+            return
+        end
+    end
+end
 local MenuStyled, MenuMeLogged = {}, nil
 local function PlayersMenuPass()
     if MyPawn() then MenuStyled = {} return end                -- in a match the players.txt loop handles it
@@ -1690,13 +1803,13 @@ local function PlayersMenuPass()
         if mf then me = OX.Lower(OX.Trim(mf:read("*a") or "")); mf:close() end
     end
     if me ~= MenuMeLogged then MenuMeLogged = me; Log("players: you are '" .. me .. "' (players.txt matches this name)") end
-    local preset
+    local mine = {}
     for line in f:lines() do
-        local name, pr = line:match("^%s*([^#|]-)%s*|%s*(%S+)")
-        if name and name ~= "" and me ~= "" and OX.Lower(name) == me then preset = pr end
+        local name, pr, sk = ParsePlayerLine(line)
+        if name and me ~= "" and name == me then table.insert(mine, { preset = pr, skins = sk }) end
     end
     f:close()
-    if not preset or preset == "valk" then return end   -- Valk previews are the locker pass's job
+    if #mine == 0 then return end
     local pc = OX.LocalPC()
     local gsl = Cached("/Script/Engine.Default__GameplayStatics")
     if not OX.Valid(pc) or not gsl then return end
@@ -1710,7 +1823,10 @@ local function PlayersMenuPass()
                 pcall(function() pa:GetAttachedActors(att, true, true) end)
                 for _, x in ipairs(List(att)) do
                     local cn, a = OX.ClassName(x), OX.Addr(x)
-                    if a ~= 0 and not MenuStyled[a] and cn:find("^SkinBP_") and cn:find("_TP_.*C$") then
+                    local e = (a ~= 0 and not MenuStyled[a] and cn:find("^SkinBP_") and cn:find("_TP_.*C$")) and PickLook(mine, cn) or nil
+                    local preset = e and e.preset
+                    if preset == "valk" then MenuStyled[a] = true; preset = nil end   -- Valk previews are the locker pass's job
+                    if preset then
                         local t = {}
                         for _, c in ipairs(MeshComponents(x)) do table.insert(t, { actor = x, comp = c }) end
                         local keep = Originals
@@ -1720,6 +1836,7 @@ local function PlayersMenuPass()
                         Originals = keep
                         if n > 0 then
                             MenuStyled[a] = true
+                            LookModel(x, preset)
                             Log("players: '" .. preset .. "' on your menu character " .. cn .. " (" .. n .. " slots)")
                         end
                     end
@@ -1749,21 +1866,25 @@ local function LoadPlayerLooks()
     if not f then PlayerLooks = {} return end
     local t = {}
     for line in f:lines() do
-        local name, preset = line:match("^%s*([^#|]-)%s*|%s*(%S+)")
-        if name and name ~= "" then t[OX.Lower(name)] = preset end
+        local name, preset, skins, opts = ParsePlayerLine(line)
+        if name then t[name] = t[name] or {}; table.insert(t[name], { preset = preset, skins = skins, opts = opts or {} }) end
     end
     f:close()
     PlayerLooks = t
 end
 local Styled, StyleTries, StyledCount = {}, {}, 0
+-- weapons picked up after the look went on (2026-12-09: Deadbolt stayed normal): per styled pawn its look,
+-- and every actor we already styled; new attached actors (guns) get the look too, every 3 s check
+local StyledLook, StyledActors = {}, {}
 OX.GameLoop(3000, function()
     LoadPlayerLooks()
     if next(PlayerLooks) == nil then return end
-    if StyledCount > 200 then Styled, StyleTries, StyledCount = {}, {}, 0 end
+    if StyledCount > 200 then Styled, StyleTries, StyledCount, StyledLook, StyledActors = {}, {}, 0, {}, {} end
     for _, ps in ipairs(OX.PlayerStates()) do
         local name = OX.PSName(ps)
-        local preset = PlayerLooks[OX.Lower(name)]
-        if preset then
+        local entries = PlayerLooks[OX.Lower(name)]
+        local preset, skinActor, opts
+        if entries then
             local pawn = OX.Prop(ps, "PawnPrivate")
             if OX.Valid(pawn) then
                 local addr = OX.Addr(pawn)
@@ -1771,11 +1892,35 @@ OX.GameLoop(3000, function()
                 -- (SkinBP_..._TP_..._C) attaches seconds later. Styling before it exists "succeeded" on
                 -- the placeholders and never touched the skin. Wait for the skin actor, then style it.
                 local targets, skinLoaded = {}, false
+                if addr ~= 0 and Styled[addr] and StyledLook[addr] then
+                    local lk, fresh = StyledLook[addr], {}
+                    for _, x in ipairs(Targets(pawn)) do
+                        local a = OX.Addr(x.actor)
+                        if a ~= 0 and not StyledActors[a] and not OX.ClassName(x.actor):find("^SkinBP_") then
+                            table.insert(fresh, x)
+                        end
+                    end
+                    if #fresh > 0 then
+                        local keepOrig, keepBody = Originals, BodyReplaced
+                        Originals, BodyReplaced = {}, false
+                        pcall(Apply, lk, fresh)
+                        Originals, BodyReplaced = keepOrig, keepBody
+                        for _, x in ipairs(fresh) do StyledActors[OX.Addr(x.actor)] = true end
+                    end
+                end
                 if addr ~= 0 and not Styled[addr] then
                     targets = Targets(pawn)
                     for _, x in ipairs(targets) do
                         local cn = OX.ClassName(x.actor)
-                        if cn:find("^SkinBP_") and cn:find("_TP_.*C$") then skinLoaded = true break end
+                        if cn:find("^SkinBP_") and cn:find("_TP_.*C$") then
+                            local e = PickLook(entries, cn)
+                            if e then skinLoaded, preset, skinActor, opts = true, e.preset, x.actor, e.opts
+                            else                                            -- not one of their themed skins: normal look
+                                Styled[addr] = true; StyledCount = StyledCount + 1
+                                Log("players: " .. name .. " wears " .. cn .. " - not in their skin list, normal look")
+                            end
+                            break
+                        end
                     end
                 end
                 if skinLoaded and preset == "valk" then
@@ -1813,6 +1958,11 @@ OX.GameLoop(3000, function()
                     end
                 elseif skinLoaded then                    -- no try limit (2026-12-08 user: "remove any limiters")
                     StyleTries[addr] = (StyleTries[addr] or 0) + 1
+                    if opts and opts.noguns then                -- "noguns": only the character, weapons keep their look
+                        local only = {}
+                        for _, x in ipairs(targets) do if OX.ClassName(x.actor):find("^SkinBP_") then table.insert(only, x) end end
+                        targets = only
+                    end
                     local keepOrig, keepBody = Originals, BodyReplaced
                     Originals, BodyReplaced = {}, false     -- our own Valk body swap must not skip their skin
                     pcall(Apply, preset, targets)
@@ -1820,6 +1970,17 @@ OX.GameLoop(3000, function()
                     Originals, BodyReplaced = keepOrig, keepBody
                     if n > 0 then
                         Styled[addr] = true; StyledCount = StyledCount + 1
+                        for _, x in ipairs(targets) do StyledActors[OX.Addr(x.actor)] = true end
+                        if not (opts and opts.noguns) then StyledLook[addr] = preset end
+                        if skinActor then
+                            LookModel(skinActor, preset)
+                            if OX.Addr(pawn) == OX.Addr(MyPawn() or pawn) and MyPawn() then   -- our own: others see it, we don't
+                                local pcls = StaticFindObject("/Script/ProceduralMeshComponent.ProceduralMeshComponent")
+                                for _, c in ipairs(List(OX.Call(skinActor, "K2_GetComponentsByClass", pcls))) do
+                                    if OX.Valid(c) then pcall(function() c:SetOwnerNoSee(true) end) end
+                                end
+                            end
+                        end
                         Log("players: '" .. preset .. "' on " .. name .. " (" .. n .. " slots)")
                     else
                         if StyleTries[addr] <= 3 then
@@ -1834,12 +1995,12 @@ end)
 
 local autoDone, spawnedChecks = false, 0
 local AppliedPawn, AppliedWait = 0, 0
+-- 2026-12-09: this used io.popen("dir ..."), which starts cmd.exe on the game thread: a 5.5 s freeze in a match.
+-- Now a plain file check (the portal gun is captured with every skin).
 local function HasExports()
-    local p = io.popen('dir /b "' .. MOD_DIR .. 'export\\*.png" 2>nul')
-    if not p then return false end
-    local out = p:read("*a") or ""
-    p:close()
-    return out:find("%.png") ~= nil
+    local f = io.open(MOD_DIR .. "export\\MI_SHRD_PortalGun.png", "rb")
+    if f then f:close() return true end
+    return false
 end
 OX.GameLoop(3000, function()
     if not DEV then return end              -- triggers, Valk auto-apply and auto-capture: owner only

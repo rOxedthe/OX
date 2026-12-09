@@ -3584,10 +3584,59 @@ end
 K.FD = FD
 end
 
+-- NATIVE FACTION EQUIP TEST (2026-12-09, "pull the old code"): the original selector is native C++ that still ships:
+-- UPortalWarsPlayerLoadoutSubsystem:EquipFaction(def). One-shot, file triggered (native_<faction>.now), main menu only.
+-- Writes nativeequip.txt: the faction assets, every live faction definition, the call result, what the game reports after.
+function K.NativeEquip(want)
+    local L, NL = {}, string.char(10)
+    local function add(x) L[#L + 1] = x end
+    local function fname(o) local r = "?"; pcall(function() r = o:GetFullName() end); return r end
+    local function str(v) local r = tostring(v); pcall(function() r = v:ToString() end); return r end
+    add("# native equip test " .. os.date("%H:%M:%S") .. " want=" .. want)
+    if MatchLive() then add("match live: skipped (menu only)") end
+    for _, n in ipairs({ "Aeros", "Meridian", "Sabrask" }) do
+        local o = LoadObject("/FCT_" .. n .. "/FCT_" .. n .. ".FCT_" .. n)
+        add("asset FCT_" .. n .. ": " .. (o and fname(o) or "missing"))
+    end
+    local pick
+    for _, d in ipairs(FindAllOf("PortalWarsFactionDefinition") or {}) do
+        if OX.Valid(d) and not OX.IsCDO(d) then
+            local iname = "?"; pcall(function() iname = str(d.InternalName) end)
+            local fn = fname(d)
+            add("def " .. iname .. " = " .. fn)
+            local ours = fn:find("OX_Faction_", 1, true) ~= nil
+            if iname:lower() == want:lower() and (not pick or (pick.ours and not ours)) then pick = { d = d, ours = ours } end
+        end
+    end
+    local subs = {}
+    for _, cls in ipairs({ "PortalWarsPlayerLoadoutSubsystem", "PortalWarsFactionDefinitionSubsystem" }) do
+        for _, x in ipairs(FindAllOf(cls) or {}) do
+            if OX.Valid(x) and not OX.IsCDO(x) then subs[#subs + 1] = x; add("subsystem " .. cls .. ": " .. fname(x)) end
+        end
+    end
+    if not pick then add("no definition named " .. want) end
+    if pick and not MatchLive() then
+        add("using " .. (pick.ours and "OX-made" or "REAL") .. " definition " .. fname(pick.d))
+        for _, sub in ipairs(subs) do
+            if OX.ClassName(sub) == "PortalWarsPlayerLoadoutSubsystem" then
+                local ok, err = pcall(function() sub:EquipFaction(pick.d) end)
+                add("EquipFaction -> " .. (ok and "ok" or ("error: " .. tostring(err))))
+                for _, getter in ipairs({ "GetEquippedFaction", "GetCurrentFaction", "GetSelectedFaction", "GetFaction" }) do
+                    local okg, r = pcall(function() return sub[getter](sub) end)
+                    if okg and r ~= nil then add(getter .. " -> " .. (OX.Valid(r) and fname(r) or tostring(r))) end
+                end
+            end
+        end
+    end
+    local f = io.open(MOD_DIR .. "nativeequip.txt", "w")
+    if f then f:write(table.concat(L, NL) .. NL); f:close() end
+    Log("native equip: " .. #L .. " lines -> nativeequip.txt")
+end
+
 do -- ============================================================ REAL FACTION PANEL (game widget, fed by OX)
 -- The game's own WBP_Loadout_FactionDescription lives (collapsed) inside the Change Loadout screen. This switches it
 -- visible and fills its own slots with the picked class: logo + name, lore, Ability row, Trait row.
-local RP = {}
+local RP = { shown = {} }
 local function SetT(w, txt)
     if OX.Valid(w) then pcall(function() w:SetText(FText(txt)) end) end
 end
@@ -3620,6 +3669,7 @@ RP.Fill = function(force)
         if OX.Valid(fd) and not OX.IsCDO(fd) then
             n = n + 1
             Show(fd)
+            RP.shown[OX.Addr(fd)] = fd
             pcall(function() fd:SetTitleInfo(FText(c.name), FText(c.lore)) end)
             SetImg(OX.Prop(fd, "BigFactionIcon"), c.emblem)
             local logos = OX.Prop(fd, "WBP_Common_FactionHorizontalLogos")
@@ -3644,7 +3694,19 @@ end
 local last = 0
 OX.GameLoop(2000, function()
     if AB.classes ~= 1 or AB.real_panel ~= 1 then return end
-    if MatchLive() then return end              -- the loadout panel is a pre-match screen; no searches mid-match
+    -- BUG 1 (2026-12-09, Takedown): the game reuses the loadout screen for the respawn picker (PREV/NEXT/CONFIRM).
+    -- The faction panel we switched visible stayed visible there as a dark slab over half the screen.
+    -- In a match: put back every panel we showed (Collapsed), no searches.
+    if MatchLive() then
+        if next(RP.shown) then
+            for k, fd in pairs(RP.shown) do
+                if OX.Valid(fd) then pcall(function() fd:SetVisibility(1) end) end
+                RP.shown[k] = nil
+            end
+            Log("realpanel: match live - faction panel hidden again (respawn picker stays clean)")
+        end
+        return
+    end
     local any = false
     pcall(function()
         for _, fd in ipairs(FindAllOf("WBP_Loadout_FactionDescription_C") or {}) do
@@ -3792,13 +3854,17 @@ end
 
 OX.GameLoop(200, function()
     if AB.classes ~= 1 or AB.real_ability_tile ~= 1 then return end
-    if not MatchLive() then RA.w, RA.slotParent, RA.last = nil, nil, nil return end     -- forget, never touch
+    if not MatchLive() then RA.w, RA.slotParent, RA.last, RA.fails, RA.next = nil, nil, nil, 0, 0 return end     -- forget, never touch
     if not (RA.w and OX.Valid(RA.w) and OX.Call(RA.w, "GetParent") ~= nil) then
         RA.w = nil
         RA.next = RA.next or 0
         if os.clock() < RA.next then return end
-        RA.next = os.clock() + 10
+        -- 2026-12-09 STUTTER: Install() scans three widget classes (20-30 ms). Every 10 s with no equipment slot
+        -- (Training Grounds) that was a hitch every 10 s. Back off: 10, 20, 40 ... up to 5 min, reset per match.
+        RA.fails = RA.fails or 0
+        RA.next = os.clock() + math.min(300, 10 * 2 ^ RA.fails)
         local ok, why = Install()
+        if ok then RA.fails = 0 else RA.fails = RA.fails + 1 end
         if not ok and RA.loggedWhy ~= why then RA.loggedWhy = why; Log("realability: " .. tostring(why)) end
         return
     end
@@ -3927,7 +3993,9 @@ OX.GameLoop(2000, function()
             local f = io.open(MOD_DIR .. "abilityhud.txt", "w")
             if f then f:write(table.concat(L, NL) .. NL); f:close() end
             Log("abilityhud: " .. #L .. " lines -> abilityhud.txt")
-        end }, { "realpanel.now", function() K.RP.Fill(true) end }, { "factiondefs.now", function() K.FD.Report() end }, { "makefactions.now", function() K.FD.Make() end }, { "realui.now", function()
+        end }, { "realpanel.now", function() K.RP.Fill(true) end },
+        { "native_aeros.now", function() K.NativeEquip("Aeros") end }, { "native_meridian.now", function() K.NativeEquip("Meridian") end },
+        { "native_sabrask.now", function() K.NativeEquip("Sabrask") end }, { "factiondefs.now", function() K.FD.Report() end }, { "makefactions.now", function() K.FD.Make() end }, { "realui.now", function()
             -- find the game's real faction/loadout widgets: where they are, visible or not, who holds them
             local L = {}
             for _, cls in ipairs({ "WBP_S_LoadoutSelection_V2_C", "WBP_Loadout_FactionDescription_C", "WBP_AbilityDescription_C",

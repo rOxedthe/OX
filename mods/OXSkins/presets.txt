@@ -9,6 +9,7 @@
 #   Textures: skins\MI_<part>_maps.png if it exists, else the shared skins\maps.png.
 #   Fray is a camo material (inspect 2026-12-05): Base/G/B_Overlay colours multiply the Diffuse, *_Desaturate
 #   greys it out, CamoRoughness 0.15-0.25 + ORM make the chrome, Transition* is the colour-shift shimmer.
+# @base: Platinum Fray greys out its Diffuse, so build on the plain Fray material (2026-12-08, full colour)
 maps | @base              | mat:/CHR_SBK_Fray/Materials/MI_SBK_Fray_{part}.MI_SBK_Fray_{part}
 maps | diffuse            | png:auto
 maps | orm                | png:orm_matte.png
@@ -23,3 +24,28 @@ maps | roughness shift    | scalar:0
 maps | rough              | scalar:0.9
 maps | metal              | scalar:0
 maps | spec               | scalar:0.3
+# dubl = dubl's look (2026-12-09): the whole body fully white and matte, like his logo; the black X badge on
+#   the back is models_dubl.txt (models\dubl_badge.oxm, from models/dubl/build_dubl_badge.py).
+#   Every colour / overlay / tint goes white, camo masks + colour-shift + glow are switched off.
+dubl | diffuse            | png:auto
+dubl | albedo             | png:white.png
+dubl | orm                | png:orm_matte.png
+dubl | mask_texture       | png:black.png
+dubl | chameleon          | png:black.png
+dubl | vid map            | png:black.png
+dubl | emissive           | png:black.png
+dubl | overlay            | 1,1,1,1
+dubl | secondary color    | 1,1,1,1
+dubl | transition emissive| 0,0,0,1
+dubl | transition color   | 1,1,1,1
+dubl | emissive           | 0,0,0,1
+dubl | color              | 1,1,1,1
+dubl | tint               | 1,1,1,1
+dubl | emissive intensity | scalar:0
+dubl | desaturate         | scalar:0
+dubl | hueshift           | scalar:0
+dubl | roughness shift    | scalar:0
+dubl | rough              | scalar:0.85
+dubl | metal              | scalar:0
+dubl | spec               | scalar:0.3
+# PLAIZ100VR (2026-12-09): his own 3D model (models_plaiz.txt, hidebody). One harmless line so the look applies.

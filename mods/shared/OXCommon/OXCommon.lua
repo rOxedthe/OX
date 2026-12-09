@@ -809,24 +809,37 @@ do
         if name then mod = name break end
     end
     OX.PerfMod = mod
-    local P = { n = 0, total = 0, max = 0, since = os.clock(), spikeAt = -100 }
+    local P = { n = 0, total = 0, max = 0, since = os.clock(), spikeAt = -100, spikes = 0, where = {} }
     OX.Perf = P
-    local function record(dt)
+    -- 2026-12-09: spikes name the loop (the line it is defined on) and are counted per minute,
+    -- so a stutter can be traced to one loop instead of a whole mod
+    local function record(dt, fn)
         P.n = P.n + 1; P.total = P.total + dt
         if dt > P.max then P.max = dt end
         local now = os.clock()
-        if dt > 0.008 and now - P.spikeAt > 10 then
-            P.spikeAt = now
-            print(string.format("[OXPerf] %s spike: %.1f ms on the game thread\n", mod, dt * 1000))
+        if dt > 0.008 then
+            P.spikes = P.spikes + 1
+            local at = "?"
+            if type(fn) == "function" then
+                local i = debug.getinfo(fn, "S")
+                if i then at = "line " .. tostring(i.linedefined) end
+            end
+            P.where[at] = (P.where[at] or 0) + 1
+            if now - P.spikeAt > 10 then
+                P.spikeAt = now
+                print(string.format("[OXPerf] %s spike: %.1f ms on the game thread (%s)\n", mod, dt * 1000, at))
+            end
         end
         if now - P.since >= 60 then
             local secs = now - P.since
             local busy = P.total / secs * 100
             if P.max > 0.002 or busy > 0.2 then
-                print(string.format("[OXPerf] %s: %d runs, avg %.2f ms, max %.1f ms, %.2f%% of the game thread\n",
-                    mod, P.n, P.total / math.max(1, P.n) * 1000, P.max * 1000, busy))
+                local w = {}
+                for k, v in pairs(P.where) do w[#w + 1] = k .. " x" .. v end
+                print(string.format("[OXPerf] %s: %d runs, avg %.2f ms, max %.1f ms, %.2f%% of the game thread, %d spikes over 8 ms (%s)\n",
+                    mod, P.n, P.total / math.max(1, P.n) * 1000, P.max * 1000, busy, P.spikes, table.concat(w, ", ")))
             end
-            P.n, P.total, P.max, P.since = 0, 0, 0, now
+            P.n, P.total, P.max, P.since, P.spikes, P.where = 0, 0, 0, now, 0, {}
         end
     end
     -- times one game-thread run and leaves a menu breadcrumb first. MENU CRASH BREADCRUMBS
@@ -844,7 +857,7 @@ do
         end
         local t0 = os.clock()
         local ok, err = pcall(fn, ...)
-        record(os.clock() - t0)
+        record(os.clock() - t0, fn)
         if not ok then error(err, 0) end
     end
     local raw = ExecuteInGameThread

@@ -1,5 +1,18 @@
 [
   {
+    "version": "0.3.7",
+    "date": "2026-12-09",
+    "title": "Smoother skins, dubl's skin, faction fixes",
+    "items": [
+      "Fixed: freezes and stutter from OX skins. A 5-second freeze, a stutter on the home screen and in the range, and a small hitch every 10 seconds are all gone.",
+      "New: dubl's skin. dublcrossd isnt live is fully white with his black X floating on his back and face, and everyone with OX sees it.",
+      "Player skins now also cover weapons you pick up during a match, not just the ones you spawn with.",
+      "Fixed: in Takedown, a dark faction panel could cover half the screen on the respawn loadout picker.",
+      "Factions are still OFF by default. Press F9 in game to try them.",
+      "After updating, click Install OX once and restart Splitgate."
+    ]
+  },
+  {
     "version": "0.3.6",
     "date": "2026-12-08",
     "title": "Maps skin in full colour, Valk visible to everyone",
