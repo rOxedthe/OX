@@ -10,13 +10,17 @@
 
     Commands (type in chat; only YOUR messages are obeyed):
       !players  !kick <name>  !ban <name> [reason]  !unban <name|id>  !banlist
-    F6 reloads banlist.txt.
+    Ctrl+F6 reloads banlist.txt.
 ]]
 
 local OX = require("OXCommon")
 local Log = OX.Logger("HostTools")
 local MOD_DIR = OX.ModDir()
 local BANLIST_PATH = MOD_DIR .. "banlist.txt"
+-- 2026-12-10: the shared OX ban list, downloaded from the OX brain by OXBrain's helper (name | reason | expires).
+-- Read-only here: never written to banlist.txt, never removed with !unban.
+local SHARED_BANS_PATH = (MOD_DIR:gsub("HostTools\\?$", "")) .. "OXBrain\\bans.txt"
+local SharedText = nil
 local POLL_MS = 1000
 local KICK_RETRY_S = 5
 
@@ -42,7 +46,32 @@ local function LoadBans()
         end
     end
     f:close()
-    Log("Loaded " .. #Bans .. " ban(s).")
+    local sf = io.open(SHARED_BANS_PATH, "r")
+    SharedText = sf and (sf:read("*a") or "") or ""
+    if sf then sf:close() end
+    local shared = 0
+    for line in (SharedText .. "\n"):gmatch("([^\n]*)\n") do
+        local l = OX.Trim(line)
+        if l ~= "" and l:sub(1, 1) ~= "#" then
+            local cols = {}
+            for c in (l .. "|"):gmatch("([^|]*)|") do table.insert(cols, OX.Trim(c)) end
+            local dup = false
+            for _, b in ipairs(Bans) do if OX.Lower(b.name) == OX.Lower(cols[1]) then dup = true end end
+            if cols[1] ~= "" and not dup then
+                table.insert(Bans, { id = "", name = cols[1], reason = cols[2] or "", date = cols[3] or "", shared = true })
+                shared = shared + 1
+            end
+        end
+    end
+    Log("Loaded " .. #Bans .. " ban(s)" .. (shared > 0 and (" (" .. shared .. " from the shared OX list)") or "") .. ".")
+end
+
+-- re-read only when OXBrain's helper changed the shared list (one small file, once a minute)
+local function RefreshSharedBans()
+    local sf = io.open(SHARED_BANS_PATH, "r")
+    local text = sf and (sf:read("*a") or "") or ""
+    if sf then sf:close() end
+    if text ~= SharedText then LoadBans() end
 end
 
 local function SaveBans()
@@ -50,9 +79,9 @@ local function SaveBans()
     if not f then Log("ERROR: cannot write " .. BANLIST_PATH); return end
     f:write("# HostTools ban list. One ban per line:  id | name | reason | date\n")
     f:write("# id blank = name-only ban (bots, or players whose id wasn't readable).\n")
-    f:write("# Edit while the game is closed, or press F6 in game to reload after editing.\n")
+    f:write("# Edit while the game is closed, or press Ctrl+F6 in game to reload after editing.\n")
     for _, b in ipairs(Bans) do
-        f:write(string.format("%s | %s | %s | %s\n", b.id, b.name, b.reason, b.date))
+        if not b.shared then f:write(string.format("%s | %s | %s | %s\n", b.id, b.name, b.reason, b.date)) end
     end
     f:close()
 end
@@ -126,8 +155,11 @@ local function MatchPlayers(gs)
     for _, ps in ipairs(OX.PlayerStates(gs)) do
         local a = OX.Addr(ps)
         local info = PInfo[a]
-        if not info or (info.id == "" and not info.bot and now - info.at > 10) or info.name == "" then
-            info = { name = OX.PSName(ps), id = OX.PSId(ps), bot = OX.PSIsBot(ps), at = now }
+        -- 2026-12-10: players with no account id were re-read every 10 s for the whole match (a 10-14 ms hitch
+        -- every 10 s in BR). Now at most 3 re-reads, 10 s apart; most of them simply never have an id.
+        local retry = info and (info.tries or 0) < 3 and ((info.id == "" and not info.bot and now - info.at > 10) or info.name == "")
+        if not info or retry then
+            info = { name = OX.PSName(ps), id = OX.PSId(ps), bot = OX.PSIsBot(ps), at = now, tries = info and (info.tries or 0) + 1 or 0 }
             PInfo[a] = info
         end
         table.insert(out, {
@@ -329,7 +361,7 @@ local function Enforce(where, authority)
         if not p.is_local then
             local b = FindBan(p.id, p.name)
             if b then
-                if b.id == "" and p.id ~= "" and not p.bot then
+                if b.id == "" and p.id ~= "" and not p.bot and not b.shared then
                     b.id = p.id; SaveBans()
                     Log("Ban for " .. b.name .. " now tied to account id " .. p.id)
                 end
@@ -431,6 +463,7 @@ local function OnCommand(text, sender, isLocal)
         local q = OX.Lower(OX.Trim(rest))
         for i, b in ipairs(Bans) do
             if (b.id ~= "" and b.id == q) or OX.Lower(b.name) == q then
+                if b.shared then Say(b.name .. " is on the shared OX ban list - only OX staff can lift it") return end
                 table.remove(Bans, i); SaveBans()
                 Say("Unbanned " .. b.name)
                 return
@@ -549,6 +582,7 @@ local Ticks = 0
 OX.GameLoop(POLL_MS, function()
     Ticks = Ticks + 1
     if Ticks == 1 then Log("Poll loop running.") end
+    if Ticks % 60 == 0 then pcall(RefreshSharedBans) end
     local ok, err = pcall(function()
         PollChat()
         local gs = OX.GetGameState()
@@ -580,8 +614,9 @@ RegisterKeyBind(Key.F5, function()
     end)
 end)
 
-RegisterKeyBind(Key.F6, function()
-    ExecuteInGameThread(function() LoadBans(); Say("Ban list reloaded (" .. #Bans .. ")") end)
+-- 2026-12-10: was plain F6, which OXSkins uses for third person - every press spammed "Ban list reloaded" in chat
+RegisterKeyBind(Key.F6, { ModifierKey.CONTROL }, function()
+    ExecuteInGameThread(function() LoadBans(); Log("Ban list reloaded (" .. #Bans .. ")") end)
 end)
 
-Log("Loaded. !help for commands | F5 diagnostic | F6 reload banlist.txt")
+Log("Loaded. !help for commands | F5 diagnostic | Ctrl+F6 reload banlist.txt")

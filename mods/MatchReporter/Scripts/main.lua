@@ -724,6 +724,13 @@ local function Finish(reason)
     local f = io.open(path, "w")
     if f then f:write(OX.Json(rec)); f:write("\n"); f:close(); Log("Match saved: " .. path)
     else Log("ERROR: cannot write " .. path) end
+    -- 2026-12-10: the match host also hands BR results to OXBrain, whose helper sends them to the shared
+    -- leaderboard (the brain re-checks and computes RP itself; only PCs with a host key are accepted).
+    if s.host and s.br then
+        local ob = io.open((MOD_DIR:gsub("MatchReporter\\?$", "")) .. "OXBrain\\outbox\\" ..
+            os.date("%Y%m%d_%H%M%S", ended) .. "_" .. safeMap .. ".json", "w")
+        if ob then ob:write(OX.Json(rec)); ob:close(); Log("Match queued for the OX brain") end
+    end
 
     -- Short summary for !last and an end-of-match chat line.
     local summary

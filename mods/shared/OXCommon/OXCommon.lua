@@ -604,8 +604,11 @@ function OX.ChatVMs()
     -- 5 mods that was ~400 ms of stutter every minute in matches (log 02:55:32, 02:56:32 ...).
     -- In a match the chat VMs don't change after the settle scan, so: no periodic refresh.
     if not need and not settleScan and OX.InMatch(gs) then return ChatCache end
-    if not need and not MayScan("chat", 60) then return ChatCache end
-    if need and not MayScan("chat_empty", 10) then return ChatCache end
+    -- PERF (2026-12-10, user: "a lot of stuttering"): in menus no chat VM is normal, and EACH of 6 mods walked
+    -- every object twice every 10 s (+ every 60 s) - a 10-20 ms hitch every ~2 s. Now: 30 s / 180 s, and the
+    -- player-data subsystem's own TextChatVM (no object walk) is used first.
+    if not need and not settleScan and not MayScan("chat", 180) then return ChatCache end
+    if need and not settleScan and not MayScan("chat_empty", 30) then return ChatCache end
     local out, seen = {}, {}
     local function add(vm)
         local a = OX.Addr(vm)
@@ -615,6 +618,11 @@ function OX.ChatVMs()
     end
     local pds = OX.PDS()
     if pds then add(OX.Prop(pds, "TextChatVM")) end
+    if #out > 0 and not settleScan then          -- found without walking objects
+        ChatRefs = Remember(out)
+        ChatCache = out
+        return out
+    end
     local ok, list = pcall(FindAllOf, "PortalWarsUITextChatViewModel")
     if ok and list then for _, vm in ipairs(list) do add(vm) end end
     local ok2, subs = pcall(FindAllOf, "PortalWarsUIPlayerDataSubsystem")

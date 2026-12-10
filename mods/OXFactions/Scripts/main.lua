@@ -3854,7 +3854,13 @@ end
 
 OX.GameLoop(200, function()
     if AB.classes ~= 1 or AB.real_ability_tile ~= 1 then return end
-    if not MatchLive() then RA.w, RA.slotParent, RA.last, RA.fails, RA.next = nil, nil, nil, 0, 0 return end     -- forget, never touch
+    if not MatchLive() then
+        RA.w, RA.slotParent, RA.last = nil, nil, nil                  -- forget, never touch
+        -- 2026-12-10: the retry back-off reset here too, and in a BR "live" flips during the drop, so Install
+        -- (a 45 ms HUD search) ran ~every second (22 hitches a minute). Back-off now resets only in menus.
+        if OX.Lower(OX.ClassName(OX.GetGameState())):find("menu", 1, true) then RA.fails, RA.next, RA.installs = 0, 0, 0 end
+        return
+    end
     if not (RA.w and OX.Valid(RA.w) and OX.Call(RA.w, "GetParent") ~= nil) then
         RA.w = nil
         RA.next = RA.next or 0
@@ -3864,7 +3870,11 @@ OX.GameLoop(200, function()
         RA.fails = RA.fails or 0
         RA.next = os.clock() + math.min(300, 10 * 2 ^ RA.fails)
         local ok, why = Install()
-        if ok then RA.fails = 0 else RA.fails = RA.fails + 1 end
+        RA.installs = (RA.installs or 0) + 1
+        if ok and RA.installs < 4 then RA.fails = 0 else RA.fails = RA.fails + 1 end   -- placed but keeps vanishing: back off too
+        -- 2026-12-10: modes with no equipment slot never get one; 2 misses -> stop trying until the next match
+        -- (each try is a 20-50 ms hitch). RA.next resets to 0 when the match ends.
+        if not ok and RA.fails >= 2 and tostring(why):find("slot not found", 1, true) then RA.next = os.clock() + 1e9 end
         if not ok and RA.loggedWhy ~= why then RA.loggedWhy = why; Log("realability: " .. tostring(why)) end
         return
     end

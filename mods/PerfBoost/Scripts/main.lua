@@ -927,6 +927,38 @@ OX.GameLoop(POLL_MS, function()
     if not ok then Log("ERROR: " .. tostring(err)) end
 end)
 
+-- HOST SCORE (2026-12-10, for the OX queue's host picking): once a minute while THIS PC hosts a match
+-- with 8+ players, remember that minute's average FPS (the host's frame rate is the match's tick rate).
+-- host_score.txt = "score | minutes | updated": score = median of the last 30 such minutes.
+-- Fewer than 3 minutes recorded = no score yet (the queue then treats this PC as untested).
+local HOST_SCORE_PATH = MOD_DIR .. "host_score.txt"
+local HostMinutes = {}
+do
+    local f = io.open(MOD_DIR .. "host_minutes.txt", "r")
+    if f then
+        for l in f:lines() do local v = tonumber(l) if v then table.insert(HostMinutes, v) end end
+        f:close()
+    end
+end
+local function RecordHostMinute()
+    if not OX.InMatch() or not OX.IsHost() then return end
+    local players = 0
+    pcall(function() players = #OX.PlayerStates() end)
+    if players < 8 then return end
+    local avg = Stats()
+    if not avg then return end
+    table.insert(HostMinutes, avg)
+    while #HostMinutes > 30 do table.remove(HostMinutes, 1) end
+    local f = io.open(MOD_DIR .. "host_minutes.txt", "w")
+    if f then for _, v in ipairs(HostMinutes) do f:write(string.format("%.1f\n", v)) end f:close() end
+    local sorted = {}
+    for _, v in ipairs(HostMinutes) do table.insert(sorted, v) end
+    table.sort(sorted)
+    local score = #sorted >= 3 and sorted[math.ceil(#sorted / 2)] or 0
+    local g = io.open(HOST_SCORE_PATH, "w")
+    if g then g:write(string.format("%.0f | %d | %s\n", score, #sorted, os.date("%Y-%m-%d %H:%M"))) g:close() end
+end
+
 local LastFpsLog = os.clock()
 OX.GameLoop(125, function()
     local ok, err = pcall(function()
@@ -935,7 +967,7 @@ OX.GameLoop(125, function()
         pcall(TierTick)
         BenchTick()
         pcall(ABTick)
-        if os.clock() - LastFpsLog >= 60 then LastFpsLog = os.clock(); Log(FpsText()) end
+        if os.clock() - LastFpsLog >= 60 then LastFpsLog = os.clock(); Log(FpsText()); pcall(RecordHostMinute) end
     end)
     if not ok then Log("fps ERROR: " .. tostring(err)) end
 end)

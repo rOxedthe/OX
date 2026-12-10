@@ -1,5 +1,19 @@
 [
   {
+    "version": "0.3.8",
+    "date": "2026-12-10",
+    "title": "Less stutter, third person while spectating",
+    "items": [
+      "Fixed: hitches every time you respawn. Custom skins now build a little each frame instead of all at once.",
+      "Fixed: stutter while dead or waiting in the drop ship, and a small hitch every 10 seconds in big matches.",
+      "Fixed: a stutter loop in Battle Royale from the faction ability button.",
+      "Fewer background searches for chat, so less stutter everywhere.",
+      "New: third person while spectating. F6 puts the camera behind the player you're watching, F7 in front, same key again for first person.",
+      "Changed: reloading the host ban list is now Ctrl+F6 (F6 is the camera).",
+      "After updating, click Install OX once and restart Splitgate."
+    ]
+  },
+  {
     "version": "0.3.7",
     "date": "2026-12-09",
     "title": "Smoother skins, dubl's skin, faction fixes",
