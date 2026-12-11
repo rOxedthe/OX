@@ -1,5 +1,18 @@
 [
   {
+    "version": "0.3.9",
+    "date": "2026-12-11",
+    "title": "Skins on every gun, smoother styling",
+    "items": [
+      "Fixed: player skin looks (like the maps or white skins) now cover the whole gun, not just the attachments.",
+      "Fixed: guns you pick up or switch to after spawning now get your skin look too, secondary included.",
+      "Fixed: first-person hands lining up with the gun on skins with a custom look.",
+      "Fixed: lag and hitches when a skin look was put on a gun. It's now spread over a few frames and done once.",
+      "Fixed: skin textures load while you're dead, so respawning is smoother.",
+      "After updating, click Install OX once and restart Splitgate."
+    ]
+  },
+  {
     "version": "0.3.8",
     "date": "2026-12-10",
     "title": "Less stutter, third person while spectating",

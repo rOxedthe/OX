@@ -21,6 +21,10 @@ local MOD_DIR = OX.ModDir()
 -- Ctrl+F8-F10), file triggers, auto-apply/auto-capture, models and locker previews. Without it (everyone
 -- who installs OX through the launcher) only players.txt runs: per-player skins like "kup | maps".
 local DEV = false
+-- 2026-12-10: this mod keeps the Valk geometry in memory (hundreds of thousands of small tables). A full Lua GC
+-- cycle walked all of it at once - 90-143 ms hitches landing in whatever loop ran (the 33 ms pack animation).
+-- Generational mode mostly collects young garbage; the old geometry is rarely walked. pcall: Lua 5.3 lacks it.
+local okgc = pcall(collectgarbage, "generational")
 do local f = io.open(MOD_DIR .. "dev.txt", "r"); if f then f:close(); DEV = true end end
 local NL = string.char(10)
 
@@ -227,14 +231,16 @@ local function FileSize(path)
 end
 
 local function LoadPng(file)
-    local probe = io.open(MOD_DIR .. "skins\\" .. file, "rb")
+    -- 2026-12-11: the texture re-warm passes full paths (models\valk_wing_r.png); don't put skins\ in front
+    local full = file:find("^%a:[\\/]") and file or (MOD_DIR .. "skins\\" .. file)
+    local probe = io.open(full, "rb")
     local stamp = file
     if probe then stamp = file .. ":" .. tostring(probe:seek("end")); probe:close() end
     if TexCache[stamp] and OX.Valid(TexCache[stamp]) then return TexCache[stamp] end
     local lib = StaticFindObject("/Script/Engine.Default__KismetRenderingLibrary")
     local pc = OX.LocalPC()
     if not OX.Valid(lib) or not OX.Valid(pc) then return nil end
-    local path = MOD_DIR .. "skins\\" .. file
+    local path = full
     -- 06:45 freeze: Ctrl+F9 asked the engine to import a PNG that didn't exist. Check first.
     local chk = io.open(path, "rb")
     if not chk then
@@ -289,7 +295,13 @@ local function SkipForBody(comp)
     return OX.Valid(owner) and OX.ClassName(owner):find("_TP_C$") ~= nil
 end
 
+local ApplyGen = 0        -- bumped by Revert: staged slots of an older Apply stop
+local StyledComps = {}    -- mesh component address -> true once one of its slots got our material
+-- 2026-12-11 test: our materials don't keep the "OX_" name we ask for, so the gun check thought every styled gun
+-- had lost its look and re-styled it every 3 s for 30 s (the "minor lag"). Remember our materials by address.
+local OurMIDs = {}
 local function Revert()
+    ApplyGen = ApplyGen + 1
     local n = 0
     local keep = {}
     for _, o in ipairs(Originals) do
@@ -301,6 +313,40 @@ local function Revert()
 end
 
 local BaseMissLogged = {}
+-- 2026-12-11 (kup's maps skin: the Trailblazer's main body kept its own gun skin): a gun part's worn material
+-- is its skin's version (MI_AER_AssaultRifle_Base_Platinum01_UpReceiver), and those skins drown our texture.
+-- Every gun part also has a plain version (MI_AER_AssaultRifle_Base_UpReceiver) - presets with "@base" build
+-- on that one, the same way characters use the plain Fray material. Looked up once per material, cached.
+local PlainGunCache = {}
+local function PlainGunBase(m)
+    local cur = m
+    for _ = 1, 4 do
+        if not OX.Valid(cur) then return nil end
+        local full = OX.Str(OX.Call(cur, "GetFullName"))
+        local path = full:match("%s(/WEP_%S+)$")
+        if path then
+            local hit = PlainGunCache[path]
+            if hit ~= nil then return hit or nil end
+            local dir, short = path:match("^(.*)/([%w_]+)%.[%w_]+$")
+            local plain = short and short:gsub("^(MI_%u+_[%w]+_Base)_[%w]+_([%w]+)$", "%1_%2")
+            local b = false
+            if plain and plain ~= short then
+                local ppath = dir .. "/" .. plain .. "." .. plain
+                pcall(function() b = StaticFindObject(ppath) end)
+                if not OX.Valid(b) then pcall(function() b = LoadAsset(ppath) end) end
+                if not OX.Valid(b) then
+                    b = false
+                    if not BaseMissLogged[ppath] then BaseMissLogged[ppath] = true; Log("apply: plain gun material not found: " .. ppath) end
+                end
+            end
+            PlainGunCache[path] = b
+            return b or nil
+        end
+        cur = OX.Prop(cur, "Parent")
+    end
+    return nil
+end
+
 local function Apply(presetName, targets)
     local presets = LoadPresets()
     local rules = presets[presetName]
@@ -311,66 +357,93 @@ local function Apply(presetName, targets)
         if not SkipForBody(x.comp) then table.insert(t, x) end
     end
     if #t == 0 then Log("apply: no pawn (spawn in first)") return end
-    local slots, colors, scalars, textures = 0, 0, 0, 0
+    -- 2026-12-11 (owner: "fix those hitches before we push"): styling a whole gun or character at once froze the
+    -- game 100-490 ms (about 15 ms per material slot). Now slots are styled within ~4 ms per frame: the first ones
+    -- right away (callers check Originals at once), the rest one frame at a time. Before each later slot the
+    -- mesh and its actor are re-checked: never touch a dying character (bTearOff) - that crashes.
+    local jobs = {}
     for _, x in ipairs(t) do
         local n = tonumber(OX.Call(x.comp, "GetNumMaterials")) or 0
-        for i = 0, n - 1 do
-            local m = OX.Call(x.comp, "GetMaterial", i)
-            if OX.Valid(m) then
-                -- 2026-12-08 "@base | mat:<path with {part}>": build on another material instead of the worn one.
-                -- Platinum/camo skins grey out their Diffuse (colour comes from overlay tints), so the maps wrap
-                -- looked grey chrome; the plain skin material shows the texture in full colour.
-                local src = m
-                local baseRule
-                for _, r in ipairs(rules) do if r.match == "@base" then baseRule = r end end
-                if baseRule and baseRule.value:find("^mat:") then
-                    local part = (ShortMat(m) or ""):match("_(%a+)$")
-                    if part then
-                        local path = baseRule.value:sub(5):gsub("{part}", part)
-                        local b
-                        pcall(function() b = StaticFindObject(path) end)
-                        if not OX.Valid(b) then pcall(function() b = LoadAsset(path) end) end
-                        if OX.Valid(b) then src = b
-                        elseif not BaseMissLogged[path] then BaseMissLogged[path] = true; Log("apply: base material not found: " .. path) end
-                    end
+        for i = 0, n - 1 do table.insert(jobs, { x = x, i = i }) end
+    end
+    local st = { orig = Originals, slots = 0, colors = 0, scalars = 0, textures = 0, gen = ApplyGen }
+    local function Alive(x)
+        if not OX.Valid(x.comp) or not OX.Valid(x.actor) then return false end
+        if OX.Bool(OX.Prop(x.actor, "bTearOff")) then return false end
+        local o = OX.Prop(x.actor, "Owner")
+        if OX.Valid(o) and OX.Bool(OX.Prop(o, "bTearOff")) then return false end
+        return true
+    end
+    local function DoSlot(x, i)
+        local m = OX.Call(x.comp, "GetMaterial", i)
+        if OX.Valid(m) then
+            -- 2026-12-08 "@base | mat:<path with {part}>": build on another material instead of the worn one.
+            -- Platinum/camo skins grey out their Diffuse (colour comes from overlay tints), so the maps wrap
+            -- looked grey chrome; the plain skin material shows the texture in full colour.
+            local src = m
+            local baseRule
+            for _, r in ipairs(rules) do if r.match == "@base" then baseRule = r end end
+            if baseRule and baseRule.value:find("^mat:") then
+                local part = (ShortMat(m) or ""):match("_(%a+)$")
+                local gunBase = PlainGunBase(m)
+                if gunBase then src = gunBase
+                elseif part then
+                    local path = baseRule.value:sub(5):gsub("{part}", part)
+                    local b
+                    pcall(function() b = StaticFindObject(path) end)
+                    if not OX.Valid(b) then pcall(function() b = LoadAsset(path) end) end
+                    if OX.Valid(b) then src = b
+                    elseif not BaseMissLogged[path] then BaseMissLogged[path] = true; Log("apply: base material not found: " .. path) end
                 end
-                -- which parameters does this material expose?
-                local cp = ChainParams(src)
-                local vec, sca, tex = cp.vector, cp.scalar, cp.texture
-                local todo = {}
-                for _, p in ipairs(vec) do local r = RuleFor(rules, p, "v"); if r then table.insert(todo, { "v", p, r.value }) end end
-                for _, p in ipairs(sca) do local r = RuleFor(rules, p, "s"); if r then table.insert(todo, { "s", p, r.value }) end end
-                for _, p in ipairs(tex) do local r = RuleFor(rules, p, "t"); if r then table.insert(todo, { "t", p, r.value }) end end
-                if #todo > 0 then
-                    local mid = OX.Call(x.comp, "CreateDynamicMaterialInstance", i, src, FName("OX_" .. presetName))
-                    if OX.Valid(mid) then
-                        table.insert(Originals, { comp = x.comp, slot = i, material = m })
-                        slots = slots + 1
-                        for _, d in ipairs(todo) do
-                            local kind, p, val = d[1], d[2], d[3]
-                            if kind == "v" then
-                                local r, g, b, a = val:match("([%d%.]+)%s*,%s*([%d%.]+)%s*,%s*([%d%.]+)%s*,?%s*([%d%.]*)")
-                                if r then
-                                    local ok = pcall(function()
-                                        mid:SetVectorParameterValue(FName(p), { R = tonumber(r), G = tonumber(g), B = tonumber(b),
-                                                                                 A = tonumber(a) or 1 })
-                                    end)
-                                    if ok then colors = colors + 1 end
-                                end
-                            elseif kind == "s" then
-                                local num = tonumber(val:sub(8))
-                                if num and pcall(function() mid:SetScalarParameterValue(FName(p), num) end) then scalars = scalars + 1 end
-                            else
-                                local file = val:sub(5)
-                                if file == "auto" then
-                                    -- per-part texture if made, else one shared <preset>.png (the maps skin)
-                                    file = ShortMat(m) .. "_" .. presetName .. ".png"
-                                    if FileSize(MOD_DIR .. "skins\\" .. file) < 64 then file = presetName .. ".png" end
-                                end
-                                local texObj = LoadPng(file)
-                                if texObj and pcall(function() mid:SetTextureParameterValue(FName(p), texObj) end) then
-                                    textures = textures + 1
-                                end
+            end
+            -- which parameters does this material expose?
+            local cp = ChainParams(src)
+            local vec, sca, tex = cp.vector, cp.scalar, cp.texture
+            local todo = {}
+            for _, p in ipairs(vec) do local r = RuleFor(rules, p, "v"); if r then table.insert(todo, { "v", p, r.value }) end end
+            for _, p in ipairs(sca) do local r = RuleFor(rules, p, "s"); if r then table.insert(todo, { "s", p, r.value }) end end
+            for _, p in ipairs(tex) do local r = RuleFor(rules, p, "t"); if r then table.insert(todo, { "t", p, r.value }) end end
+            if #todo > 0 then
+                -- 2026-12-11 (kup: "his hand is grabbing nothing, the gun is on the side"): first-person arms and guns
+                -- are drawn with the game's first-person correction, the "1p" scalar the game sets on the worn
+                -- material. Our plain base (the third-person Fray / plain gun material) has 1p = 0, so the arms were
+                -- drawn without it and no longer lined up with the gun. Read it from the worn material first.
+                local onep
+                if src ~= m then
+                    local okp, v = pcall(function() return m:K2_GetScalarParameterValue(FName("1p")) end)
+                    if okp and type(v) == "number" then onep = v end
+                end
+                local mid = OX.Call(x.comp, "CreateDynamicMaterialInstance", i, src, FName("OX_" .. presetName))
+                if OX.Valid(mid) then
+                    if onep and onep ~= 0 then pcall(function() mid:SetScalarParameterValue(FName("1p"), onep) end) end
+                    table.insert(st.orig, { comp = x.comp, slot = i, material = m })
+                    StyledComps[OX.Addr(x.comp)] = true
+                OurMIDs[OX.Addr(mid)] = true
+                    st.slots = st.slots + 1
+                    for _, d in ipairs(todo) do
+                        local kind, p, val = d[1], d[2], d[3]
+                        if kind == "v" then
+                            local r, g, b, a = val:match("([%d%.]+)%s*,%s*([%d%.]+)%s*,%s*([%d%.]+)%s*,?%s*([%d%.]*)")
+                            if r then
+                                local ok = pcall(function()
+                                    mid:SetVectorParameterValue(FName(p), { R = tonumber(r), G = tonumber(g), B = tonumber(b),
+                                                                             A = tonumber(a) or 1 })
+                                end)
+                                if ok then st.colors = st.colors + 1 end
+                            end
+                        elseif kind == "s" then
+                            local num = tonumber(val:sub(8))
+                            if num and pcall(function() mid:SetScalarParameterValue(FName(p), num) end) then st.scalars = st.scalars + 1 end
+                        else
+                            local file = val:sub(5)
+                            if file == "auto" then
+                                -- per-part texture if made, else one shared <preset>.png (the maps skin)
+                                file = ShortMat(m) .. "_" .. presetName .. ".png"
+                                if FileSize(MOD_DIR .. "skins\\" .. file) < 64 then file = presetName .. ".png" end
+                            end
+                            local texObj = LoadPng(file)
+                            if texObj and pcall(function() mid:SetTextureParameterValue(FName(p), texObj) end) then
+                                st.textures = st.textures + 1
                             end
                         end
                     end
@@ -378,9 +451,25 @@ local function Apply(presetName, targets)
             end
         end
     end
-    Log(string.format("applied '%s': %d material slot(s), %d colors, %d scalars, %d textures", presetName, slots,
-        colors, scalars, textures))
-    if slots == 0 then Log("nothing matched - press Ctrl+F8 and send inspect.txt so the preset can use real names") end
+    local function Done()
+        Log(string.format("applied '%s': %d material slot(s), %d colors, %d scalars, %d textures", presetName,
+            st.slots, st.colors, st.scalars, st.textures))
+        if st.slots == 0 then Log("nothing matched - press Ctrl+F8 and send inspect.txt so the preset can use real names") end
+    end
+    local k = 1
+    local function Run(first)
+        local t0 = os.clock()
+        while k <= #jobs do
+            if st.gen ~= ApplyGen then return end              -- reverted meanwhile
+            local j = jobs[k]
+            k = k + 1
+            if first or Alive(j.x) then pcall(DoSlot, j.x, j.i) end
+            -- the first call keeps going until one slot is ours, so callers see Originals filled at once
+            if os.clock() - t0 > 0.004 and not (first and st.slots == 0) then break end
+        end
+        if k <= #jobs then OX.Later(1, function() Run(false) end) else Done() end
+    end
+    Run(true)
 end
 
 --------------------------------------------------------------------------------
@@ -2145,10 +2234,24 @@ local Styled, StyleTries, StyledCount = {}, {}, 0
 -- weapons picked up after the look went on (2026-12-09: Deadbolt stayed normal): per styled pawn its look,
 -- and every actor we already styled; new attached actors (guns) get the look too, every 3 s check
 local StyledLook, StyledActors = {}, {}
+-- 2026-12-11 (user: "sometimes the effect doesn't show up on the gun skin"): a gun was styled once when it
+-- appeared and then marked done forever. When the game's own weapon skin loaded a moment later (or the gun's
+-- materials weren't ready yet) it replaced ours and the gun stayed normal. Now each weapon mesh is checked for
+-- 30 s after it appears: if none of its slots holds one of our OX_ materials, the look goes on again (5 tries).
+local GunCheck = {}      -- mesh component address -> { tries, since }
+local function HasOXMat(comp)
+    local n = OX.Call(comp, "GetNumMaterials") or 0
+    for i = 0, math.min(n, 32) - 1 do
+        local m = OX.Call(comp, "GetMaterial", i)
+        if OX.Valid(m) and OurMIDs[OX.Addr(m)] then return true end
+    end
+    return false
+end
 OX.GameLoop(3000, function()
     LoadPlayerLooks()
     if next(PlayerLooks) == nil then return end
-    if StyledCount > 200 then Styled, StyleTries, StyledCount, StyledLook, StyledActors = {}, {}, 0, {}, {} end
+    local gunBudget, gunT0 = 12, os.clock()          -- gun re-checks: at most 12 meshes / 3 ms per tick (no stutter)
+    if StyledCount > 200 then Styled, StyleTries, StyledCount, StyledLook, StyledActors, GunCheck = {}, {}, 0, {}, {}, {}; StyledComps, OurMIDs = {}, {} end
     for _, ps in ipairs(OX.PlayerStates()) do
         local name = OX.PSName(ps)
         local entries = PlayerLooks[OX.Lower(name)]
@@ -2161,20 +2264,40 @@ OX.GameLoop(3000, function()
                 -- (SkinBP_..._TP_..._C) attaches seconds later. Styling before it exists "succeeded" on
                 -- the placeholders and never touched the skin. Wait for the skin actor, then style it.
                 local targets, skinLoaded = {}, false
-                if addr ~= 0 and Styled[addr] and StyledLook[addr] then
-                    local lk, fresh = StyledLook[addr], {}
+                -- never touch a dying character (bTearOff = the game is tearing it down; touching it crashes)
+                if addr ~= 0 and Styled[addr] and StyledLook[addr] and not OX.Bool(OX.Prop(pawn, "bTearOff")) then
+                    local lk, fresh, now = StyledLook[addr], {}, os.clock()
                     for _, x in ipairs(Targets(pawn)) do
                         local a = OX.Addr(x.actor)
-                        if a ~= 0 and not StyledActors[a] and not OX.ClassName(x.actor):find("^SkinBP_") then
-                            table.insert(fresh, x)
+                        if a ~= 0 and a ~= addr and not OX.ClassName(x.actor):find("^SkinBP_") then
+                            local ca = OX.Addr(x.comp)
+                            local g = GunCheck[ca]
+                            if not g then
+                                g = { tries = 0, since = now }; GunCheck[ca] = g
+                            end
+                            -- new actor, or the game put its own skin back within 30 s
+                            -- 2026-12-11 test: parts that never take our look (scope glass, ammo screen) were re-styled every
+                            -- 3 s with the whole gun = 280-320 ms hitches. Only re-check a part that HAD our look and lost it.
+                            local recheck = StyledActors[a] and StyledComps[ca] and g.tries < 5 and now - g.since < 30
+                                and gunBudget > 0 and os.clock() - gunT0 < 0.003
+                            if recheck then gunBudget = gunBudget - 1 end
+                            if not StyledActors[a] or (recheck and OX.Valid(x.comp) and not HasOXMat(x.comp)) then
+                                table.insert(fresh, x)
+                            end
                         end
+                    end
+                    for _, x in ipairs(fresh) do
+                        local g = GunCheck[OX.Addr(x.comp)]
+                        if g then g.tries = g.tries + 1 end
                     end
                     if #fresh > 0 then
                         local keepOrig, keepBody = Originals, BodyReplaced
                         Originals, BodyReplaced = {}, false
                         pcall(Apply, lk, fresh)
                         Originals, BodyReplaced = keepOrig, keepBody
-                        for _, x in ipairs(fresh) do StyledActors[OX.Addr(x.actor)] = true end
+                        for _, x in ipairs(fresh) do
+                            StyledActors[OX.Addr(x.actor)] = true
+                        end
                     end
                 end
                 if addr ~= 0 and not Styled[addr] then
@@ -2331,7 +2454,21 @@ OX.GameLoop(3000, function()
                         if not LookInspected[worn] then LookInspected[worn] = true; Inspect() end  -- param names, once per game
                         Log("auto-apply: wearing " .. worn .. " - looks.txt says '" .. look .. "'")
                         Apply(look)
-                        if #Originals > 0 then AppliedPawn = addr end   -- else retry in 3 s (skin still loading)
+                        if #Originals > 0 then
+                            AppliedPawn = addr   -- else retry in 3 s (skin still loading)
+                            -- 2026-12-11 (owner: "the Synapse is still the normal skin"): looks.txt styled only what was
+                            -- held at spawn. Hand the look to the 3 s gun check so guns picked up later get it too.
+                            if not Styled[addr] then Styled[addr] = true; StyledCount = StyledCount + 1 end
+                            StyledLook[addr] = look
+                            for _, x in ipairs(Targets(pawn)) do
+                                local a = OX.Addr(x.actor)
+                                if a ~= 0 then StyledActors[a] = true end
+                                local ca = OX.Addr(x.comp)
+                                if ca ~= 0 and OX.Valid(x.comp) then
+                                    GunCheck[ca] = { tries = 0, since = os.clock() }
+                                end
+                            end
+                        end
                     else
                     AppliedPawn = addr            -- another skin: play it as the normal character
                     Log("auto-apply: wearing " .. worn .. " - Valk is on the " .. SlotKey() .. " slot, nothing to do")
