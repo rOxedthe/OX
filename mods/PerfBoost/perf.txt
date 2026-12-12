@@ -68,3 +68,9 @@ foliage.LODDistanceScale 0.7
 r.SkeletalMeshLODRadiusScale 1.5
 # View distance 90% (owner's call, 2026-11-29). Same for every player with the mod.
 r.ViewDistanceScale 0.9
+
+# --- Full FPS when another window has focus (2026-12-12) ---
+# The game drops to 30 FPS whenever you click anything else (Discord, a browser on a second screen),
+# and stays there until you click back in. Off = full speed while the window is visible.
+1047.engine.IdleWhenUnfocused 0
+1047.engine.IdleWhenUnfocused.FPS 1000

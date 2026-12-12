@@ -562,6 +562,28 @@ local function Resolve()
     end
     return out
 end
+-- shared note from HostTools' settle scan: "<world addr> <extra chat models found by the walk>"
+local function ChatNotePath()
+    local src = debug.getinfo(1, "S").source or ""
+    local dir = src:match("^@(.*[\\/])") or ""
+    return dir .. "chat_scan.txt"
+end
+function OX.WriteChatScanNote(world, extra, linked)
+    local f = io.open(ChatNotePath(), "w")
+    if f then f:write(string.format("%d %d %d", world, extra, linked)); f:close() end
+    print(string.format("[OXCommon] chat settle scan: %d extra chat model(s) beyond the player-data link (%d linked)%s",
+        extra, linked, string.char(10)))
+end
+function OX.ChatScanNote()
+    local f = io.open(ChatNotePath(), "r")
+    if not f then return nil end
+    local t = f:read("*l") or ""
+    f:close()
+    local w, e = t:match("^(%d+) (%d+)")
+    if not w then return nil end
+    return { world = tonumber(w), extra = tonumber(e) }
+end
+
 function OX.ChatVMs()
     -- drop everything on a world change BEFORE touching anything in it
     local gsNow = OX.GetGameState()
@@ -593,12 +615,29 @@ function OX.ChatVMs()
         local stagger = 0
         for i = 1, #(OX.PerfMod or "") do stagger = stagger + OX.PerfMod:byte(i) end
         ScanAt["chat_world"] = os.clock() + 8 + (stagger % 7) * 2
+        -- 2026-12-12: HostTools scans first (8 s); the others wait for its note, at most until this deadline
+        if OX.PerfMod == "HostTools" then ScanAt["chat_world"] = os.clock() + 8 end
+        ScanAt["chat_world_deadline"] = os.clock() + 40
     end
     local settleScan = false
     if ScanAt["chat_world"] and os.clock() >= ScanAt["chat_world"] then
         ScanAt["chat_world"] = nil
         ScanAt["chat"] = nil
         settleScan = true
+        -- 2026-12-12 STUTTER: all 6 mods walked every object twice after each match start (6 hitches of
+        -- 20-45 ms in the first 20 s). HostTools scans and notes whether the walk found any chat model the
+        -- player-data link doesn't give; the others skip their walk when it found none (the usual case).
+        if OX.PerfMod ~= "HostTools" then
+            local note = OX.ChatScanNote()
+            if note and note.world == ga and note.extra == 0 then
+                settleScan = false
+            elseif not note or note.world ~= ga then
+                if os.clock() < (ScanAt["chat_world_deadline"] or 0) then
+                    ScanAt["chat_world"] = os.clock() + 4             -- HostTools hasn't scanned this world yet
+                    settleScan = false
+                end
+            end
+        end
     end
     -- PERF (2026-11-30): the 60 s refresh below walked every object twice per mod; with
     -- 5 mods that was ~400 ms of stutter every minute in matches (log 02:55:32, 02:56:32 ...).
@@ -623,12 +662,14 @@ function OX.ChatVMs()
         ChatCache = out
         return out
     end
+    local before = #out
     local ok, list = pcall(FindAllOf, "PortalWarsUITextChatViewModel")
     if ok and list then for _, vm in ipairs(list) do add(vm) end end
     local ok2, subs = pcall(FindAllOf, "PortalWarsUIPlayerDataSubsystem")
     if ok2 and subs then
         for _, s in ipairs(subs) do if not OX.IsCDO(s) then add(OX.Prop(s, "TextChatVM")) end end
     end
+    if settleScan and OX.PerfMod == "HostTools" and ga ~= 0 then pcall(OX.WriteChatScanNote, ga, #out - before, before) end
     ChatRefs = Remember(out)
     ChatCache = out
     return out

@@ -344,11 +344,18 @@ end
 
 -- PERF (2026-11-29): the player list costs ~4 reflection reads per player; with 24 players
 -- it was built twice a second for nothing. Only build it when there is something to enforce.
+-- 2026-12-11: as a client (not the host) this read every player's details once a second just to find out it
+-- isn't the host (10-87 ms hitches). Authority doesn't change within a match: remember "not host" until the
+-- match/lobby changes.
+local NotHostIn = nil
 local function Enforce(where, authority)
     if where ~= "match" then Pending = {} end
+    if where ~= NotHostIn then NotHostIn = nil end
     if not next(Pending) and #Bans == 0 then return end
+    if where and where == NotHostIn then return end
     local _, players
     _, players, authority = Context()
+    if where and not authority then NotHostIn = where; return end
     if where == "match" and authority and next(Pending) and not InPreGame() then
         for _, p in ipairs(players) do
             local r = Pending[OX.Lower(p.name)]
@@ -390,6 +397,37 @@ local function SkipWaiting()
         pcall(function() comp = gs:GetComponentByClass(seqCls) end)
         if OX.Valid(comp) then table.insert(found, { obj = comp, class = "HangmanSequenceComponent" }) end
     end
+    -- 2026-12-11 (Onslaught on Fracture: !start shortened the Hangman timer, which isn't the on-screen wait there,
+    -- and nothing happened). Also look for the live game-phase abilities that do the waiting. One search per
+    -- command, never polled; class-default objects are skipped.
+    -- 2026-12-11 second try (Onslaught on Drought: none of those existed). Log EVERY live game phase so the
+    -- holder is visible, and end only pre-round / waiting phases (never Gameplay, LoadSublevels, PlayerJoin...).
+    local seenPhase = {}
+    for _, cn in ipairs({ "GF1047GamePhaseAbility", "GF1047GamePhase_RunClientAction", "GF1047GamePhase_PreRound",
+                          "GF1047GamePhase_WaitForTimer", "GF1047GamePhase_WaitForPlayers", "GF1047GamePhase_PlayerJoin",
+                          "GF1047GamePhase_Gameplay", "GF1047GamePhase_WaitForMatchInitialization" }) do
+        local all = nil
+        pcall(function() all = FindAllOf(cn) end)
+        for _, o in ipairs(all or {}) do
+            local full, addr = "", OX.Addr(o)
+            pcall(function() full = o:GetFullName() end)
+            if OX.Valid(o) and not seenPhase[addr] and not full:find("Default__", 1, true) then
+                seenPhase[addr] = true
+                local cls, tag, active = OX.ClassName(o), "?", "?"
+                pcall(function() tag = o.GamePhaseTag.TagName:ToString() end)
+                pcall(function() active = tostring(o:IsActive()) end)
+                Log(string.format("  game phase: %s tag=%s active=%s", cls, tag, active))
+                if active == "?" then pcall(function() active = tostring(o.bIsActive) end) end
+                local low = OX.Lower(cls .. " " .. tag)
+                if active == "false" then low = "" end          -- only end a phase that is running now
+                if low:find("waitfortimer", 1, true) then table.insert(found, { obj = o, class = cls .. " waitfortimer" })
+                elseif low:find("waitforplayers", 1, true) or low:find("preround", 1, true) or low:find("pregame", 1, true) then
+                    table.insert(found, { obj = o, class = cls .. " waitforplayers" })
+                end
+            end
+        end
+    end
+    if next(seenPhase) == nil then Log("  game phase: none found") end
     local timers, waits, already = 0, 0, false
     -- Diagnostic (no scan): every timer component on the GameState with seconds left, to
     -- find which one is the on-screen countdown (map select / drop) - 11-29 user report.

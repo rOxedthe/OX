@@ -445,6 +445,11 @@ local TierWorld, TierApplyAt = 0, nil
 -- loading screen is still up) -> census_<map>.txt. Never again for that map.
 local Census   -- defined further down
 local function AutoCensus()   -- census v3 files: census3_<map>.txt
+    -- 2026-12-11: a 1.7 s freeze on every player's first visit to each map (149k objects walked), for a file
+    -- only the owner reads. Off unless PerfBoost\autocensus.txt exists; "!census" still works on request.
+    local on = io.open(MOD_DIR .. "autocensus.txt", "r")
+    if not on then return end
+    on:close()
     local gs = OX.GetGameState()
     if not gs then return end
     local world = nil

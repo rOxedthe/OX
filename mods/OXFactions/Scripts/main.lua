@@ -3874,7 +3874,11 @@ OX.GameLoop(200, function()
         if ok and RA.installs < 4 then RA.fails = 0 else RA.fails = RA.fails + 1 end   -- placed but keeps vanishing: back off too
         -- 2026-12-10: modes with no equipment slot never get one; 2 misses -> stop trying until the next match
         -- (each try is a 20-50 ms hitch). RA.next resets to 0 when the match ends.
-        if not ok and RA.fails >= 2 and tostring(why):find("slot not found", 1, true) then RA.next = os.clock() + 1e9 end
+        -- 2026-12-12: the give-up never fired - Install's message is "no equipment slot in this HUD", not "slot not found"
+        if not ok and RA.fails >= 2 and (tostring(why):find("slot not found", 1, true) or tostring(why):find("no equipment slot", 1, true)) then RA.next = os.clock() + 1e9 end
+        -- 2026-12-11 BR test: the tile was placed, vanished, and was searched for again about once a minute
+        -- (35-60 ms each). After 5 searches in one match, stop until the next menu.
+        if RA.installs >= 5 then RA.next = os.clock() + 1e9 end
         if not ok and RA.loggedWhy ~= why then RA.loggedWhy = why; Log("realability: " .. tostring(why)) end
         return
     end

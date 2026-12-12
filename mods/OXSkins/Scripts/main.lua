@@ -253,15 +253,23 @@ local function LoadPng(file)
     if size < 64 then Log("file too small " .. path .. " - skipped") return nil end
     local tex = OX.Call(lib, "ImportFileAsTexture2D", pc, path)
     if OX.Valid(tex) then TexCache[stamp] = tex; Log("loaded " .. path) else Log("could not load " .. path) end
+    -- 2026-12-12: hold every imported texture for the map, whatever loaded it (the Valk legs texture took a path
+    -- that skipped the pin and was still re-imported after each death)
+    if OX.Valid(tex) and PinTexHook then pcall(PinTexHook, tex) end
     return OX.Valid(tex) and tex or nil
 end
 
 -- 2026-12-10: while you're dead the engine's garbage collector frees our imported textures (nothing uses them
 -- with your body gone), and the spawn re-imported them mid-fight (130-160 ms). Now: while dead in a match,
 -- re-import one freed texture per tick, so the hitch lands on the death screen and the spawn finds them ready.
+-- 2026-12-11 BR: eliminated = dead for the rest of the match; the engine frees the textures again about every
+-- minute and this re-imported them each time (50-106 ms hitch a minute while spectating). Now each texture is
+-- re-warmed at most once per death; the list clears when you're alive again.
+local RewarmedThisDeath = {}
 local function RewarmOneTexture()
     for stamp, tex in pairs(TexCache) do
-        if not OX.Valid(tex) then
+        if not OX.Valid(tex) and not RewarmedThisDeath[stamp] then
+            RewarmedThisDeath[stamp] = true
             TexCache[stamp] = nil
             LoadPng(stamp:match("^(.*):%d+$") or stamp)
             return
@@ -269,7 +277,11 @@ local function RewarmOneTexture()
     end
 end
 OX.GameLoop(1500, function()
-    if next(TexCache) ~= nil and not MyPawn() and OX.InMatch() then pcall(RewarmOneTexture) end
+    if MyPawn() then
+        if next(RewarmedThisDeath) ~= nil then RewarmedThisDeath = {} end
+        return
+    end
+    if next(TexCache) ~= nil and OX.InMatch() then pcall(RewarmOneTexture) end
 end)
 
 -- kind: "v" vector / "s" scalar / "t" texture. A rule only matches parameters of its own kind
@@ -332,11 +344,12 @@ local function PlainGunBase(m)
             local b = false
             if plain and plain ~= short then
                 local ppath = dir .. "/" .. plain .. "." .. plain
+                -- 2026-12-11 BR: LoadAsset on a name that doesn't exist (the Default shotgun skin) cost ~65 ms per
+                -- part = a hitch per frame. Only use plain materials the game already has loaded (no disk load).
                 pcall(function() b = StaticFindObject(ppath) end)
-                if not OX.Valid(b) then pcall(function() b = LoadAsset(ppath) end) end
                 if not OX.Valid(b) then
                     b = false
-                    if not BaseMissLogged[ppath] then BaseMissLogged[ppath] = true; Log("apply: plain gun material not found: " .. ppath) end
+                    -- not loaded: keep the worn material (no retry, no log spam)
                 end
             end
             PlainGunCache[path] = b
@@ -345,6 +358,54 @@ local function PlainGunBase(m)
         cur = OX.Prop(cur, "Parent")
     end
     return nil
+end
+
+-- KEEP-ALIVE (2026-12-11, BR test: kup's look reloaded maps.png + the Fray base material on every respawn,
+-- 70-200 ms on every PC that sees him). The engine throws away textures/materials nobody uses, e.g. while kup
+-- is dead. Each look's material (base + textures) is copied once per map onto a map scenery mesh, in an extra
+-- slot past its last section: that slot is never drawn, but it keeps the pieces loaded until the map changes.
+-- Only in matches, at most 24 per map. Never on characters (they die), never polls (one search per map).
+local Keep = { world = nil, comp = nil, keys = {}, n = 0, tried = false, base = 0 }
+local function KeepComp()
+    local gs = OX.GetGameState()
+    if not OX.Valid(gs) then return nil end
+    local w
+    pcall(function() w = gs:GetFullName():match("([%w_]+)%.[%w_]+:PersistentLevel") end)
+    if not w then return nil end
+    if Keep.world ~= w then Keep.world, Keep.comp, Keep.keys, Keep.n, Keep.tried = w, nil, {}, 0, false end
+    if Keep.comp and OX.Valid(Keep.comp) then return Keep.comp end
+    if Keep.tried then return nil end          -- one search per map
+    Keep.tried = true
+    local a
+    pcall(function() a = FindFirstOf("StaticMeshActor") end)
+    if not OX.Valid(a) or OX.IsCDO(a) then return nil end
+    if not OX.Str(OX.Call(a, "GetFullName")):find(w .. ":PersistentLevel", 1, true) then
+        Log("keep-alive: no scenery mesh in this map's level - off for this map")
+        return nil
+    end
+    local c = OX.Prop(a, "StaticMeshComponent")
+    if not OX.Valid(c) then return nil end
+    Keep.comp = c
+    Keep.base = (tonumber(OX.Call(c, "GetNumMaterials")) or 0) + 4   -- well past the mesh's own sections
+    return c
+end
+local function KeepAlive(src, texs, swapped)
+    if #texs == 0 or not OX.Valid(src) or not OX.InMatch() then return end
+    -- what needs holding: the textures (the big reloads) and, when the look swapped in a plain base material,
+    -- that material. A pin is made only if one of them isn't held yet, so gun parts don't use up the 24.
+    local tkey = "t"
+    for _, t in ipairs(texs) do tkey = tkey .. ":" .. tostring(OX.Addr(t[2])) end
+    local skey = swapped and ("s" .. tostring(OX.Addr(src))) or nil
+    local c = KeepComp()                         -- also notices a new map and clears the old keys
+    if not c or Keep.n >= 64 then return end   -- 2026-12-12: 24 -> 64; the Valk alone has 32 slots + its model textures
+    if Keep.keys[tkey] and (not skey or Keep.keys[skey]) then return end
+    Keep.keys[tkey] = true                       -- even if it fails: never retry the same look in this map
+    if skey then Keep.keys[skey] = true end
+    local mid = OX.Call(c, "CreateDynamicMaterialInstance", Keep.base + Keep.n, src, FName("OX_keep"))
+    if not OX.Valid(mid) then return end
+    Keep.n = Keep.n + 1
+    for _, t in ipairs(texs) do pcall(function() mid:SetTextureParameterValue(FName(t[1]), t[2]) end) end
+    if Keep.n == 1 then Log("keep-alive: holding looks on a scenery mesh in " .. tostring(Keep.world)) end
 end
 
 local function Apply(presetName, targets)
@@ -391,7 +452,9 @@ local function Apply(presetName, targets)
                     local path = baseRule.value:sub(5):gsub("{part}", part)
                     local b
                     pcall(function() b = StaticFindObject(path) end)
-                    if not OX.Valid(b) then pcall(function() b = LoadAsset(path) end) end
+                    -- 2026-12-11: a failed LoadAsset costs ~70 ms and kup's Fray retried two missing ones
+                    -- (_grey, _PortalGun) every respawn (186 ms). Remember misses for the session.
+                    if not OX.Valid(b) and not BaseMissLogged[path] then pcall(function() b = LoadAsset(path) end) end
                     if OX.Valid(b) then src = b
                     elseif not BaseMissLogged[path] then BaseMissLogged[path] = true; Log("apply: base material not found: " .. path) end
                 end
@@ -415,6 +478,7 @@ local function Apply(presetName, targets)
                 end
                 local mid = OX.Call(x.comp, "CreateDynamicMaterialInstance", i, src, FName("OX_" .. presetName))
                 if OX.Valid(mid) then
+                    local keepTex = {}
                     if onep and onep ~= 0 then pcall(function() mid:SetScalarParameterValue(FName("1p"), onep) end) end
                     table.insert(st.orig, { comp = x.comp, slot = i, material = m })
                     StyledComps[OX.Addr(x.comp)] = true
@@ -442,11 +506,13 @@ local function Apply(presetName, targets)
                                 if FileSize(MOD_DIR .. "skins\\" .. file) < 64 then file = presetName .. ".png" end
                             end
                             local texObj = LoadPng(file)
+                            if texObj then table.insert(keepTex, { p, texObj }) end
                             if texObj and pcall(function() mid:SetTextureParameterValue(FName(p), texObj) end) then
                                 st.textures = st.textures + 1
                             end
                         end
                     end
+                    pcall(KeepAlive, src, keepTex, src ~= m)
                 end
             end
         end
@@ -801,6 +867,12 @@ local MODEL_MATS = {   -- tried in order; first that loads and takes our texture
     { "/Engine/EngineMaterials/Widget3DPassThrough_Opaque_OneSided.Widget3DPassThrough_Opaque_OneSided", "SlateUI" },
     { "/Engine/EngineMaterials/Widget3DPassThrough_Opaque.Widget3DPassThrough_Opaque", "SlateUI" },
 }
+-- 2026-12-12: LoadPng pins each imported texture through this (global: LoadPng is defined before MODEL_MATS)
+PinTexHook = function(tex)
+    local m = MODEL_MATS[1]
+    local base = StaticFindObject(m[1])
+    if OX.Valid(base) then KeepAlive(base, { { m[2], tex } }, false) end
+end
 local SPINE = { "spine_05", "spine_04", "spine_03", "Spine3", "Spine2", "spine_02", "chest", "Chest" }
 
 -- 2026-12-05: there is more than one Valk. Each locker profile has its own model list (models.txt = the
@@ -876,9 +948,14 @@ LoadOxmRaw = function(name, s)
         elseif c == "v" then
             local x, y, z, nx, ny, nz, u, v = line:match("^v (%S+) (%S+) (%S+) (%S+) (%S+) (%S+) (%S+) (%S+)")
             if x then
-                table.insert(V, { X = tonumber(x) * sc + ox, Y = tonumber(y) * sc + oy, Z = tonumber(z) * sc + oz })
-                table.insert(N, { X = tonumber(nx), Y = tonumber(ny), Z = tonumber(nz) })
-                table.insert(UV, { X = tonumber(u), Y = tonumber(v) })
+                -- 2026-12-11: flat number arrays, not one small table per vertex. The cached Valk was ~1M
+                -- long-lived tables and every major Lua GC walked them all (94-315 ms hitches, line "1473/1534").
+                -- Numbers inside an array aren't GC objects; Expand() makes the per-vertex tables only while building.
+                local n3 = #V
+                V[n3 + 1], V[n3 + 2], V[n3 + 3] = tonumber(x) * sc + ox, tonumber(y) * sc + oy, tonumber(z) * sc + oz
+                N[n3 + 1], N[n3 + 2], N[n3 + 3] = tonumber(nx), tonumber(ny), tonumber(nz)
+                local n2 = #UV
+                UV[n2 + 1], UV[n2 + 2] = tonumber(u), tonumber(v)
             end
         elseif c == "t" then
             local a, b, d = line:match("^t (%d+) (%d+) (%d+)")
@@ -892,7 +969,7 @@ LoadOxmRaw = function(name, s)
     end
     f:close()
     if #V == 0 or #T == 0 then return nil, "model file has no geometry" end
-    return { V = V, N = N, UV = UV, T = T, tex = tex }
+    return { V = V, N = N, UV = UV, T = T, tex = tex, nv = math.floor(#V / 3) }
 end
 
 -- OxmWarm (2026-12-10: the first spawn of a session froze 378 ms parsing vb_head.oxm mid-match). In menus,
@@ -955,6 +1032,12 @@ local function LitMaterial(comp, tex)
     if not ok then return false end
     local sk = MOD_DIR .. "skins\\"
     local orm, black, flat = ImportTex(sk .. "orm_matte.png"), ImportTex(sk .. "black.png"), ImportTex(sk .. "flat_normal.png")
+    -- 2026-12-12: hold this piece's textures for the map (they were re-imported after every death)
+    local keep = { { "Diffuse", tex } }
+    if orm then table.insert(keep, { "ORM", orm }) end
+    if flat then table.insert(keep, { "Normal", flat }) end
+    if black then table.insert(keep, { "Mask_Texture", black }) end
+    pcall(KeepAlive, base, keep, false)
     pcall(function()
         if orm then mid:SetTextureParameterValue(FName("ORM"), orm) end
         if flat then mid:SetTextureParameterValue(FName("Normal"), flat) end
@@ -991,6 +1074,8 @@ local function ModelMaterial(comp, texFile, material)
         if OX.Valid(base) then
             local mid = OX.Call(comp, "CreateDynamicMaterialInstance", 0, base, FName("OX_Model"))
             if OX.Valid(mid) and pcall(function() mid:SetTextureParameterValue(FName(m[2]), tex) end) then
+                -- 2026-12-12: model textures weren't held, so every death re-imported 6-8 of them (20-90 ms each)
+                pcall(KeepAlive, base, { { m[2], tex } }, false)
                 return true, m[1]:match("%.([%w_]+)$")
             end
         end
@@ -1269,20 +1354,36 @@ local function GeoChunks(geo)
                 local i = geo.T[t * 3 + k]
                 local j = remap[i]
                 if not j then
-                    j = #V
+                    j = math.floor(#V / 3)
                     remap[i] = j
-                    V[j + 1], N[j + 1], UV[j + 1] = geo.V[i + 1], geo.N[i + 1], geo.UV[i + 1]
+                    local a, b = j * 3, i * 3
+                    V[a + 1], V[a + 2], V[a + 3] = geo.V[b + 1], geo.V[b + 2], geo.V[b + 3]
+                    N[a + 1], N[a + 2], N[a + 3] = geo.N[b + 1], geo.N[b + 2], geo.N[b + 3]
+                    UV[j * 2 + 1], UV[j * 2 + 2] = geo.UV[i * 2 + 1], geo.UV[i * 2 + 2]
                 end
                 T[#T + 1] = j
             end
         end
-        table.insert(chunks, { V = V, N = N, UV = UV, T = T, tex = geo.tex })
+        table.insert(chunks, { V = V, N = N, UV = UV, T = T, tex = geo.tex, nv = math.floor(#V / 3) })
     end
     geo.chunks = chunks
     return chunks
 end
 
 OxmWarmChunk = GeoChunks
+
+-- per-vertex tables for one CreateMeshSection call; short-lived, so the generational GC frees them cheaply
+local function Expand(ch)
+    local V, N, UV = {}, {}, {}
+    local fv, fn, fu = ch.V, ch.N, ch.UV
+    for j = 0, ch.nv - 1 do
+        local a = j * 3
+        V[j + 1] = { X = fv[a + 1], Y = fv[a + 2], Z = fv[a + 3] }
+        N[j + 1] = { X = fn[a + 1], Y = fn[a + 2], Z = fn[a + 3] }
+        UV[j + 1] = { X = fu[j * 2 + 1], Y = fu[j * 2 + 2] }
+    end
+    return V, N, UV
+end
 
 local function BuildPiece(mesh, actor, cls, s, bone, geo)
     local loc = OX.Call(mesh, "GetSocketLocation", FName(bone))
@@ -1300,6 +1401,16 @@ local function BuildPiece(mesh, actor, cls, s, bone, geo)
     end)
     if not ok or not OX.Valid(comp) then Log("model: couldn't add component " .. tostring(e)) return end
     table.insert(s.fpcopy and FPComps or ModelComps, comp)
+    -- 2026-12-12 FPS (owner: "should be 144, not 90"): ~150 cosmetic pieces were made with engine defaults -
+    -- overlap checks on every move, collision, navigation, and a shadow for every finger. All of that is per-frame
+    -- game/render-thread work the Lua numbers never showed. Pieces are looks only: switch it all off; shadows stay
+    -- only on big third-person parts (body, pack, wings) so the Valk still casts a proper shadow.
+    pcall(function() comp:SetGenerateOverlapEvents(false) end)
+    pcall(function() comp:SetCollisionEnabled(0) end)
+    pcall(function() comp:SetCanEverAffectNavigation(false) end)
+    pcall(function() comp:SetReceivesDecals(false) end)
+    local tris = math.floor(#geo.T / 3)
+    if s.fpcopy or tris < 4000 then pcall(function() comp:SetCastShadow(false) end) end
     local t0 = os.clock()
     ok, e = pcall(function()
         -- 2026-12-04: attach relative to the bone's REST pose, so the aim twist / stance at build
@@ -1322,19 +1433,21 @@ local function BuildPiece(mesh, actor, cls, s, bone, geo)
             comp:K2_AttachToComponent(mesh, FName(bone), 1, 1, 1, false)   -- 1 = KeepWorld
         end
         local first = GeoChunks(geo)[1]
-        comp:CreateMeshSection_LinearColor(0, first.V, first.T, first.N, first.UV, {}, {}, {}, {}, {}, false, false)
+        local V, N, UV = Expand(first)
+        comp:CreateMeshSection_LinearColor(0, V, first.T, N, UV, {}, {}, {}, {}, {}, false, false)
     end)
     if not ok then Log("model: build failed " .. tostring(e)) return end
     local mok, how = ModelMaterial(comp, geo.tex, s.material)
     local chunks = GeoChunks(geo)
     Log(string.format("model: '%s' built on bone '%s' | %d verts %d tris (%d sections) in %.0f ms | texture %s (%s)",
-        s.model, bone, #geo.V, math.floor(#geo.T / 3), #chunks, (os.clock() - t0) * 1000, mok and "ok" or "FAILED", tostring(how)))
+        s.model, bone, geo.nv, math.floor(#geo.T / 3), #chunks, (os.clock() - t0) * 1000, mok and "ok" or "FAILED", tostring(how)))
     local extra = {}
     for k = 2, #chunks do
         local ch = chunks[k]
         table.insert(extra, function()
             if not OX.Valid(comp) then return end
-            comp:CreateMeshSection_LinearColor(k - 1, ch.V, ch.T, ch.N, ch.UV, {}, {}, {}, {}, {}, false, false)
+            local V, N, UV = Expand(ch)
+            comp:CreateMeshSection_LinearColor(k - 1, V, ch.T, N, UV, {}, {}, {}, {}, {}, false, false)
             local m = OX.Call(comp, "GetMaterial", 0)
             if OX.Valid(m) then pcall(function() comp:SetMaterial(k - 1, m) end) end
         end)
@@ -1347,20 +1460,33 @@ end
 -- The arms are switched off and copies of our fp=1 pieces (forearms, hands, fingers, claws, gauntlets) ride
 -- their bones, so her own hands animate in first person.
 FPSettings, FPCls, FPActorAddr = nil, nil, nil
+local FPActor = nil          -- the first-person arms actor the pieces are on (kept while it exists)
 function TryFirstPerson()
     local s, cls = FPSettings, FPCls
     if not s then return false end
+    -- 2026-12-11 (owner: "stutters are really bad"): the arms were rebuilt from scratch every ~5 s (36 pieces,
+    -- 10-13% of the game thread). Several first-person actors end in _FP_C and the first one found changed between
+    -- checks, so the arms "moved" back and forth. Keep the arms while the actor they're on still exists, and only
+    -- pick arms that really have hand bones.
+    if FPActorAddr and FPActor and OX.Valid(FPActor) and not OX.Bool(OX.Prop(FPActor, "bActorIsBeingDestroyed")) then
+        return true
+    end
+    -- 2026-12-11: no build while dead/respawning (it built once on the killcam arms, then again 3 s later)
+    local me = MyPawn()
+    if not me or OX.Bool(OX.Prop(me, "bTearOff")) then return false end
     local fp
     for _, x in ipairs(Targets()) do
-        if OX.ClassName(x.actor):find("_FP_C$") and OX.ClassName(x.comp):find("SkeletalMesh") then fp = x break end
+        if OX.ClassName(x.actor):find("_FP_C$") and OX.ClassName(x.comp):find("SkeletalMesh")
+            and OX.Call(x.comp, "DoesSocketExist", FName("RightHand")) == true then fp = x break end
     end
     if not fp then return false end
-    if FPActorAddr == OX.Addr(fp.actor) then return true end          -- already on these arms
+    if FPActorAddr == OX.Addr(fp.actor) then FPActor = fp.actor return true end          -- already on these arms
     for _, c in ipairs(FPComps) do
         if OX.Valid(c) then pcall(function() c:K2_DestroyComponent(c) end) end
     end
     FPComps = {}
     FPActorAddr = OX.Addr(fp.actor)                -- set now: the retry loop must not start a second build
+    FPActor = fp.actor
     local gen = {}
     FPGen = gen
     local nfp, missing, jobs = 0, 0, {}
@@ -2151,6 +2277,7 @@ local function LookModel(skin, preset)
     end
 end
 local MenuStyled, MenuMeLogged = {}, nil
+local MenuPassIdx = 0
 local function PlayersMenuPass()
     if MyPawn() or OX.InMatch() then MenuStyled = {} return end  -- in a match (alive or dead) the players.txt loop handles it
     local f = io.open(MOD_DIR .. "players.txt", "r")
@@ -2171,11 +2298,21 @@ local function PlayersMenuPass()
     local pc = OX.LocalPC()
     local gsl = Cached("/Script/Engine.Default__GameplayStatics")
     if not OX.Valid(pc) or not gsl then return end
-    for _, path in ipairs(PREVIEW_CLS) do
+    -- 2026-12-12 STUTTER (87-119 ms on every lobby entry): one preview class per pass instead of all five,
+    -- and any slow step is logged so the expensive part is visible.
+    MenuPassIdx = (MenuPassIdx % #PREVIEW_CLS) + 1
+    for _, path in ipairs({ PREVIEW_CLS[MenuPassIdx] }) do
+        local tq = os.clock()
         local cls = (not path:find("_Party%.")) and Cached(path) or nil
+        local tFind = os.clock() - tq
         if cls then
             local got = {}
             pcall(function() gsl:GetAllActorsOfClass(pc, cls, got) end)
+            local tAll = os.clock() - tq - tFind
+            if tFind + tAll > 0.02 then
+                Log(string.format("menu pass: %s find %.0f ms, actors %.0f ms (%d)", path:match("([^/.]+)_C$") or path,
+                    tFind * 1000, tAll * 1000, #List(got)))
+            end
             for _, pa in ipairs(List(got)) do
                 local att = {}
                 pcall(function() pa:GetAttachedActors(att, true, true) end)
@@ -2474,7 +2611,8 @@ OX.GameLoop(3000, function()
                     Log("auto-apply: wearing " .. worn .. " - Valk is on the " .. SlotKey() .. " slot, nothing to do")
                     end
                 else
-                Log("auto-apply on spawn" .. (AutoTries > 1 and (" (try " .. AutoTries .. ")") or ""))
+                Log("auto-apply on spawn" .. (AutoTries > 1 and (" (try " .. AutoTries .. ")") or "")
+                    .. string.format(" - %s %X", OX.ClassName(pawn), addr))   -- 2026-12-11: which pawn (respawn churn check)
                 Apply("valk")
                 end
                 if worn and slotOk and #Originals > 0 then
