@@ -237,3 +237,31 @@ h3.sub .btn.small { margin-left: 8px; padding: 2px 10px; font-size: 12px; vertic
 .pick { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; max-height: 180px; overflow: auto; }
 .pick label { display: flex; grid-template-columns: none; gap: 8px; align-items: center; }
 .tag.pack-tag { background: rgba(120, 190, 255, .18); }
+
+/* Battle Royale items */
+.item-card { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px 14px; align-items: end; margin-top: 12px; padding: 16px 18px; }
+.item-card label { display: grid; gap: 5px; font-size: 12.5px; color: #b9c9d8; }
+.item-card input:not([type=checkbox]), .item-card select { width: 100%; box-sizing: border-box; padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(255,255,255,.14); background: rgba(0,0,0,.25); color: inherit; font: inherit; }
+.item-card input[type=checkbox] { width: 18px; height: 18px; margin: 8px 0; accent-color: var(--accent); }
+.item-card .btn { grid-column: 4; justify-self: end; }
+
+/* lobby music: YouTube's own player, bottom right while a song plays */
+.yt-box { position: fixed; right: 18px; bottom: 18px; width: 320px; z-index: 40; background: #12141c; border: 1px solid rgba(255,255,255,.12); border-radius: 10px; overflow: hidden; box-shadow: 0 10px 30px rgba(0,0,0,.5); }
+.yt-box[hidden] { display: none; }
+.yt-head { display: flex; align-items: center; gap: 8px; padding: 8px 10px; font-size: 13px; }
+.yt-head span { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.yt-head button { background: none; border: 0; color: inherit; font-size: 18px; line-height: 1; cursor: pointer; }
+.yt-box iframe { display: block; width: 320px; height: 200px; border: 0; }
+
+/* Battle Royale page: zone color, own effects, guide */
+#zoneColor { width: 54px; height: 34px; padding: 2px; border: 1px solid #24405a; border-radius: 8px; background: var(--bg2); cursor: pointer; }
+#fxText { width: 100%; box-sizing: border-box; margin-top: 10px; background: var(--bg2); color: inherit; border: 1px solid #24405a; border-radius: 8px; padding: 10px; font: 12.5px/1.5 Consolas, monospace; resize: vertical; user-select: text; white-space: pre; overflow-x: auto; }
+.guide { margin-top: 14px; padding: 16px 20px; user-select: text; }
+.guide h3, .guide h4 { margin: 0 0 8px; } .guide h4 { margin-top: 18px; }
+.guide ol { margin: 0; padding-left: 20px; } .guide li { margin: 6px 0; line-height: 1.5; }
+.guide pre { background: var(--bg2); border-radius: 8px; padding: 10px; overflow-x: auto; font: 12px/1.5 Consolas, monospace; margin: 8px 0; }
+.guide code { font-family: Consolas, monospace; }
+
+.banned-row { flex-wrap: wrap; }
+.banned-row > div:first-child { flex: 1; min-width: 60%; }
+#ytBanned { width: 100%; box-sizing: border-box; background: var(--bg2); color: inherit; border: 1px solid #24405a; border-radius: 8px; padding: 10px; font: 12.5px/1.5 Consolas, monospace; resize: vertical; user-select: text; }

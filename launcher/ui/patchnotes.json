@@ -1,5 +1,35 @@
 [
   {
+    "version": "0.3.12",
+    "date": "2026-12-16",
+    "title": "Fly in, events, your own items and lobby music",
+    "items": [
+      "New: lobby music. Type !play and a song name or YouTube link, and it plays for everyone in the lobby with OX and the launcher open. Everyone can add songs: !queue shows what's next, !skip votes to skip, and !stop turns it off just for you.",
+      "Music also plays in the main menu: type a song name on the launcher's Customize page. It stops when you load into a map, and !play starts it again there.",
+      "Troll songs are banned from lobby music. Change the list on the Customize page, or type !bansong while one plays.",
+      "New: your own songs. Put mp3 files in the folder that opens from the Customize page, then type !mysong and a name. !play alone picks a random one, !songs shows the list and !vol 30 sets the volume. Only you hear them.",
+      "You now fly in from the sky in Battle Royale on Onslaught maps and steer to where you want to land.",
+      "Fixed: in Battle Royale on Onslaught maps you could start outside the map. Starting spots are now checked against the map's borders, walls, crates and buy stations.",
+      "New (beta): events in one part of the zone. Extra damage, time warp, EMP, fire sale, loot drop or legendary loot. You get a warning before they start.",
+      "New (beta): on Drought, the big map now shows a picture of the map. The host also sees their own position, the zone and events on it.",
+      "The zone closes more slowly and its wall is see-through from both sides. Hosts can change the look with !zonelook 3 and a number from 1 to 10.",
+      "New: a Battle Royale page in the launcher. Switch loot crates, buy stations, the closing zone, events and items on or off for matches you host.",
+      "New item: the Big Shield fills your whole shield in 3 seconds. Find it in crates and at buy stations, and choose your own key for it on the Battle Royale page.",
+      "New (beta): make your own items on that page. Use the game's effects and abilities, or write your own code. The page explains every step.",
+      "New: choose the color of the zone wall on the Battle Royale page. It only changes your own screen.",
+      "Third person (F6): you can now shoot, reload, heal and use portals while you're in it.",
+      "New: !kill takes you out if something goes wrong. Hosts can also use !kill and a player's name.",
+      "New: type !unstuck if you're stuck in Battle Royale on an Onslaught map. Stand still for 3 seconds and you're moved.",
+      "!start now starts the rounds in Battle Royale on Onslaught maps.",
+      "New chat commands: !pause, !unpause and !kd in a match, !team and !swap in the lobby.",
+      "Fewer freezes when you host Battle Royale on Onslaught maps. Landing spots, crates, the zone and respawns are now worked out a little at a time instead of all at once.",
+      "Fixed: loot crates on Onslaught maps opened towards the wall.",
+      "Fixed: everyone finished #1 in Battle Royale on Onslaught maps, and in team modes with one player per team. Onslaught Battle Royale gives places and XP, but no RP.",
+      "Fixed: !oxzone no longer shows up in chat under the host's name.",
+      "After updating, click Install OX once and restart Splitgate."
+    ]
+  },
+  {
     "version": "0.3.11",
     "date": "2026-12-16",
     "title": "Battle Royale on Onslaught maps",

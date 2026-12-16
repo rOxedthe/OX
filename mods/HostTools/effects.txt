@@ -1,0 +1,3 @@
+# Your own item effects, one per line. The steps are in HOW_TO_MAKE_ITEMS.txt, in this same folder.
+# name | effect or ability or code | path in the game, or function name | times or seconds
+superjump | code | SuperJump | times

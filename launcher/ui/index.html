@@ -26,6 +26,8 @@
     <svg viewBox="0 0 24 24"><path d="M4 6h16v4a2 2 0 000 4v4H4v-4a2 2 0 000-4z"/></svg><span>Pass</span></button>
   <button class="nav" data-page="mods" title="Mods">
     <svg viewBox="0 0 24 24"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/></svg><span>Mods</span></button>
+  <button class="nav" data-page="br" title="Battle Royale">
+    <svg viewBox="0 0 24 24"><path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6z"/></svg><span>BR</span></button>
   <button class="nav" data-page="custom" title="Customize">
     <svg viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg><span>Custom</span></button>
   <div class="grow"></div>
@@ -134,6 +136,26 @@
   <section class="page" id="page-custom">
     <div class="page-head"><h1>Customize</h1></div>
     <p class="muted" id="customNote">Your own look and performance settings. Only you see these. Changes apply the next time Splitgate starts.</p>
+    <h3 class="sub">Music</h3>
+    <div class="panel settings">
+      <div class="row">
+        <div><div class="label">Your songs</div><div class="muted small">Put mp3 files in this folder, then type !mysong and its name in the game chat, or !play for a random one. Also !songs, !stop and !vol 30. Only you hear them.</div></div>
+        <div class="row-actions"><button class="btn" id="openMusic">Open folder</button></div>
+      </div>
+      <div class="row">
+        <div><div class="label">Play a song now</div><div class="muted small">A song name or YouTube link, just for you. Works in the main menu too, and stops when you load into a map.</div></div>
+        <div class="row-actions"><input type="text" id="ytAsk" maxlength="200" placeholder="Song name" spellcheck="false" aria-label="Song name or YouTube link"><button class="btn" id="ytAskGo">Play</button></div>
+      </div>
+      <div class="row">
+        <div><div class="label">Lobby music</div><div class="muted small">Anyone types !play and a song name or YouTube link, and it plays for everyone who has this launcher open. !queue shows what's next.</div></div>
+        <label class="switch"><input type="checkbox" id="ytOn" checked><span></span></label>
+      </div>
+      <div class="row banned-row">
+        <div><div class="label">Banned songs</div><div class="muted small">These never play for you. One per line: words from the title, or a YouTube link. In a match, !bansong adds the song that's playing.</div></div>
+        <button class="btn" id="ytBannedSave">Save</button>
+        <textarea id="ytBanned" spellcheck="false" rows="6" aria-label="Banned songs"></textarea>
+      </div>
+    </div>
     <h3 class="sub">Look</h3>
     <div class="panel settings">
       <div class="row">
@@ -183,6 +205,78 @@
   </section>
 
   <!-- SETTINGS -->
+  <section class="page" id="page-br">
+    <div class="page-head"><h1>Battle Royale</h1></div>
+    <div class="muted small">For Battle Royale matches you host on Onslaught maps. Changes count from the next match, and the game may stay open.</div>
+    <div class="panel settings">
+      <div class="row">
+        <div><div class="label">Loot crates</div><div class="muted small">Crates with weapons and armor around the map.</div></div>
+        <label class="switch"><input type="checkbox" class="br-set" data-br="crates" checked><span></span></label>
+      </div>
+      <div class="row">
+        <div><div class="label">Buy stations</div><div class="muted small">Stations where players spend their money.</div></div>
+        <label class="switch"><input type="checkbox" class="br-set" data-br="stations" checked><span></span></label>
+      </div>
+      <div class="row">
+        <div><div class="label">Closing zone</div><div class="muted small">The storm wall and its damage. Off = no closing circle.</div></div>
+        <label class="switch"><input type="checkbox" class="br-set" data-br="zone" checked><span></span></label>
+      </div>
+      <div class="row">
+        <div><div class="label">Zone color</div><div class="muted small">How the zone wall looks on your screen. Other players keep their own color.</div></div>
+        <div class="row-actions"><input type="color" id="zoneColor" value="#b340ff" aria-label="Zone color"><button class="btn ghost" id="zoneColorReset">Default</button></div>
+      </div>
+      <div class="row">
+        <div><div class="label">Events</div><div class="muted small">Extra damage, time warp, EMP, fire sale or loot, in one part of the zone.</div></div>
+        <label class="switch"><input type="checkbox" class="br-set" data-br="events" checked><span></span></label>
+      </div>
+      <div class="row">
+        <div><div class="label">Own items</div><div class="muted small">The items you make below.</div></div>
+        <label class="switch"><input type="checkbox" class="br-set" data-br="items" checked><span></span></label>
+      </div>
+    </div>
+    <div class="page-head" style="margin-top:28px"><h1>Your Big Shield key</h1><div class="row-actions"><button class="btn" id="bigKeyReset">Reset</button><button class="btn primary" id="bigKey">Not changed</button></div></div>
+    <div class="muted small">Click the button, then press a key or a mouse button. This is only for you and is saved on this PC. Not changed means the key from the item list below (5 when you join someone else's match).</div>
+    <div class="page-head" style="margin-top:28px"><h1>Items</h1><div class="row-actions"><button class="btn" id="addItem">Add item</button><button class="btn primary" id="saveItems">Save items</button></div></div>
+    <div class="muted small">Up to 5. Press the item's key if you're the host; everyone else types !use and its name, with or without OX. Getting hit while using one stops it.</div>
+    <div id="itemList"></div>
+    <div class="page-head" style="margin-top:28px"><h1>Own effects</h1><div class="row-actions"><button class="btn" id="openItems">Open folder</button><button class="btn primary" id="saveFx">Save effects</button></div></div>
+    <div class="muted small">For items that do something new. One effect per line; after saving, pick it under "What it does". Only the host needs this.</div>
+    <textarea id="fxText" spellcheck="false" rows="7" aria-label="Own effects"></textarea>
+    <div class="panel guide">
+      <h3>How to make an item</h3>
+      <h4>1. The easy way, no code</h4>
+      <ol>
+        <li>Press <b>Add item</b> and type a name.</li>
+        <li>Choose <b>What it does</b>: fill the shield, heal, run faster or extra damage.</li>
+        <li>Set the numbers and the key, then press <b>Save items</b>.</li>
+        <li>Host a Battle Royale match on an Onslaught map and press the key. Saved items count from the next match.</li>
+      </ol>
+      <h4>2. Use an effect or ability from the game</h4>
+      <ol>
+        <li>In a match you host, type <code>!effects</code> in chat. The game saves <code>effects_found.txt</code>; <b>Open folder</b> shows it.</li>
+        <li>Find a line you like. Names starting with GE_ are effects, names starting with GA_ are abilities.</li>
+        <li>Add a line in the box above: your name, the kind, the path, and <code>times</code> or <code>seconds</code>.
+          <pre>timewarp | effect | /MOD_Hangman/Events/TimeBubble/GE_ZoneEvent_TimeBubble.GE_ZoneEvent_TimeBubble_C | seconds</pre></li>
+        <li>Press <b>Save effects</b>, then make an item and pick <b>Own: timewarp</b>.</li>
+      </ol>
+      <p class="muted small">"times" applies it as often as the item's amount says. "seconds" switches it on for that long. Abilities always use "times". Not every effect does something useful on its own, so test it with bots first.</p>
+      <h4>3. Write your own code</h4>
+      <ol>
+        <li>Press <b>Open folder</b> and open <code>custom_items.lua</code> with Notepad.</li>
+        <li>Copy the SuperJump example and change it. Keep it above the last line, <code>return Items</code>.
+          <pre>function Items.Boost(player, pawn, amount, OX)
+    pawn:LaunchCharacter({ X = 0, Y = 0, Z = amount }, false, true)
+    return true
+end</pre></li>
+        <li>Save the file. Add this line in the box above and press <b>Save effects</b>:
+          <pre>boost | code | Boost | times</pre></li>
+        <li>Make an item, pick <b>Own: boost</b>, set the amount to 1500 and save.</li>
+      </ol>
+      <h4>If it doesn't work</h4>
+      <p class="muted small">You keep the item and see "didn't work". The reason is in <code>UE4SS.log</code>, in the ue4ss folder two levels above this one: search for "items:" or "effects.txt". Only run code you wrote or trust.</p>
+    </div>
+  </section>
+
   <section class="page" id="page-settings">
     <div class="page-head"><h1>Settings</h1></div>
     <div class="panel settings">
@@ -226,6 +320,10 @@
   </section>
 </main>
 
+<div class="yt-box" id="ytBox" hidden>
+  <div class="yt-head"><span id="ytTitle">Lobby music</span><button id="ytClose" title="Stop for me">&times;</button></div>
+  <div id="ytHolder"></div>
+</div>
 <div class="toast" id="toast" hidden></div>
 
 <!-- update / patch notes -->
@@ -261,5 +359,6 @@
 </div>
 <script src="boot.js"></script>
 <script src="app.js"></script>
+<script src="music.js"></script>
 </body>
 </html>

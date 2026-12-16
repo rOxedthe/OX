@@ -1821,6 +1821,82 @@ local function AttachTPCam(cam, pawn, mode, blend)
     OX.LocalPC():SetViewTargetWithBlend(cam, blend, 0, 0, false)
 end
 
+-- 2026-12-16 (owner: "in 3rd person you can't shoot, reload, heal, portal or anything"): a separate camera as the view target makes
+-- the game treat you as a spectator. Behind-view of your OWN player now keeps the view target on you and uses the engine's
+-- built-in follow camera (camera style FreeCam). The engine then no longer swaps the arms for the body, so that is done here,
+-- on this PC only. The front view and spectating keep the separate camera.
+TPPlay = nil                              -- { pawn, pc, fov, dist, off, up, seen = { [addr] = { comp, noSee } } }
+function TPPlayMeshes()
+    local T = TPPlay
+    local cls = StaticFindObject("/Script/Engine.MeshComponent")
+    local actors, got = { T.pawn }, {}
+    pcall(function() T.pawn:GetAttachedActors(got, true, true) end)
+    for _, a in ipairs(List(got)) do table.insert(actors, a) end
+    for _, a in ipairs(actors) do
+        for _, c in ipairs(OX.Valid(a) and List(OX.Call(a, "K2_GetComponentsByClass", cls)) or {}) do
+            if OX.Valid(c) then
+                local noSee, only = OX.Bool(OX.Prop(c, "bOwnerNoSee")), OX.Bool(OX.Prop(c, "bOnlyOwnerSee"))
+                local k = OX.Addr(c)
+                if not T.seen[k] and (noSee or only) then T.seen[k] = { c = c, noSee = noSee } end
+                if only and not noSee then pcall(function() c:SetOwnerNoSee(true) end)            -- first-person arms and gun
+                elseif noSee and not only then pcall(function() c:SetOwnerNoSee(false) end) end   -- body and world gun
+            end
+        end
+    end
+end
+function TPPlayOff(why)
+    local T = TPPlay
+    if not T then return end
+    TPPlay = nil
+    if OX.Valid(T.pc) then
+        pcall(function() T.pc:ClientSetCameraMode(FName("Default")) end)
+        local cm = OX.Prop(T.pc, "PlayerCameraManager")
+        if OX.Valid(cm) then pcall(function() cm.DefaultFOV = T.fov; cm.FreeCamDistance = T.dist; cm.FreeCamOffset = T.off; cm.ViewTargetOffset = T.up end) end
+    end
+    if OX.Valid(T.pawn) and not OX.Bool(OX.Prop(T.pawn, "bTearOff")) then
+        for _, m in pairs(T.seen) do if OX.Valid(m.c) then pcall(function() m.c:SetOwnerNoSee(m.noSee) end) end end
+        FPCopiesHidden(false)
+    end
+    Log("third person off" .. (why and (" (" .. why .. ")") or ""))
+end
+function TPPlayOn(pawn, pc)
+    local cm = OX.Prop(pc, "PlayerCameraManager")
+    if not OX.Valid(cm) then return false end
+    local function vec(v) return { X = v.X, Y = v.Y, Z = v.Z } end
+    local ok, err = pcall(function()
+        TPPlay = { pawn = pawn, pc = pc, fov = cm.DefaultFOV, dist = cm.FreeCamDistance, off = vec(cm.FreeCamOffset), up = vec(cm.ViewTargetOffset), seen = {}, at = os.clock() }
+        local fov = tonumber(OX.Call(cm, "GetFOVAngle"))
+        if fov and fov > 60 and fov < 150 then cm.DefaultFOV = fov end
+        cm.FreeCamDistance = 260
+        cm.FreeCamOffset = { X = 0, Y = 45, Z = 0 }
+        cm.ViewTargetOffset = { X = 0, Y = 0, Z = 75 }
+        pc:ClientSetCameraMode(FName("FreeCam"))
+        TPPlayMeshes()
+        FPCopiesHidden(true)
+    end)
+    if not ok then Log("third person failed: " .. tostring(err)); TPPlayOff("failed") return false end
+    Log("third person on: behind view, you can play in it (F6 again = first person)")
+    return true
+end
+function TPPlayTick()
+    local T = TPPlay
+    if not T then return end
+    if not OX.Valid(T.pc) or not OX.Valid(T.pawn) or OX.Bool(OX.Prop(T.pawn, "bTearOff")) or OX.Addr(MyPawn()) ~= OX.Addr(T.pawn) then
+        TPPlayOff("respawned / died") return
+    end
+    if OX.Addr(OX.Call(T.pc, "GetViewTarget")) ~= OX.Addr(T.pawn) then TPPlayOff("the game changed the view") return end
+    TPPlayMeshes()                        -- new weapons, and anything the game switched back
+    if not T.checked and os.clock() - T.at > 0.7 then
+        T.checked = true
+        local cm = OX.Prop(T.pc, "PlayerCameraManager")
+        local a, b = OX.Call(cm, "GetCameraLocation"), OX.Call(T.pawn, "K2_GetActorLocation")
+        local ok, d = pcall(function() return math.sqrt((a.X - b.X) ^ 2 + (a.Y - b.Y) ^ 2 + (a.Z - b.Z) ^ 2) end)
+        local n = 0
+        for _ in pairs(T.seen) do n = n + 1 end
+        Log(string.format("third person check: camera is %s from you, %d meshes switched", ok and string.format("%.0f cm", d) or "?", n))
+    end
+end
+
 local function ThirdPersonOff(why)
     local pc = OX.LocalPC()
     if OX.Valid(pc) and OX.Valid(TPPawn) and not OX.Bool(OX.Prop(TPPawn, "bTearOff")) then
@@ -1834,6 +1910,15 @@ local function ThirdPersonOff(why)
 end
 local function ToggleThirdPerson(mode)
     mode = mode or "behind"
+    if TPPlay then
+        TPPlayOff()
+        if mode == "behind" then return end
+    end
+    if mode == "behind" and not TPSpec and OX.Valid(TPCam) and TPMode == "front" then ThirdPersonOff() end
+    if not OX.Valid(TPCam) and mode == "behind" then
+        local me, mypc = MyPawn(), OX.LocalPC()
+        if me and OX.Valid(mypc) and OX.Addr(OX.Call(mypc, "GetViewTarget")) == OX.Addr(me) and TPPlayOn(me, mypc) then return end
+    end
     if OX.Valid(TPCam) then
         if TPMode == mode then ThirdPersonOff() return end
         pcall(PlaceTPCam, TPCam, TPPawn, mode)
@@ -1866,6 +1951,10 @@ local function ToggleThirdPerson(mode)
         .. " (F6 behind, F7 front; same key again = first person)")
 end
 OX.GameLoop(250, function()
+    if TPPlay then
+        local ok, e = pcall(TPPlayTick)
+        if not ok then Log("third person: " .. tostring(e)); TPPlayOff("error") end
+    end
     if TPCam == nil then return end
     if not OX.Valid(TPCam) then ThirdPersonOff("camera gone") return end
     if not TPSpec then

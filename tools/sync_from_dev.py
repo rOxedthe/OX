@@ -11,12 +11,13 @@ DEV = os.path.expanduser("~/splitgate-mod")
 GAME_MODS = r"C:\Program Files (x86)\Steam\steamapps\common\Splitgate 2\PortalWars2\Binaries\Win64\ue4ss\Mods"
 
 MODS = ["HostTools", "MatchReporter", "PerfBoost", "LeaderboardUI", "OXPass", "OXComp", "OXQueue", "OXDiscord",
-        "OXFactions", "OXSkins", "OXCustom", "OXShieldWatch"]
+        "OXFactions", "OXSkins", "OXCustom", "OXShieldWatch", "OXMusic"]
 EXTRA = {   # shipped non-code files per mod (relative to the mod folder)
-    "HostTools": ["README.txt", "oxnative.dll"],   # dll: our native fixes, source in ~/splitgate-mod/native
+    "HostTools": ["README.txt", "HOW_TO_MAKE_ITEMS.txt", "effects.txt", "custom_items.lua", "oxnative.dll"],   # dll: our native fixes, source in ~/splitgate-mod/native
     "LeaderboardUI": ["hud.txt", "art/"],
     "PerfBoost": ["*.txt"],
     "OXDiscord": ["sender.ps1"],
+    "OXMusic": ["oxmusic.dll", "banned_songs.txt"],      # sound engine, built from native/oxmusic.cpp (adapted from Splitgate Reborn)
     "OXFactions": ["abilities.txt"],
     # OXSkins ships in player mode only (no dev.txt): per-player skins from players.txt.
     # The Valk skins, models, profiles, looks.txt and export\ stay on the owner's PC.
@@ -111,6 +112,6 @@ for sub in ["ue4ss_gcfix"]:
     if os.path.isdir(d): shutil.rmtree(d)
     shutil.copytree(os.path.join(DEV, "tools", sub), d)
 os.makedirs(os.path.join(REPO, "tools", "native"), exist_ok=True)      # source of HostTools/oxnative.dll
-for f in ("oxnative.cpp", "test_native.cpp"):
+for f in ("oxnative.cpp", "test_native.cpp", "oxmusic.cpp", "test_music.cpp"):
     shutil.copy2(os.path.join(DEV, "native", f), os.path.join(REPO, "tools", "native", f))
 print("synced", n, "mod files into", dst_root)

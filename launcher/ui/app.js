@@ -228,6 +228,7 @@ const MOD_INFO = {
   OXPass: "The OX Pass: XP from matches, 50 levels of rewards.",
   OXComp: "Comp mode: ready check, Bo3/Bo5, POI claims.",
   OXQueue: "Serverless queue through custom lobbies (Ctrl+Q).",
+  OXMusic: "Plays your own songs in the game: !play, !skip, !stop, !vol.",
   OXDiscord: "Posts match results to a Discord webhook (set it in Settings).",
   OXDev: "Developer tools. Leave off.",
   OXShieldWatch: "Diagnostics for the shield-popping bug.",
@@ -242,6 +243,120 @@ function renderMods() {
   $("#otherMods").innerHTML = mods.filter((m) => !m.ox).map(card).join("") || `<div class="muted">None.</div>`;
 }
 
+const BR_FILE = "HostTools\\brsettings.txt";
+// The player's own Big Shield key: a line in the same file, read by the mod every 5 seconds. "" = the key from the item list.
+let bigKey = "", pickingKey = false;
+const KEY_OK = /^([B-CE-RT-VX-Z]|[0-9]|MOUSE[345])$/;       // not W A S D
+const readBigKey = (text) => { const m = /^\s*bigshieldkey\s*=\s*(\w+)\s*$/im.exec(text || ""); return m && KEY_OK.test(m[1].toUpperCase()) ? m[1].toUpperCase() : ""; };
+const keyLabel = (k) => k.startsWith("MOUSE") ? "Mouse " + k.slice(5) : k;
+function renderBigKey() {
+  $("#bigKey").textContent = pickingKey ? "Press a key..." : bigKey ? keyLabel(bigKey) : "Not changed";
+  $("#bigKeyReset").disabled = !bigKey;
+}
+const brText = () => [...document.querySelectorAll(".br-set")].map((b) => b.dataset.br + "=" + (b.checked ? "on" : "off")).join("\n") + "\n" + (bigKey ? "bigshieldkey=" + bigKey + "\n" : "");
+async function setBigKey(k) {
+  const old = bigKey;
+  bigKey = k; pickingKey = false; renderBigKey();
+  try { await call("writeMod", { path: BR_FILE, text: brText() }); toast(k ? "Big Shield key: " + keyLabel(k) + ". Works within 5 seconds, even in a match." : "Big Shield uses the key from the item list again."); }
+  catch (e) { bigKey = old; renderBigKey(); }
+}
+function pickedKey(e, k) {
+  if (!pickingKey) return;
+  e.preventDefault(); e.stopPropagation();
+  if (k === "ESCAPE") { pickingKey = false; renderBigKey(); return; }
+  if (!KEY_OK.test(k)) { toast("Use a letter (not W, A, S or D), a number, or mouse button 3, 4 or 5.", true); return; }
+  setBigKey(k);
+}
+$("#bigKey").addEventListener("click", () => { pickingKey = true; renderBigKey(); });
+$("#bigKeyReset").addEventListener("click", () => setBigKey(""));
+window.addEventListener("keydown", (e) => pickedKey(e, /^(Digit|Numpad)\d$/.test(e.code) ? (e.code.startsWith("Digit") ? e.code.slice(5) : "NUMPAD") : e.key.toUpperCase()), true);
+window.addEventListener("mousedown", (e) => { if (e.button === 1 || e.button > 2) pickedKey(e, e.button === 1 ? "MOUSE3" : "MOUSE" + (e.button + 1)); }, true);
+window.addEventListener("mouseup", (e) => { if (e.button > 2) e.preventDefault(); }, true);      // mouse 4 is also "back"
+window.addEventListener("blur", () => { if (pickingKey) { pickingKey = false; renderBigKey(); } });
+
+// ------------------------------------------------------------------ own Battle Royale items (HostTools\items.txt, read by the mod)
+const ITEM_FILE = "HostTools\\items.txt";
+const ITEM_FX = {
+  shield: ["Fills the shield", "Shield pieces (8 = all)", 8],
+  heal: ["Heals", "Healing pulses", 8],
+  speed: ["Runs faster", "Seconds of speed", 30],
+};
+const BIG_SHIELD = { name: "Big Shield", fx: "shield", amount: 8, secs: 3, start: 1, most: 2, key: 5, found: true };
+// own effects (HostTools\\effects.txt): name | effect, ability or code | path or function | times or seconds
+const FX_FILE = "HostTools\\effects.txt", ZONE_FILE = "HostTools\\zonecolor.txt", ZONE_DEFAULT = "#b340ff";
+const FX_BUILTIN = { shield: ITEM_FX.shield, heal: ITEM_FX.heal, speed: ITEM_FX.speed, damage: ["Extra damage", "Seconds of extra damage", 30] };
+ITEM_FX.damage = FX_BUILTIN.damage;
+function ownEffects(text) {
+  for (const k in ITEM_FX) if (!FX_BUILTIN[k]) delete ITEM_FX[k];
+  for (const line of (text || "").split(/\r?\n/)) {
+    const f = line.split("|").map((x) => x.trim());
+    const name = (f[0] || "").toLowerCase(), kind = (f[1] || "").toLowerCase();
+    if (line.trim().startsWith("#") || !/^\w{1,24}$/.test(name) || !["effect", "ability", "code"].includes(kind) || ITEM_FX[name]) continue;
+    const secs = kind === "effect" && (f[3] || "").toLowerCase() === "seconds";
+    ITEM_FX[name] = ["Own: " + name, kind === "code" ? "Amount (for your code)" : secs ? "Seconds it lasts" : "How many times", kind === "code" ? 9999 : secs ? 30 : 8];
+  }
+}
+let items = [], itemsDirty = false, fxDirty = false;
+function parseItems(text) {
+  if (text === null || text === undefined) return [{ ...BIG_SHIELD }];
+  return text.split(/\r?\n/).filter((l) => l.trim() && !l.trim().startsWith("#")).map((l) => {
+    const f = l.split("|").map((x) => x.trim());
+    return { name: f[0], fx: ITEM_FX[f[1]] ? f[1] : "shield", amount: +f[2] || 1, secs: +f[3] || 6, start: +f[4] || 0, most: +f[5] || 1, key: +f[6] || 5, found: f[7] !== "no" };
+  }).slice(0, 5);
+}
+function renderItems() {
+  const box = $("#itemList");
+  box.textContent = "";
+  items.forEach((it, i) => {
+    const el = document.createElement("div");
+    el.className = "panel item-card";
+    const field = (label, input) => { const l = document.createElement("label"); l.append(label, input); el.append(l); return input; };
+    const make = (type, value, key, min, max) => {
+      const x = document.createElement("input");
+      x.type = type;
+      if (type === "checkbox") x.checked = value; else x.value = value;
+      if (type === "number") { x.min = min; x.max = max; }
+      if (type === "text") x.maxLength = 24;
+      x.addEventListener("change", () => {
+        itemsDirty = true;
+        if (type === "number") { x.value = Math.max(min, Math.min(max, Math.round(+x.value) || min)); it[key] = +x.value; }
+        else if (type === "checkbox") it[key] = x.checked;
+        else { x.value = x.value.replace(/[^A-Za-z0-9 '\-]/g, ""); it[key] = x.value; }
+      });
+      return x;
+    };
+    field("Name", make("text", it.name, "name"));
+    const sel = document.createElement("select");
+    for (const k in ITEM_FX) sel.add(new Option(ITEM_FX[k][0], k, false, k === it.fx));
+    sel.addEventListener("change", () => { it.fx = sel.value; it.amount = Math.min(it.amount, ITEM_FX[it.fx][2]); itemsDirty = true; renderItems(); });
+    field("What it does", sel);
+    field(ITEM_FX[it.fx][1], make("number", it.amount, "amount", 1, ITEM_FX[it.fx][2]));
+    field("Seconds to use", make("number", it.secs, "secs", 1, 20));
+    field("You start with", make("number", it.start, "start", 0, 5));
+    field("Most you can carry", make("number", it.most, "most", 1, 5));
+    field("Key (5 to 9)", make("number", it.key, "key", 5, 9));
+    field("Found in crates and at buy stations", make("checkbox", it.found, "found"));
+    const del = document.createElement("button");
+    del.className = "btn ghost"; del.textContent = "Remove";
+    del.addEventListener("click", () => { items.splice(i, 1); itemsDirty = true; renderItems(); });
+    el.append(del);
+    box.append(el);
+  });
+  if (!items.length) { const e = document.createElement("div"); e.className = "muted"; e.textContent = "No items. Press Add item to make one."; box.append(e); }
+  $("#addItem").disabled = items.length >= 5;
+}
+$("#addItem").addEventListener("click", () => {
+  const key = [5, 6, 7, 8, 9].find((k) => !items.some((x) => x.key === k)) || 5;
+  items.push({ ...BIG_SHIELD, name: "New item", amount: 2, secs: 3, key });
+  itemsDirty = true; renderItems();
+});
+$("#saveItems").addEventListener("click", async () => {
+  if (items.some((x) => !x.name.trim())) { toast("Give every item a name.", true); return; }
+  if (new Set(items.map((x) => x.key)).size < items.length) { toast("Two items use the same key.", true); return; }
+  const text = "# name | effect | amount | seconds | start with | carry | key | at buy stations\n" +
+    items.map((x) => [x.name.trim(), x.fx, x.amount, x.secs, x.start, x.most, x.key, x.found ? "yes" : "no"].join(" | ")).join("\n") + "\n";
+  try { await call("writeMod", { path: ITEM_FILE, text }); itemsDirty = false; toast("Items saved. They count from the next match you host."); } catch (e) { /* call() showed it */ }
+});
 async function refresh() {
   try { data.state = await host.call("state"); } catch (e) { toast(e.message, true); return; }
   renderState();
@@ -249,6 +364,14 @@ async function refresh() {
     await loadData();
     const tm = await host.call("readMod", { path: "MatchReporter\\testmode.txt" }).catch(() => null);
     $("#testMode").checked = !!(tm && tm.trim() === "on");
+    const br = (await host.call("readMod", { path: BR_FILE }).catch(() => null)) || "";
+    document.querySelectorAll(".br-set").forEach((x) => { x.checked = !new RegExp("^\\s*" + x.dataset.br + "\\s*=\\s*off", "mi").test(br); });
+    if (!pickingKey) { bigKey = readBigKey(br); renderBigKey(); }
+    const fxText = await host.call("readMod", { path: FX_FILE }).catch(() => null);
+    if (document.activeElement !== $("#fxText") && !fxDirty) { $("#fxText").value = fxText || ""; ownEffects(fxText); }
+    const zc = ((await host.call("readMod", { path: ZONE_FILE }).catch(() => null)) || "").trim();
+    if (document.activeElement !== $("#zoneColor")) $("#zoneColor").value = /^#[0-9a-f]{6}$/i.test(zc) ? zc.toLowerCase() : ZONE_DEFAULT;
+    if (!itemsDirty) { items = parseItems(await host.call("readMod", { path: ITEM_FILE }).catch(() => null)); renderItems(); }
     const cfg = await host.call("readMod", { path: "OXDiscord\\config.txt" }).catch(() => null);
     const m = cfg && cfg.match(/^\s*webhook_url\s*=\s*(\S*)/m);
     $("#webhook").value = m ? m[1] : "";
@@ -377,10 +500,27 @@ $("#patchVanilla").addEventListener("click", async () => { try { data.state = aw
 $("#patchAck").addEventListener("click", async () => { try { data.state = await call("game.ack"); renderState(); } catch (e) { /* toast shown */ } });
 host.on("crash", () => refresh());
 $("#openData").addEventListener("click", () => call("openFolder", { which: "data" }));
+$("#openMusic").addEventListener("click", () => call("openFolder", { which: "music" }));
 $("#browseGame").addEventListener("click", async () => { data.state = await call("browseGame"); refresh(); });
 $("#pickHero").addEventListener("click", async () => { const r = await call("hero.pick"); if (r !== null) { setHero(r); toast("Hero art set."); } });
 $("#clearHero").addEventListener("click", async () => { await call("hero.clear"); setHero("hero.png"); });
 $("#afterLaunch").addEventListener("change", (e) => call("setSetting", { key: "afterLaunch", value: e.target.value }));
+$("#zoneColor").addEventListener("change", async () => {
+  try { await call("writeMod", { path: ZONE_FILE, text: $("#zoneColor").value + "\n" }); toast("Zone color saved."); } catch (e) { /* call() showed it */ }
+});
+$("#zoneColorReset").addEventListener("click", async () => {
+  try { await call("writeMod", { path: ZONE_FILE, text: "\n" }); $("#zoneColor").value = ZONE_DEFAULT; toast("Zone color is purple again."); } catch (e) { /* call() showed it */ }
+});
+$("#fxText").addEventListener("input", () => { fxDirty = true; });
+$("#saveFx").addEventListener("click", async () => {
+  const text = $("#fxText").value.replace(/\r/g, "").trim() + "\n";
+  try { await call("writeMod", { path: FX_FILE, text }); fxDirty = false; ownEffects(text); renderItems(); toast("Effects saved. Pick them under \"What it does\"."); } catch (e) { /* call() showed it */ }
+});
+$("#openItems").addEventListener("click", () => call("openFolder", { which: "items" }));
+document.querySelectorAll(".br-set").forEach((x) => x.addEventListener("change", async () => {
+  try { await call("writeMod", { path: BR_FILE, text: brText() }); toast("Saved. Counts from the next match you host."); }
+  catch (e) { x.checked = !x.checked; }
+}));
 $("#testMode").addEventListener("change", async (e) => {
   try { await call("writeMod", { path: "MatchReporter\\testmode.txt", text: e.target.checked ? "on" : "off" }); toast("Test mode " + (e.target.checked ? "on" : "off") + ". Applies next game start."); }
   catch (err) { e.target.checked = !e.target.checked; }

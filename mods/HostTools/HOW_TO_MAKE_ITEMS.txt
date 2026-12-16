@@ -1,0 +1,72 @@
+HOW TO MAKE YOUR OWN BATTLE ROYALE ITEMS
+=========================================
+Items work in Battle Royale matches you HOST on Onslaught maps. Only the host needs these files.
+You can do everything on the launcher's BR page, or edit the files in this folder with Notepad.
+
+This folder:  Splitgate 2\PortalWars2\Binaries\Win64\ue4ss\Mods\HostTools
+
+  items.txt           your items (up to 5)
+  effects.txt         new things an item can do
+  custom_items.lua    your own code, if you want to write some
+  effects_found.txt   names from the game, made by typing !effects in a match
+
+Changes count from the next match. The game may stay open.
+
+
+1. ITEMS.TXT - one item per line
+--------------------------------
+  name | effect | amount | seconds to use | start with | most you carry | key | at buy stations
+
+  Big Shield | shield | 8 | 3 | 1 | 2 | 5 | yes
+
+  effect can be:
+    shield   fills the shield      amount = pieces, 8 is all of it
+    heal     heals                 amount = healing pulses
+    speed    runs faster           amount = seconds
+    damage   extra damage          amount = seconds
+    or any name from effects.txt
+  key: 5 to 9, for the host. Everyone else types  !use big shield
+       Your own Big Shield key (launcher, Battle Royale page) replaces it for you only.
+
+
+2. EFFECTS.TXT - use something from the game
+--------------------------------------------
+  name | effect or ability | path | times or seconds
+
+  timewarp | effect | /MOD_Hangman/Events/TimeBubble/GE_ZoneEvent_TimeBubble.GE_ZoneEvent_TimeBubble_C | seconds
+
+  Step 1: in a match you host, type  !effects  in chat. Open effects_found.txt here.
+  Step 2: pick a line. GE_ names are effects, GA_ names are abilities.
+  Step 3: add your own line to effects.txt like the one above.
+  Step 4: use that name in items.txt:
+          Time Bomb | timewarp | 10 | 2 | 1 | 2 | 6 | no
+
+  times   = applied as often as the item's amount says
+  seconds = on for that many seconds, then taken off (effects only)
+
+  Not every effect does something useful on its own. Test it with bots first.
+
+
+3. CUSTOM_ITEMS.LUA - write your own code
+-----------------------------------------
+  Step 1: open custom_items.lua and copy the SuperJump example. Keep it above "return Items":
+
+          function Items.Boost(player, pawn, amount, OX)
+              pawn:LaunchCharacter({ X = 0, Y = 0, Z = amount }, false, true)
+              return true
+          end
+
+  Step 2: add this line to effects.txt:
+          boost | code | Boost | times
+  Step 3: add this line to items.txt:
+          Jump Pack | boost | 1500 | 1 | 2 | 3 | 7 | yes
+
+  player = who used it, pawn = their character, amount = the number from items.txt.
+  "return false" means it didn't work, and the player keeps the item.
+  Only run code you wrote or trust.
+
+
+IF IT DOESN'T WORK
+------------------
+  Open UE4SS.log in the ue4ss folder (two folders up) and search for  items:  or  effects.txt
+  It says which line is wrong and why.

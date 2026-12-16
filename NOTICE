@@ -17,6 +17,9 @@ Third-party components:
   tools/ue4ss_gcfix patches UE4SS.dll to add a missing null check.
 - Some engine/game setting names in mods/PerfBoost/br.txt were found in Splitgate Reborn v2.0.0
   HostPerformance (https://github.com/Splitgate-Architects/Splitgate-Mods).
+- The !pause, !team, !swap and !kd chat commands in mods/HostTools and mods/MatchReporter follow ideas from Splitgate Reborn (same project and license as below).
+- mods/OXMusic (oxmusic.dll, source in tools/native/oxmusic.cpp) is adapted from BetterMusic in Splitgate Reborn
+  (same project and license as below).
 - The player spawning steps in mods/HostTools (Battle Royale on Onslaught maps) follow LobbyHost/spawner.lua in
   Splitgate Reborn (https://github.com/Splitgate-Architects/Splitgate-Mods, MIT, Copyright (c) 2026 Daniel Klingel):
 

@@ -1,0 +1,33 @@
+# Songs that never play in lobby music. One per line: words from the title, or a YouTube link.
+# A line matches whole words in a title or in what somebody types. Lines starting with # are notes.
+earrape
+ear rape
+earape
+ear destroyer
+ear bleeding
+loudest sound
+loudest video
+extremely loud
+bass boosted to death
+high pitched noise
+high pitch sound
+mosquito tone
+dog whistle
+hz tone
+tinnitus sound
+air raid siren
+jumpscare
+jump scare
+moaning
+moaning sounds
+moan sound
+orgasm
+hentai
+porn
+nsfw
+sex sounds
+fart sounds
+nazi
+hitler
+racist
+n word

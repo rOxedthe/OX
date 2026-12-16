@@ -35,7 +35,7 @@ namespace OXLauncher
 
     public partial class MainForm : Form
     {
-        public const string Version = "0.3.11";
+        public const string Version = "0.3.12";
         const string GameExe = "PortalWars2-Win64-Shipping";
         const string SteamAppId = "2918300";
 
@@ -45,6 +45,7 @@ namespace OXLauncher
         readonly string dataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "OXLauncher");
         Dictionary<string, object> settings = new Dictionary<string, object>();
         Timer poll = new Timer { Interval = 2000 };
+        Timer music = new Timer { Interval = 500 };
         bool lastRunning;
         bool busy;
 
@@ -101,7 +102,9 @@ namespace OXLauncher
             try
             {
                 Directory.CreateDirectory(dataDir);
-                var env = await CoreWebView2Environment.CreateAsync(null, Path.Combine(dataDir, "WebView2"));
+                // songs a friend queues start without a click here, and keep going while the window is minimized
+                var opts = new CoreWebView2EnvironmentOptions("--autoplay-policy=no-user-gesture-required --disable-background-timer-throttling --disable-renderer-backgrounding --disable-features=CalculateNativeWinOcclusion");
+                var env = await CoreWebView2Environment.CreateAsync(null, Path.Combine(dataDir, "WebView2"), opts);
                 await web.EnsureCoreWebView2Async(env);
             }
             catch (Exception ex)
@@ -124,11 +127,83 @@ namespace OXLauncher
             core.Navigate("https://ox.launcher/index.html");
             lastRunning = GameRunning();
             poll.Start();
+            music.Tick += (s, e) => { try { MusicTick(); } catch { } };
+            music.Start();
+        }
+
+        // ---------------------------------------------------------------- lobby music
+        // OXMusic (in the game) writes yt.txt "seq|video|volume|started"; the page plays it in YouTube's own player and reports back.
+        string musicLast = "", musicState = "0|idle|";
+        DateTime musicBeat = DateTime.MinValue;
+        void MusicTick()
+        {
+            string mods = ModsDir, now = "";
+            string dir = mods == null ? null : Path.Combine(mods, @"OXMusic\_runtime");
+            if (lastRunning && dir != null && Directory.Exists(Path.Combine(mods, "OXMusic")))
+            {
+                Directory.CreateDirectory(dir);
+                string f = Path.Combine(dir, "yt.txt");
+                if (File.Exists(f) && (DateTime.UtcNow - File.GetLastWriteTimeUtc(f)).TotalHours < 2)
+                    using (var fs = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                    using (var sr = new StreamReader(fs)) now = sr.ReadToEnd().Trim();
+                if ((DateTime.UtcNow - musicBeat).TotalSeconds >= 2) WriteMusicState(dir);
+            }
+            if (now != musicLast) { musicLast = now; Emit("yt", now); }
+        }
+        void WriteMusicState(string dir)
+        {
+            musicBeat = DateTime.UtcNow;
+            File.WriteAllText(Path.Combine(dir, "yt_status.txt"), DateTimeOffset.UtcNow.ToUnixTimeSeconds() + "|" + musicState);
+        }
+        // "!play song name": YouTube's normal search page, opened once per typed name. Returns the first videos of 1 to 15 minutes;
+        // the page plays the first one that may be shown outside YouTube.
+        void FindVideos(object id, string q)
+        {
+            q = (q ?? "").Trim();
+            if (q.Length < 2) { Reply(id, true, new string[0], null); return; }
+            if (q.Length > 100) q = q.Substring(0, 100);
+            Task.Run(() =>
+            {
+                try
+                {
+                    System.Net.ServicePointManager.SecurityProtocol |= System.Net.SecurityProtocolType.Tls12;
+                    string html;
+                    using (var wc = new System.Net.WebClient { Encoding = Encoding.UTF8 })
+                    {
+                        wc.Headers["Accept-Language"] = "en-US,en";
+                        wc.Headers["Cookie"] = "SOCS=CAI";
+                        html = wc.DownloadString("https://www.youtube.com/results?hl=en&gl=US&search_query=" + Uri.EscapeDataString(q));
+                    }
+                    Reply(id, true, VideosIn(html), null);
+                }
+                catch (Exception ex) { Reply(id, false, null, "YouTube search failed: " + ex.Message); }
+            });
+        }
+        static string[] VideosIn(string html)
+        {
+            var found = new List<string>();
+            var parts = html.Split(new[] { "\"videoRenderer\":{\"videoId\":\"" }, StringSplitOptions.None);
+            for (int i = 1; i < parts.Length && found.Count < 5; i++)
+            {
+                var v = Regex.Match(parts[i], "^([A-Za-z0-9_-]{11})\"");
+                var t = Regex.Match(parts[i], "\"lengthText\":\\{.{0,200}?\"simpleText\":\"(\\d+):(\\d\\d)\"");        // no length = live, h:mm:ss = too long
+                if (!v.Success || !t.Success || found.Contains(v.Groups[1].Value)) continue;
+                int s = int.Parse(t.Groups[1].Value) * 60 + int.Parse(t.Groups[2].Value);
+                if (s >= 60 && s <= 900) found.Add(v.Groups[1].Value);
+            }
+            return found.ToArray();
+        }
+        object MusicState(string s)
+        {
+            musicState = (s ?? "").Replace("\r", " ").Replace("\n", " ");
+            musicBeat = DateTime.MinValue;       // written at the next tick
+            return null;
         }
 
         // ---------------------------------------------------------------- messaging
         void OnMessage(object sender, CoreWebView2WebMessageReceivedEventArgs e)
         {
+            if (!(e.Source ?? "").StartsWith("https://ox.launcher/", StringComparison.OrdinalIgnoreCase)) return;   // our own page only
             if (!e.Source.StartsWith("https://ox.launcher/")) return;
             Dictionary<string, object> msg;
             try { msg = json.Deserialize<Dictionary<string, object>>(e.WebMessageAsJson); } catch { return; }
@@ -175,6 +250,8 @@ namespace OXLauncher
                 case "setMod": SetModEnabled(Str(a, "name"), Str(a, "on") == "True"); return State();
                 case "install": RunInstall(id); return new NoReply();
                 case "launch": return Launch();
+                case "yt.find": FindVideos(id, Str(a, "q")); return new NoReply();
+                case "yt.status": return MusicState(Str(a, "state"));
                 case "openFolder": return OpenFolder(Str(a, "which"));
                 case "openUrl": OpenUrl(Str(a, "url")); return null;
                 case "browseGame": return BrowseGame();
@@ -361,11 +438,15 @@ namespace OXLauncher
             return Directory.GetFiles(p).Select(Path.GetFileName).OrderBy(x => x).ToArray();
         }
         // Writes are limited to a few config files the page edits.
-        static readonly string[] Writable = { @"OXDiscord\config.txt", @"MatchReporter\testmode.txt" };
+        static readonly string[] Writable = { @"OXDiscord\config.txt", @"MatchReporter\testmode.txt", BrSettings, BrItems, BrEffects, ZoneColor, BannedSongs };
+        const string BrEffects = @"HostTools\effects.txt", ZoneColor = @"HostTools\zonecolor.txt", BannedSongs = @"OXMusic\banned_songs.txt";
+        static readonly string[] WritableInGame = { BrSettings, BrItems, BrEffects, ZoneColor, BannedSongs };
+        const string BrItems = @"HostTools\items.txt";
+        const string BrSettings = @"HostTools\brsettings.txt";      // the mod reads it when a match begins, so it may change while the game runs
         void WriteModFile(string rel, string text)
         {
             if (!Writable.Contains(rel, StringComparer.OrdinalIgnoreCase)) throw new Exception("Not writable from the launcher.");
-            if (GameRunning()) throw new Exception("Close Splitgate 2 first.");
+            if (!WritableInGame.Contains(rel, StringComparer.OrdinalIgnoreCase) && GameRunning()) throw new Exception("Close Splitgate 2 first.");
             File.WriteAllText(SafeModPath(rel), text);
         }
 
@@ -423,6 +504,12 @@ namespace OXLauncher
             else if (which == "mods") p = ModsDir;
             else if (which == "matches") p = ModsDir == null ? null : Path.Combine(ModsDir, @"MatchReporter\matches");
             else if (which == "data") p = dataDir;
+            else if (which == "items") p = ModsDir == null ? null : Path.Combine(ModsDir, "HostTools");
+            else if (which == "music")          // the songs OXMusic plays
+            {
+                p = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyMusic), "OX");
+                Directory.CreateDirectory(p);
+            }
             else if (which == "crashes") p = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"PortalWars2\.sentry-native\reports");
             if (p == null || !Directory.Exists(p)) throw new Exception("Folder not found.");
             Process.Start("explorer.exe", "\"" + p + "\"");
@@ -464,7 +551,7 @@ namespace OXLauncher
             try { return File.ReadAllText(path).IndexOf("1047.cosmetics.3p.ShadowsMode", StringComparison.Ordinal) < 0; }
             catch { return false; }
         }
-        static readonly string[] KeepIfPresent = { "custom.txt", "abilities.txt", "rewards.txt", "perf.txt", "br.txt", "hostmode.txt", "tier1.txt", "tier2.txt", "mappass.txt", "hud.txt", "banlist.txt", "config.txt" };
+        static readonly string[] KeepIfPresent = { "banned_songs.txt", "effects.txt", "custom_items.lua", "custom.txt", "abilities.txt", "rewards.txt", "perf.txt", "br.txt", "hostmode.txt", "tier1.txt", "tier2.txt", "mappass.txt", "hud.txt", "banlist.txt", "config.txt" };
 
         void RunInstall(object id)
         {

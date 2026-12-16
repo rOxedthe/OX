@@ -132,6 +132,36 @@ local function IsBR(world, map)
     return w:find("hangman", 1, true) ~= nil or m:find("royale", 1, true) ~= nil or m:find("hangman", 1, true) ~= nil
 end
 
+-- BR ON ONSLAUGHT MAPS (2026-12-16): the world name says nothing there (MultiTeam_*), so such a match counted as a team match without
+-- scores: everyone "#1", everyone got win XP. The BR round component on the game state is the sign (HostTools uses the same one).
+local function IsZoneBR(gs)
+    local yes = false
+    pcall(function()
+        local cls = StaticFindObject("/Script/PortalWarsHangman.PortalWarsHangmanSequenceComponent")
+        if OX.Valid(cls) then yes = OX.Valid(gs:GetComponentByClass(cls)) end
+    end)
+    return yes
+end
+
+-- Places there: the squad that was alive last is first; the game's own score only splits a tie. Nobody is first in a match that stopped
+-- early (several squads still alive) or with one squad. Returns the units in order and whether somebody really won.
+local function ZonePlaces(units, scores)
+    local function better(a, b)
+        if a.score ~= b.score then return a.score > b.score end
+        return (tonumber(scores[a.key]) or 0) > (tonumber(scores[b.key]) or 0)
+    end
+    table.sort(units, better)
+    local place = 0
+    for i, u in ipairs(units) do
+        if i == 1 or better(units[i - 1], u) then place = i end
+        u.place = place
+    end
+    local tied = 0
+    for _, u in ipairs(units) do if u.place == 1 then tied = tied + 1 end end
+    if tied > 1 then for _, u in ipairs(units) do if u.place == 1 then u.place = tied end end end
+    return units, #units > 1 and tied == 1
+end
+
 -- Alive = has a pawn whose health component isn't in a death state.
 local function IsAlive(ps)
     if not SAFE.alive then return false end
@@ -288,7 +318,7 @@ local function Snapshot(gs, useCache)
     local lastAlive = {}
     if M and M.team_last_alive then for t, v in pairs(M.team_last_alive) do lastAlive[t] = v end end
     return {
-        map = map, world = world, br = IsBR(world, map), experience = tag, match_state = ms, host = OX.IsHost(gs),
+        map = map, world = world, br = IsBR(world, map), zbr = M ~= nil and M.zbr == true, experience = tag, match_state = ms, host = OX.IsHost(gs),
         players = players, team_scores = teams, player_scores = pscores,
         place_by_team = placeTeam, place_by_player = placePlayer, team_last_alive = lastAlive,
     }
@@ -305,6 +335,7 @@ local LADDER_NAME = { br = "BR", team = "Team", ffa = "FFA" }
 local function LadderOf(s)
     if not s then return nil end
     if s.br then return "br" end
+    if s.zbr then return nil end                           -- Onslaught-map BR: places and XP, no RP yet (owner's decision)
     if next(s.team_scores or {}) ~= nil then return "team" end
     if next(s.player_scores or {}) ~= nil then return "ffa" end
     return nil
@@ -323,6 +354,8 @@ local function Placements(s)
     -- FFA (2026-12-15): the game scores PLAYERS there. "Team" numbers mean nothing (late joiners all sit on team 0).
     local ladder = LadderOf(s)
     if ladder == "ffa" then isTeams = false end
+    -- 2026-12-16 BUG: with one player per team (1v1, four solo squads) the team score was ignored and everyone was "#1".
+    if ladder == "team" then isTeams = #teamList > 1 end
 
     local units = {}
     if s.br then
@@ -345,6 +378,14 @@ local function Placements(s)
             if i == 1 or u.score < units[i - 1].score then place = i end
             u.place = (haveOfficial and u.official) or place
         end
+        return units, true
+    elseif s.zbr then
+        for _, t in ipairs(teamList) do
+            table.insert(units, { key = t, members = byTeam[t], score = s.team_last_alive[t] or 0 })
+        end
+        local won
+        units, won = ZonePlaces(units, s.team_scores or {})
+        s.nowin = not won
         return units, true
     elseif isTeams then
         for _, t in ipairs(teamList) do
@@ -802,7 +843,8 @@ local function FinishBody(reason)
     local ladder = LadderOf(s)
     if not s.br and (RANKED_BR_ONLY or not ladder) then
         units, isTeams = Placements(s)
-        Log("Not rated: the game gave no final score (world " .. tostring(s.world) .. ").")
+        Log(s.zbr and "Not rated: Battle Royale on an Onslaught map gives places and XP, no RP." or
+            "Not rated: the game gave no final score (world " .. tostring(s.world) .. ").")
     elseif not s.br then
         for _, p in ipairs(s.players) do
             local r = Ratings[RKey(p)]
@@ -863,7 +905,9 @@ local function FinishBody(reason)
         local names = {}
         for _, p in ipairs(top.members) do table.insert(names, p.name) end
         local who = table.concat(names, " + ")
-        if s.br then
+        if s.zbr and s.nowin then
+            summary = string.format("BR on %s ended without a winner (%d squads)", s.map, #units)
+        elseif s.br or s.zbr then
             summary = string.format("%s won BR on %s (%d squads)", who, s.map, #units)
         elseif isTeams then
             summary = string.format("%s won on %s (%s pts)", who, s.map, tostring(top.score))
@@ -903,7 +947,7 @@ local function FinishBody(reason)
                     local xk = p.kills or 0
                     if TEST then xk = (M and M.kd and M.kd[p.name] and M.kd[p.name].k) or 0 end
                     ev:write(string.format("%d | %s | %s | %d | %d | %d | %d | %s | %s | %d" .. string.char(10), ended, mid, p.name,
-                        placeOf[p.name], fieldSize, xk, p.deaths or 0, placeOf[p.name] == 1 and "1" or "0",
+                        placeOf[p.name], fieldSize, xk, p.deaths or 0, placeOf[p.name] == 1 and not s.nowin and "1" or "0",
                         s.br and "1" or "0", duration))
                 end
             end
@@ -1061,6 +1105,7 @@ local function Tick()
             M.started = os.time()
             Log("Match started on " .. MapName(gs))
         end
+        if M.zbr == nil or (not M.zbr and (M.ticks or 0) < 15) then M.zbr = not IsBR(WorldName(gs), MapName(gs)) and IsZoneBR(gs) end
         M.kd = M.kd or {}; M.alive = M.alive or {}; M.hc = M.hc or {}
         -- PERF (2026-11-29): one pass over the players per tick. Name / bot / team are read
         -- once per match per player (team refreshed every ~20 s) instead of 3x per tick.
@@ -1285,13 +1330,24 @@ local function OnCommand(text, sender, isLocal)
             or "Test mode off: real ranked again")
         return
     end
-    if cmd ~= "top" and cmd ~= "rank" and cmd ~= "last" then return end
+    if cmd ~= "top" and cmd ~= "rank" and cmd ~= "last" and cmd ~= "kd" then return end
     -- Only the host answers (so there is one reply), and not more than once per 2s.
     if not OX.IsHost() and not isLocal then return end
     if os.time() - LastCmdTime < 2 then return end
     LastCmdTime = os.time()
 
     if cmd == "last" then Say(Last or "No match recorded yet this session.") return end
+
+    if cmd == "kd" then                                      -- 2026-12-16: !kd = your own numbers, !kd <player> = theirs
+        local list = {}
+        for _, ps in ipairs(OX.PlayerStates(OX.GetGameState())) do table.insert(list, { ps = ps, name = OX.PSName(ps) }) end
+        local p, err = OX.Resolve(list, OX.Trim(rest) ~= "" and rest or sender)
+        if not p then Say(#list == 0 and "!kd works in a match." or err) return end
+        local st = ReadStats(p.ps) or {}
+        local function n(k) return math.floor(tonumber(st["GameStats.Player." .. k]) or 0) end
+        Say(string.format("%s: %d kills, %d deaths, %d assists, K/D %.2f, %d damage", p.name, n("Kills"), n("Deaths"), n("Assists"), n("Kills") / math.max(1, n("Deaths")), n("Damage")))
+        return
+    end
 
     -- "!top team", "!rank ffa Name"; without a word: the board of the mode being played
     local word, after = OX.Lower(rest):match("^(%a+)"), rest:match("^%s*%a+%s*(.*)$") or ""

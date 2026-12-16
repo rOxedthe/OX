@@ -749,7 +749,10 @@ local function DirectChatPoller(handler)
         seen[key] = true
         if first then return end
         if msg:sub(1, 1) == "/" then msg = "!" .. msg:sub(2) end
+        if msg:find("The zone will close on this map", 1, true) then msg = "!oxzone ring" end      -- the host's wall is up
         if msg:sub(1, 1) == "!" then
+            msg = msg:gsub("^!%W+", "!")          -- "!@start", "!!start", "! start" (2026-12-16)
+            print("[OXCommon] chat command seen: " .. msg .. string.char(10))
             local isLocal = OX.Bool(OX.Prop(e, "bSenderIsLocalPlayer"))
             local sender = OX.Str(OX.Prop(e, "SenderPlayerName"))
             local ok, err = pcall(handler, msg, sender, isLocal)
