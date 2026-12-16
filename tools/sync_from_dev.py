@@ -11,9 +11,9 @@ DEV = os.path.expanduser("~/splitgate-mod")
 GAME_MODS = r"C:\Program Files (x86)\Steam\steamapps\common\Splitgate 2\PortalWars2\Binaries\Win64\ue4ss\Mods"
 
 MODS = ["HostTools", "MatchReporter", "PerfBoost", "LeaderboardUI", "OXPass", "OXComp", "OXQueue", "OXDiscord",
-        "OXFactions", "OXSkins"]
+        "OXFactions", "OXSkins", "OXCustom", "OXShieldWatch"]
 EXTRA = {   # shipped non-code files per mod (relative to the mod folder)
-    "HostTools": ["README.txt"],
+    "HostTools": ["README.txt", "oxnative.dll"],   # dll: our native fixes, source in ~/splitgate-mod/native
     "LeaderboardUI": ["hud.txt", "art/"],
     "PerfBoost": ["*.txt"],
     "OXDiscord": ["sender.ps1"],
@@ -50,10 +50,12 @@ for m in MODS:
                     cp(full, os.path.join(dst_root, m, os.path.relpath(full, src))); n += 1
         elif e.startswith("*"):
             for f in os.listdir(src):
-                if f.endswith(e[1:]):
+                if f.endswith(e[1:]) and not f.startswith("ab_"):      # ab_*.txt = our own FPS tests
                     cp(os.path.join(src, f), os.path.join(dst_root, m, f)); n += 1
         else:
             cp(os.path.join(src, e), os.path.join(dst_root, m, e)); n += 1
+# OXQueue v3 needs OXBrain and a deployed server (not shipped yet): players keep the v1 queue, with the menu crash fix
+cp(os.path.join(DEV, "mods", "OXQueue", "release", "main.lua"), os.path.join(dst_root, "OXQueue", "Scripts", "main.lua"))
 cp(os.path.join(DEV, "mods", "shared", "OXCommon", "OXCommon.lua"), os.path.join(dst_root, "shared", "OXCommon", "OXCommon.lua")); n += 1
 # the reward track lives in the game folder (edited there); ship the current one
 cp(os.path.join(GAME_MODS, "OXPass", "rewards.txt"), os.path.join(dst_root, "OXPass", "rewards.txt")); n += 1
@@ -108,4 +110,7 @@ for sub in ["ue4ss_gcfix"]:
     d = os.path.join(REPO, "tools", sub)
     if os.path.isdir(d): shutil.rmtree(d)
     shutil.copytree(os.path.join(DEV, "tools", sub), d)
+os.makedirs(os.path.join(REPO, "tools", "native"), exist_ok=True)      # source of HostTools/oxnative.dll
+for f in ("oxnative.cpp", "test_native.cpp"):
+    shutil.copy2(os.path.join(DEV, "native", f), os.path.join(REPO, "tools", "native", f))
 print("synced", n, "mod files into", dst_root)

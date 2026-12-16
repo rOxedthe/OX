@@ -25,7 +25,7 @@ local K = 32
 local INCLUDE_BOTS = false      -- bots never get a leaderboard row
 local MIN_MATCH_SECONDS = 30
 local MIN_PARTICIPANTS = 2
-local RANKED_BR_ONLY = true     -- only battle royale matches change ratings
+local RANKED_BR_ONLY = false    -- true = only battle royale matches change ratings (2026-12-15: every mode has a ladder)
 
 -- Ranked BR v2 (2026-11-29). Final change = placement Elo + kill points.
 local PROVISIONAL_MATCHES = 0   -- (Elo leftover; RP v3 has no provisional phase)
@@ -299,6 +299,17 @@ end
 --------------------------------------------------------------------------------
 local SPECTATOR_TEAMS = { [254] = true, [255] = true }   -- 254 seen for a spectating host
 
+-- LADDERS (2026-12-15): every mode is ranked, each on its own board: br | team (arena, rounds) | ffa.
+-- Told apart by the game's own final scores: teams hold scores = team mode, players hold them = FFA.
+local LADDER_NAME = { br = "BR", team = "Team", ffa = "FFA" }
+local function LadderOf(s)
+    if not s then return nil end
+    if s.br then return "br" end
+    if next(s.team_scores or {}) ~= nil then return "team" end
+    if next(s.player_scores or {}) ~= nil then return "ffa" end
+    return nil
+end
+
 local function Placements(s)
     local byTeam, teamList = {}, {}
     for _, p in ipairs(s.players) do
@@ -309,6 +320,9 @@ local function Placements(s)
         ::continue::
     end
     local isTeams = #teamList > 1 and #teamList < #s.players
+    -- FFA (2026-12-15): the game scores PLAYERS there. "Team" numbers mean nothing (late joiners all sit on team 0).
+    local ladder = LadderOf(s)
+    if ladder == "ffa" then isTeams = false end
 
     local units = {}
     if s.br then
@@ -335,15 +349,24 @@ local function Placements(s)
     elseif isTeams then
         for _, t in ipairs(teamList) do
             local score = s.team_scores[t]
-            if score == nil then  -- fall back to team kills
+            -- 2026-12-15 BUG: the game leaves a team with 0 rounds out of its score list; its KILLS were used instead, so a
+            -- 3-0 winner was recorded as losing "16 to 3". With any official score present, missing = 0.
+            if score == nil and ladder == "team" then score = 0 end
+            if score == nil then  -- no official scores at all: fall back to team kills
                 score = 0
                 for _, p in ipairs(byTeam[t]) do score = score + (p.score or p.kills or 0) end
             end
             table.insert(units, { key = t, score = score, members = byTeam[t] })
         end
     else
+        -- the winner holds the official score; everyone else by the game's own points, then kills
         for _, p in ipairs(s.players) do
-            table.insert(units, { key = p.name, score = p.score or p.kills or 0, members = { p } })
+            if not (ladder == "ffa" and SPECTATOR_TEAMS[p.team]) then
+                local pts = p.stats and tonumber(p.stats["GameStats.Player.Score"]) or 0
+                local score = p.score or p.kills or 0
+                if ladder == "ffa" then score = (p.score or 0) * 1e9 + pts * 1000 + (p.kills or 0) end
+                table.insert(units, { key = p.name, score = score, members = { p } })
+            end
         end
     end
     table.sort(units, function(a, b) return a.score > b.score end)
@@ -578,6 +601,99 @@ local function UpdateRatings(s)
 end
 
 --------------------------------------------------------------------------------
+-- TEAM + FFA RP (2026-12-15). Same tiers, divisions, entry costs and promotion protection as BR. Keep in step with
+-- applyLadder() in brain/src/ranked.js (the shared leaderboard computes it there; this is the local copy).
+--------------------------------------------------------------------------------
+local DUEL_RP = { 60, 0 }                 -- two teams: winner, loser
+local DRAW_RP = 20
+local FIELD_RP = { 75, 50, 35 }           -- three or more teams / FFA: 1st..3rd; rest of the top half 20; last 0
+local FIELD_TOP_HALF = 20
+local LADDER_KILL_RP, LADDER_KILL_CAP = 2, 15
+local LADDER_MIN_HUMANS, LADDER_MIN_SECONDS = 4, 90
+
+local function Active(p)                  -- really played: an idle joiner is neither rated nor an opponent
+    if (p.kills or 0) + (p.deaths or 0) + (p.kills_incl_bots or 0) + (p.deaths_incl_bots or 0) > 0 then return true end
+    return (p.stats and tonumber(p.stats["GameStats.Player.Damage"]) or 0) > 0
+end
+
+local function UpdateLadder(s, duration, reason)
+    local all, isTeams = Placements(s)
+    local function no(why) Log("Not rated: " .. why) return all, isTeams, nil, nil end
+    if reason == "left_match" or not tostring(s.experience):find("PostGame", 1, true) then return no("the match didn't finish.") end
+    if duration < LADDER_MIN_SECONDS then return no("match lasted " .. duration .. "s (< " .. LADDER_MIN_SECONDS .. "s).") end
+    local units, humans = {}, 0
+    for _, u in ipairs(all) do
+        local m = {}
+        for _, p in ipairs(u.members) do if (INCLUDE_BOTS or not p.bot) and Active(p) then table.insert(m, p) end end
+        if #m > 0 then table.insert(units, { key = u.key, score = u.score, place = u.place, members = m }); humans = humans + #m end
+    end
+    if humans < (TEST and 2 or LADDER_MIN_HUMANS) or #units < 2 then
+        return no("needs " .. LADDER_MIN_HUMANS .. " active real players on at least 2 sides (had " .. humans .. ").")
+    end
+    local n = #units
+    local hp = 0
+    for i, u in ipairs(units) do
+        if i == 1 or u.place ~= units[i - 1].place then hp = i end
+        u.hplace = hp
+    end
+    local draw = n == 2 and units[1].hplace == units[2].hplace
+    local function placeRP(h)
+        if draw then return DRAW_RP end
+        if n == 2 then return DUEL_RP[h] or 0 end
+        if h == n then return 0 end
+        return FIELD_RP[h] or (h <= math.ceil(n / 2) and FIELD_TOP_HALF or 0)
+    end
+    local changes, breakdown = {}, {}
+    Sorted()
+    for _, u in ipairs(units) do
+        for _, p in ipairs(u.members) do
+            local k = RKey(p)
+            local r = Ratings[k] or { key = k, rating = START_RATING, matches = 0, wins = 0, losses = 0, draws = 0, kills = 0,
+                                      deaths = 0, peak = START_RATING, streak = 0, best_streak = 0, top3 = 0 }
+            Ratings[k] = r
+            r.name, r.bot = p.name, p.bot
+            local old = r.rating
+            local entry = ENTRY_COST[GameRank(old, RankPos[k]) + 1] or 0
+            local place = placeRP(u.hplace)
+            local kc = math.min(LADDER_KILL_CAP, p.kills or 0)
+            local kills = kc * LADDER_KILL_RP
+            local new, protected = math.max(0, old + place + kills - entry), false
+            if (r.protect or 0) > 0 then
+                if new < (r.floor or 0) then new = r.floor; protected = true end
+                r.protect = r.protect - 1
+            end
+            local oldTier, newTier = math.min(5, math.floor(old / RP_TIER)), math.min(5, math.floor(new / RP_TIER))
+            if newTier > oldTier then r.protect = PROTECT_MATCHES; r.floor = newTier * RP_TIER end
+            r.rating, r.peak = new, math.max(r.peak or new, new)
+            if n >= 4 and u.hplace <= 3 then r.top3 = (r.top3 or 0) + 1 end
+            r.matches, r.kills, r.deaths = r.matches + 1, r.kills + (p.kills or 0), r.deaths + (p.deaths or 0)
+            if draw then r.draws = (r.draws or 0) + 1
+            elseif u.hplace == 1 then
+                r.wins, r.streak = r.wins + 1, (r.streak or 0) + 1
+                r.best_streak = math.max(r.best_streak or 0, r.streak)
+            else r.losses, r.streak = r.losses + 1, 0 end
+            changes[p.name] = math.floor(new - old + 0.5)
+            breakdown[p.name] = { place = place, kills = kills, kc = kc, entry = entry, hplace = u.hplace, n = n, protected = protected }
+        end
+    end
+    SaveRatings()
+    return units, isTeams, changes, breakdown
+end
+
+-- Runs fn with another ladder's board loaded, then puts the BR board back (files: ratings-team.txt, ratings-ffa.txt).
+local function WithLadder(ladder, fn, ...)
+    if ladder ~= "team" and ladder ~= "ffa" then return fn(...) end
+    local keep = { RATINGS_PATH, BOARD_PATH, Ratings, RankPos }
+    local tail = "-" .. ladder .. (TEST and "-test" or "") .. ".txt"
+    RATINGS_PATH, BOARD_PATH, RankPos = MOD_DIR .. "ratings" .. tail, MOD_DIR .. "leaderboard" .. tail, {}
+    LoadRatings()
+    Sorted()
+    local ok, err = pcall(fn, ...)
+    RATINGS_PATH, BOARD_PATH, Ratings, RankPos = keep[1], keep[2], keep[3], keep[4]
+    if not ok then Log("ladder " .. ladder .. " ERROR: " .. tostring(err)) end
+end
+
+--------------------------------------------------------------------------------
 -- LIVE RP (2026-11-29): during a BR, project what this player would get if the match
 -- ended now, and write it to live.txt for the in-match HUD (LeaderboardUI draws it).
 --   live|<rp>|<pos>|<delta>|<hplace>|<n>|<kills>|<placeRP>|<killRP>|<entry>|<alive 0/1>|<rated 0/1>
@@ -675,7 +791,7 @@ local function NewMatch(gs)
           phases = {}, last_phase = "", snapshot = nil, team_last_alive = {} }
 end
 
-local function Finish(reason)
+local function FinishBody(reason)
     if not M or M.written or not M.snapshot or not M.was_in_progress then return end
     M.written = true
     local s = M.snapshot
@@ -683,9 +799,17 @@ local function Finish(reason)
     local duration = M.started and (ended - M.started) or 0
 
     local units, isTeams, changes, breakdown = nil, nil, nil, nil
-    if RANKED_BR_ONLY and not s.br then
+    local ladder = LadderOf(s)
+    if not s.br and (RANKED_BR_ONLY or not ladder) then
         units, isTeams = Placements(s)
-        Log("Not rated: not a battle royale match (world " .. tostring(s.world) .. ").")
+        Log("Not rated: the game gave no final score (world " .. tostring(s.world) .. ").")
+    elseif not s.br then
+        for _, p in ipairs(s.players) do
+            local r = Ratings[RKey(p)]
+            p.old_rating = r and r.rating or START_RATING
+            p.old_pos = r and RankPos[r.key] or nil
+        end
+        units, isTeams, changes, breakdown = UpdateLadder(s, duration, reason)
     elseif duration >= MIN_MATCH_SECONDS then
         for _, p in ipairs(s.players) do
             local r = Ratings[RKey(p)]
@@ -706,7 +830,7 @@ local function Finish(reason)
         format = 1, reason = reason,
         started = M.started and os.date("!%Y-%m-%dT%H:%M:%SZ", M.started) or nil,
         ended = os.date("!%Y-%m-%dT%H:%M:%SZ", ended), duration_s = duration,
-        map = s.map, world = s.world, battle_royale = s.br, experience = s.experience, final_match_state = s.match_state,
+        map = s.map, world = s.world, battle_royale = s.br, ladder = ladder, experience = s.experience, final_match_state = s.match_state,
         reporter_is_host = s.host, mode = isTeams and "teams" or "ffa", rated = changes ~= nil,
         placements = {}, team_scores = s.team_scores, player_scores = s.player_scores,
         players = s.players, phases = M.phases,
@@ -726,7 +850,7 @@ local function Finish(reason)
     else Log("ERROR: cannot write " .. path) end
     -- 2026-12-10: the match host also hands BR results to OXBrain, whose helper sends them to the shared
     -- leaderboard (the brain re-checks and computes RP itself; only PCs with a host key are accepted).
-    if s.host and s.br then
+    if s.host and ladder then
         local ob = io.open((MOD_DIR:gsub("MatchReporter\\?$", "")) .. "OXBrain\\outbox\\" ..
             os.date("%Y%m%d_%H%M%S", ended) .. "_" .. safeMap .. ".json", "w")
         if ob then ob:write(OX.Json(rec)); ob:close(); Log("Match queued for the OX brain") end
@@ -823,7 +947,7 @@ local function Finish(reason)
             local function clean(x) return (tostring(x or ""):gsub("[|%c]", "/")) end
             local winners = {}
             for _, u in ipairs(units) do if u.hplace == 1 then for _, m in ipairs(u.members) do table.insert(winners, m.name) end end end
-            ff:write(table.concat({ "match", ended, clean(s.map), #units, clean(table.concat(winners, " + ")), TEST and 1 or 0 }, "|") .. string.char(10))
+            ff:write(table.concat({ "match", ended, clean(s.map .. (s.br and "" or (" (" .. (LADDER_NAME[ladder] or "?") .. ")"))), #units, clean(table.concat(winners, " + ")), TEST and 1 or 0 }, "|") .. string.char(10))
             for _, p in ipairs(s.players) do
                 local r = Ratings[RKey(p)]
                 local b = breakdown and breakdown[p.name]
@@ -838,6 +962,8 @@ local function Finish(reason)
         end
     end
 end
+
+local function Finish(reason) return WithLadder(M and LadderOf(M.snapshot), FinishBody, reason) end
 
 -- OX Pass level + perks (latest title / badge) for the welcome line.
 local function PassPerks(name)
@@ -1124,6 +1250,7 @@ local function AdminCommand(cmd, rest, sender, isLocal)
     return true
 end
 
+local RankCommand
 local function OnCommand(text, sender, isLocal)
     local cmd, rest = text:match("^!(%a+)%s*(.*)$")
     if not cmd then return end
@@ -1166,13 +1293,22 @@ local function OnCommand(text, sender, isLocal)
 
     if cmd == "last" then Say(Last or "No match recorded yet this session.") return end
 
+    -- "!top team", "!rank ffa Name"; without a word: the board of the mode being played
+    local word, after = OX.Lower(rest):match("^(%a+)"), rest:match("^%s*%a+%s*(.*)$") or ""
+    local ladder = LADDER_NAME[word] and word or (M and LadderOf(M.snapshot)) or "br"
+    if LADDER_NAME[word] then rest = after end
+    WithLadder(ladder, RankCommand, cmd, rest, sender, ladder)
+end
+
+RankCommand = function(cmd, rest, sender, ladder)
+    local tag = ladder ~= "br" and ("[" .. LADDER_NAME[ladder] .. "] ") or ""
     local list = Sorted()
     if cmd == "top" then
         if #list == 0 then Say("Leaderboard is empty - finish a match first.") return end
         for i = 1, math.min(5, #list) do
             local r = list[i]
             local kd = r.deaths > 0 and r.kills / r.deaths or r.kills
-            Say(string.format("%d. %s %d RP %s (%dW-%dL, K/D %.2f)", i, r.name, math.floor(r.rating + 0.5), TierOf(r),
+            Say(tag .. string.format("%d. %s %d RP %s (%dW-%dL, K/D %.2f)", i, r.name, math.floor(r.rating + 0.5), TierOf(r),
                 r.wins, r.losses, kd))
         end
         return
@@ -1187,7 +1323,7 @@ local function OnCommand(text, sender, isLocal)
     if not hit then Say(err) return end
     local r = hit.r
     local kd = r.deaths > 0 and r.kills / r.deaths or r.kills
-    Say(string.format("%s: %d RP %s%s, #%d of %d, %dW-%dL, top3 %d, K/D %.2f (%dK %dD), peak %d, streak %d",
+    Say(tag .. string.format("%s: %d RP %s%s, #%d of %d, %dW-%dL, top3 %d, K/D %.2f (%dK %dD), peak %d, streak %d",
         r.name, math.floor(r.rating + 0.5), TierOf(r), (r.protect or 0) > 0 and (" (protected " .. r.protect .. ")") or "",
         hit.pos, #list, r.wins, r.losses, r.top3 or 0, kd, r.kills, r.deaths, math.floor((r.peak or r.rating) + 0.5),
         r.streak or 0))
@@ -1200,6 +1336,7 @@ local PollChat = OX.ChatPoller(OnCommand)
 --------------------------------------------------------------------------------
 LoadRatings()
 
+if OX.WatchLogins then OX.WatchLogins() end
 OX.GameLoop(POLL_MS, function()
     local ok, err = pcall(function()
         local t0 = os.clock()
@@ -1490,6 +1627,8 @@ end
 -- Scan-free path to the visible news card: SceneManager -> SBP_PlayTab_C.SBP_HomeScreen
 -- .NewsfeedWidget (WBP_Newsfeed_Small_C). Object scans froze/crashed the menu (05:19/05:21).
 local function HomeNewsfeed()
+    -- crash fix 2026-12-15: FindSceneOfClass null-reads while a match loads; main menu only (see LeaderboardUI)
+    if OX.InMenuNow and not OX.InMenuNow() then return nil end
     local pc = OX.LocalPC()
     local helpers = StaticFindObject("/Script/UI1047.Default__UI1047Helpers")
     -- FindSceneOfClass only sees top-level scenes, so go main menu -> its tab stack -> 'Play'.

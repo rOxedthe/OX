@@ -1,3 +1,0 @@
-# A/B: force animation updates onto worker threads, cloth on its own task thread
-a.ForceParallelAnimUpdate 1
-p.ClothPhysics.UseTaskThread 1

@@ -17,6 +17,27 @@ function OX.Logger(mod)
 end
 
 --------------------------------------------------------------------------------
+-- SHARED VALUES (2026-12-15): every mod runs in its own Lua state; UE4SS can pass small values between them. Used so ONE
+-- mod reads chat / checks the world and the rest just read the answer. Pattern from sg2_core.lua in Splitgate Reborn
+-- (github.com/Splitgate-Architects/Splitgate-Mods, MIT, (c) 2026 Daniel Klingel). Strings only.
+--------------------------------------------------------------------------------
+local SharedOK = nil
+function OX.ShGet(k)
+    local ok, v = pcall(function() return ModRef:GetSharedVariable(k) end)
+    if ok and type(v) == "string" then return v end
+    return nil
+end
+function OX.ShSet(k, v) return (pcall(function() ModRef:SetSharedVariable(k, v) end)) end
+function OX.HasShared()
+    if SharedOK == nil then
+        OX.ShSet("OX_SELFTEST", "ok")
+        SharedOK = OX.ShGet("OX_SELFTEST") == "ok"
+        print("[OXCommon] " .. tostring(OX.PerfMod) .. ": shared values " .. (SharedOK and "ON" or "not available, each mod works alone") .. string.char(10))
+    end
+    return SharedOK
+end
+
+--------------------------------------------------------------------------------
 -- Crash tracing: OX.Trace(mod, step) overwrites Mods/<mod>/trace.txt with the
 -- current step + time. After a native crash the file shows what was running.
 --------------------------------------------------------------------------------
@@ -287,6 +308,15 @@ function OX.LocalPC()
     return MemoPC
 end
 
+-- True only while the MAIN MENU is the live map. Asks the player link directly, no cache: the crash below hit on the
+-- first frame after a map switch, when a 0.3 s old answer still said "menu".
+function OX.InMenuNow()
+    local pds = OX.PDS()
+    local lp = pds and OX.Call(pds, "GetOuter")
+    local pc = lp and OX.Prop(lp, "PlayerController")
+    return OX.Valid(pc) and OX.Lower(OX.ClassName(pc)):find("menu", 1, true) ~= nil
+end
+
 function OX.LocalPS()
     local pc = OX.LocalPC()
     local ps = pc and OX.Prop(pc, "PlayerState")
@@ -412,44 +442,72 @@ local function UrlDecode(s)
     return (s:gsub("+", " "):gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end))
 end
 
-local function ScanLog()
-    if os.clock() - LastLogRead < 2 then return end
+-- 2026-12-15: the first read loaded the whole log (up to 8 MB) and split every line of it in one frame. Now at most
+-- 512 KB per step, jumping straight to the login lines; a backlog continues a few frames later.
+local LOG_STEP = 512 * 1024
+local LogCatchUp = false
+local function LoginLine(line)
+    local name = line:match("[%?&]Name=([^%?%s]+)")
+    local eos = line:match("EOS=%[(%x+)%]")
+    if name and eos and eos ~= "" then
+        name = UrlDecode(name)
+        IdsByName[OX.Lower(name)] = {
+            eos = eos, name = name,
+            platform = line:match("OnlinePlatform=([%w_]+)") or "",
+            platform_id = line:match("OnlinePlatformId=([%w_]+)") or "",
+        }
+    end
+end
+local function ScanLog(now)
+    if not now and os.clock() - LastLogRead < 2 then return end
     LastLogRead = os.clock()
     local f = io.open(LOG_PATH, "rb")
     if not f then return end
     local size = f:seek("end")
     if size < LogOffset then LogOffset = 0 end
     f:seek("set", LogOffset)
-    local chunk = f:read("*a") or ""
+    local chunk = f:read(LOG_STEP) or ""
     f:close()
     local lastNl = chunk:match(".*()\n")
-    if not lastNl then return end
-    LogOffset = LogOffset + lastNl
-    for line in chunk:sub(1, lastNl):gmatch("[^\n]+") do
-        if line:find("Login request:", 1, true) then
-            local name = line:match("[%?&]Name=([^%?%s]+)")
-            local eos = line:match("EOS=%[(%x+)%]")
-            if name and eos and eos ~= "" then
-                name = UrlDecode(name)
-                IdsByName[OX.Lower(name)] = {
-                    eos = eos, name = name,
-                    platform = line:match("OnlinePlatform=([%w_]+)") or "",
-                    platform_id = line:match("OnlinePlatformId=([%w_]+)") or "",
-                }
-            end
-        end
+    if not lastNl then
+        if #chunk >= LOG_STEP then LogOffset = LogOffset + #chunk end      -- one giant line: skip it
+        return
     end
+    LogOffset = LogOffset + lastNl
+    local pos = 1
+    while true do
+        local a = chunk:find("Login request:", pos, true)
+        if not a or a > lastNl then break end
+        local b = chunk:find("\n", a, true) or lastNl
+        LoginLine(chunk:sub(a, b - 1))
+        pos = b + 1
+    end
+    if LogOffset < size - 4096 and not LogCatchUp then
+        LogCatchUp = true
+        OX.Later(60, function() LogCatchUp = false; ScanLog(true) end)
+    end
+end
+-- keeps the ids current, so a player's id is known before anything asks for it
+-- 2026-12-16: opening the 7 MB log took ~10 ms and happened every 3 s while hosting (15-19 hitches a minute). A name we know is
+-- answered from memory; an unknown one is looked up when it is first seen, then at most every 20 s.
+function OX.WatchLogins() OX.GameLoop(30000, function() ScanLog() end) end
+local MissedAt = {}
+local function FromLog(name)
+    local k = OX.Lower(name or "")
+    if not IdsByName[k] and os.clock() - (MissedAt[k] or -99) > 20 and os.clock() - LastLogRead >= 2 then
+        MissedAt[k] = os.clock()
+        ScanLog()
+    end
+    return IdsByName[k]
 end
 
 function OX.IdFromLog(name)
-    ScanLog()
-    local e = IdsByName[OX.Lower(name or "")]
+    local e = FromLog(name)
     return e and ("eos:" .. e.eos) or ""
 end
 
 function OX.AccountInfo(name)
-    ScanLog()
-    return IdsByName[OX.Lower(name or "")]
+    return FromLog(name)
 end
 
 function OX.PSId(ps)
@@ -677,7 +735,7 @@ end
 
 -- Entries already present when the poller first sees a VM are skipped, so an
 -- old "!ban" in chat history doesn't re-run after a mod reload.
-function OX.ChatPoller(handler)
+local function DirectChatPoller(handler)
     local seen = {}      -- entry key -> true
     local primed = {}    -- vm address -> true once its existing history was marked seen
     local counts = {}    -- vm address -> entry count at the last poll
@@ -737,6 +795,55 @@ function OX.ChatPoller(handler)
                         entries:ForEach(function(_, elem) handle(elem:get(), first) end)
                     end)
                 end
+            end
+        end
+    end
+end
+
+-- CHAT BUS (2026-12-15): six mods each read the chat list. Now one mod (HostTools; another takes over if it's silent
+-- for 6 s) reads it and shares new "!" lines; the others only compare a counter.
+local CHAT_RING, CHAT_OLD_S, CHAT_OWNER_S = 64, 15, 6
+function OX.ChatPoller(handler)
+    local me = tostring(OX.PerfMod)
+    local direct, publish = nil, nil
+    local lastSeq = nil
+    local function seqNow() return tonumber(OX.ShGet("OX_CHAT_SEQ") or "") or 0 end
+    local function newPublisher()       -- fresh on every claim: existing history is skipped, so nothing runs twice
+        return DirectChatPoller(function(msg, sender, isLocal)
+            local n = seqNow() + 1
+            OX.ShSet("OX_CHAT_" .. (n % CHAT_RING), string.format("%d\1%.2f\1%d\1%s\1%s", n, os.clock(), isLocal and 1 or 0, sender, msg))
+            OX.ShSet("OX_CHAT_SEQ", tostring(n))
+        end)
+    end
+    return function()
+        if not OX.HasShared() then
+            direct = direct or DirectChatPoller(handler)
+            return direct()
+        end
+        local now = os.clock()
+        local owner, beat = (OX.ShGet("OX_CHAT_OWNER") or ""):match("^(.-)|([%d%.]+)$")
+        local stale = not owner or now - (tonumber(beat) or 0) > CHAT_OWNER_S
+        if owner ~= me or not publish then
+            publish = nil
+            if stale or me == "HostTools" then
+                publish = newPublisher()
+                print("[OXCommon] chat: " .. me .. " reads chat for all OX mods" .. string.char(10))
+            end
+        end
+        if lastSeq == nil then lastSeq = seqNow() end
+        if publish then
+            OX.ShSet("OX_CHAT_OWNER", string.format("%s|%.2f", me, now))
+            publish()
+        end
+        local n = seqNow()
+        if n == lastSeq then return end
+        local from = math.max(lastSeq + 1, n - CHAT_RING + 1)
+        lastSeq = n
+        for i = from, n do
+            local id, at, isLocal, sender, msg = (OX.ShGet("OX_CHAT_" .. (i % CHAT_RING)) or ""):match("^(%d+)\1([%d%.]+)\1(%d)\1(.-)\1(.*)$")
+            if tonumber(id) == i and now - tonumber(at) < CHAT_OLD_S then
+                local ok, err = pcall(handler, msg, sender, isLocal == "1")
+                if not ok then print("[OXCommon] command error '" .. msg .. "': " .. tostring(err) .. string.char(10)) end
             end
         end
     end
@@ -929,9 +1036,54 @@ end
 -- the callback ON the game thread from the engine tick, so no Lua ever runs on two threads.
 -- v1 (kept as fallback only): LoopAsync + at most one waiting ExecuteInGameThread job.
 --------------------------------------------------------------------------------
+-- WORLD GATE (2026-12-12, two crashes on map changes: leaving a hosted match, then loading into the next pregame;
+-- LeaderboardUI's menu loop was the last mod running). While there is no game state, and for 4 s after it changes
+-- (a new world), mod loops skip their tick so nothing touches a world that is being torn down or built.
+-- 2026-12-15: ONE answer for all mods ("address|last confirmed|closed until"). Whoever finds it older than 0.25 s checks
+-- again. A mod that can't see the game state never closes the gate for the others unless nobody has seen it for 1 s.
+local WORLD_SETTLE_S = 4
+local World = { raw = nil, addr = 0, at = -10, untl = 0, mine = 0, try = -10 }
+local function WorldRead()
+    if not OX.HasShared() then return end
+    local raw = OX.ShGet("OX_WORLD")
+    if not raw or raw == World.raw then return end
+    local a, at, untl = raw:match("^(%d+)|([%-%d%.]+)|([%-%d%.]+)$")
+    if a then World.raw, World.addr, World.at, World.untl = raw, math.tointeger(tonumber(a)) or 0, tonumber(at), tonumber(untl) end
+end
+local function WorldWrite(addr, at, untl)
+    World.addr, World.at, World.untl = addr, at, untl
+    if OX.HasShared() then
+        World.raw = string.format("%d|%.3f|%.3f", addr, at, untl)
+        OX.ShSet("OX_WORLD", World.raw)
+    end
+end
+-- forget objects that belong to the old world WITHOUT touching them (even IsValid on a freed object can crash)
+local function ForgetWorld()
+    MemoPC, MemoPCAt, MemoGS, MemoGSAt = nil, -1, nil, -1
+    OX._pcFallback, OX._gsFallback = nil, nil
+    Reg.pc, Reg.ai = nil, nil
+end
+function OX.WorldReady()
+    local now = os.clock()
+    WorldRead()
+    if World.addr == 0 or now - World.at >= 0.25 then
+        if now - World.try >= 0.25 then
+            World.try = now
+            local gs = nil
+            pcall(function() gs = OX.GetGameState() end)
+            local a = gs and OX.Addr(gs) or 0
+            if a ~= 0 then WorldWrite(a, now, a ~= World.addr and now + WORLD_SETTLE_S or World.untl)
+            elseif World.addr ~= 0 and now - World.at > 1 then WorldWrite(0, now, 0) end
+        end
+    end
+    if World.addr ~= World.mine then World.mine = World.addr; ForgetWorld() end
+    return World.addr ~= 0 and now >= World.untl
+end
+
 function OX.GameLoop(ms, fn)
     if type(LoopInGameThreadWithDelay) == "function" then
         local ok, err = pcall(LoopInGameThreadWithDelay, math.max(1, math.floor(ms)), function()
+            if not OX.WorldReady() then return end
             local okr, e = pcall(OX._Timed or pcall, fn)
             if not okr then print("[OXCommon] loop error: " .. tostring(e) .. string.char(10)) end
         end)
@@ -947,6 +1099,7 @@ function OX.GameLoop(ms, fn)
     local pending, since = false, 0
     local function run()
         pending = false
+        if not OX.WorldReady() then return end
         fn()
     end
     LoopAsync(ms, function()

@@ -347,10 +347,12 @@ Lib.BRState = function(gs)
     local addr = OX.Addr(gs)
     if B.world ~= addr then
         B.world, B.started, B.seq0, B.comp, B.isBR, B.logSeq, B.at = addr, false, nil, nil, nil, nil, -99
+        B.first = nil
     end
     if B.isBR == false then return nil end
     if B.started then return true end
-    if os.clock() - B.at < 0.25 then return B.isBR and false or nil end
+    -- 2026-12-16: this said "B.isBR and false or nil", which is always nil in Lua: the pre-game looked live between checks
+    if os.clock() - B.at < 0.25 then if B.isBR then return false end return nil end
     B.at = os.clock()
     if not OX.Valid(B.comp) then
         if not OX.Valid(Lib.seqcls) then
@@ -358,7 +360,12 @@ Lib.BRState = function(gs)
         end
         local comp
         if OX.Valid(Lib.seqcls) then pcall(function() comp = gs:GetComponentByClass(Lib.seqcls) end) end
-        if not OX.Valid(comp) then B.isBR = false return nil end
+        if not OX.Valid(comp) then
+            -- the BR part can arrive a moment after the map (Glacier 2026-12-15): keep looking for 20 s before deciding "not BR"
+            B.first = B.first or os.clock()
+            if os.clock() - B.first > 20 then B.isBR = false end
+            return nil
+        end
         B.comp, B.isBR = comp, true
     end
     local seq = tonumber(OX.Prop(B.comp, "SequenceIndex")) or -1
@@ -3707,6 +3714,7 @@ OX.GameLoop(2000, function()
         end
         return
     end
+    if AB.factions ~= 1 then return end       -- 2026-12-16: a 10 ms widget search every 2 s in menus, for a mode that is off
     local any = false
     pcall(function()
         for _, fd in ipairs(FindAllOf("WBP_Loadout_FactionDescription_C") or {}) do
@@ -3861,10 +3869,31 @@ OX.GameLoop(200, function()
         if OX.Lower(OX.ClassName(OX.GetGameState())):find("menu", 1, true) then RA.fails, RA.next, RA.installs = 0, 0, 0 end
         return
     end
+    -- 2026-12-15: placed before the G tile was on screen, it sat on top of the Right Ctrl tile. As soon as the G tile is there
+    -- (looked for after the BR drop, then every 15 s, at most 4 times), put it in its normal place.
+    if RA.w and OX.Valid(RA.w) and OX.Valid(RA.equip) and OX.ClassName(RA.equip):find("PortalLauncher", 1, true) then
+        local w = OX.Addr(OX.GetGameState())
+        if RA.moveWorld ~= w then RA.moveWorld, RA.moves, RA.moveAt = w, 0, os.clock() + 10 end
+        if RA.moves < 4 and os.clock() > RA.moveAt then
+            RA.moves, RA.moveAt = RA.moves + 1, os.clock() + 15
+            local _, eq = StripContainer()
+            if OX.Valid(eq) and not OX.ClassName(eq):find("PortalLauncher", 1, true) then
+                pcall(function() RA.w:RemoveFromParent() end)
+                RA.w, RA.slotParent, RA.last, RA.next, RA.fails = nil, nil, nil, 0, 0
+                RA.installs = math.min(RA.installs or 0, 3)
+                Log("realability: G tile is up, moving the Q tile next to it")
+            end
+        end
+    end
     if not (RA.w and OX.Valid(RA.w) and OX.Call(RA.w, "GetParent") ~= nil) then
         RA.w = nil
         RA.next = RA.next or 0
+        -- 2026-12-15 (Glacier): both tries were used up in the first 10 s, before the HUD was there, and the tile never came.
+        -- No body = no HUD slot yet: don't spend a try. And once more from zero when the BR drop has started.
+        local bd = Lib.BR.started and Lib.BR.world or nil
+        if bd and RA.dropWorld ~= bd then RA.dropWorld = bd; RA.fails, RA.installs, RA.next = 0, 0, os.clock() + 8 end
         if os.clock() < RA.next then return end
+        if not MyPawn() then RA.next = os.clock() + 2 return end
         -- 2026-12-09 STUTTER: Install() scans three widget classes (20-30 ms). Every 10 s with no equipment slot
         -- (Training Grounds) that was a hitch every 10 s. Back off: 10, 20, 40 ... up to 5 min, reset per match.
         RA.fails = RA.fails or 0

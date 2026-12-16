@@ -37,6 +37,8 @@ local PLAYTAB_CLASS = "/Game/UI/MainMenu/Play/SBP_PlayTab.SBP_PlayTab_C"
 local LOBBY_CLASS = "/Game/UI/Lobbies/SBP_Lobby.SBP_Lobby_C"
 
 local function FindScene(classPath)
+    -- crash fix 2026-12-15: FindSceneOfClass null-reads while a match loads; main menu only
+    if OX.InMenuNow and not OX.InMenuNow() then return nil end
     local pc = OX.LocalPC()
     local helpers = StaticFindObject("/Script/UI1047.Default__UI1047Helpers")
     local cls = StaticFindObject(classPath)
@@ -200,6 +202,9 @@ local function QueueCmd()
     f:close()
     os.remove(CMD_PATH)
     Log("cmd: " .. c)
+    -- the RANKED tab now sends "start <mode>"; this queue only knows Battle Royale
+    if c == "start normal" then c = "start"
+    elseif c:match("^start %a+$") then Message = "Team and FFA queues aren't open yet - host a custom game instead" return end
     if c == "start" then
         if State ~= "idle" then Message = "Already queueing" return end
         local browser = FindExact("sbp_customlobbybrowser_v2_c")

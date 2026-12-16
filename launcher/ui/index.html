@@ -26,6 +26,8 @@
     <svg viewBox="0 0 24 24"><path d="M4 6h16v4a2 2 0 000 4v4H4v-4a2 2 0 000-4z"/></svg><span>Pass</span></button>
   <button class="nav" data-page="mods" title="Mods">
     <svg viewBox="0 0 24 24"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/></svg><span>Mods</span></button>
+  <button class="nav" data-page="custom" title="Customize">
+    <svg viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg><span>Custom</span></button>
   <div class="grow"></div>
   <button class="nav" data-page="settings" title="Settings">
     <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/></svg><span>Settings</span></button>
@@ -126,6 +128,58 @@
     <h3 class="sub">Community packs <button class="btn ghost small" id="packRefresh">Refresh</button></h3>
     <div class="packs" id="packsCatalog"></div>
     <pre class="log" id="packLog" hidden></pre>
+  </section>
+
+  <!-- CUSTOMIZE -->
+  <section class="page" id="page-custom">
+    <div class="page-head"><h1>Customize</h1></div>
+    <p class="muted" id="customNote">Your own look and performance settings. Only you see these. Changes apply the next time Splitgate starts.</p>
+    <h3 class="sub">Look</h3>
+    <div class="panel settings">
+      <div class="row">
+        <div><div class="label">Game window name</div><div class="muted small">Shown in the taskbar and when you alt-tab.</div></div>
+        <div class="row-actions"><input id="cuTitle" maxlength="60" placeholder="PortalWars2" spellcheck="false"><button class="btn" id="cuTitleSave">Save</button></div>
+      </div>
+      <div class="row" data-art="icon">
+        <div class="art"><img alt="" hidden><div><div class="label">Game icon</div><div class="muted small">Taskbar and alt-tab icon while the game runs. A square picture works best.</div></div></div>
+        <div class="row-actions"><button class="btn" data-pick>Choose image</button><button class="btn ghost" data-clear>Use default</button></div>
+      </div>
+      <div class="row" data-art="logo">
+        <div class="art"><img alt="" hidden><div><div class="label">Menu logo</div><div class="muted small">Replaces the Splitgate logo in the menus. Use a PNG with a transparent background.</div></div></div>
+        <div class="row-actions"><button class="btn" data-pick>Choose image</button><button class="btn ghost" data-clear>Use default</button></div>
+      </div>
+      <div class="row" data-art="loading">
+        <div class="art"><img alt="" hidden><div><div class="label">Loading screen</div><div class="muted small">Your picture behind every loading screen. 1920 x 1080 is ideal.</div></div></div>
+        <div class="row-actions"><button class="btn" data-pick>Choose image</button><button class="btn ghost" data-clear>Use default</button></div>
+      </div>
+    </div>
+    <h3 class="sub">Performance</h3>
+    <div class="panel settings">
+      <div class="row">
+        <div><div class="label">NVIDIA frame generation</div><div class="muted small">Adds generated frames for smoother motion on RTX 40 and 50 cards. It adds a little input delay, and needs VSync off.</div></div>
+        <select id="cuFramegen"><option value="">Game's own setting</option><option value="off">Off</option><option value="auto">Auto</option><option value="2x">2x</option><option value="3x">3x (RTX 50)</option><option value="4x">4x (RTX 50)</option></select>
+      </div>
+      <div class="row">
+        <div><div class="label">Simplify other players' guns</div><div class="muted small">Turns off other players' weapon animations and cosmetic shadows, to save CPU time.</div></div>
+        <label class="switch"><input type="checkbox" data-perf="perf_weapon_anims"><span></span></label>
+      </div>
+      <div class="row">
+        <div><div class="label">Lighter portals</div><div class="muted small">No extra shadows or reflections in the view through a portal.</div></div>
+        <label class="switch"><input type="checkbox" data-perf="perf_portals"><span></span></label>
+      </div>
+      <div class="row">
+        <div><div class="label">Basic lighting</div><div class="muted small">Turns off Unreal's heavy real-time lighting (Lumen).</div></div>
+        <label class="switch"><input type="checkbox" data-perf="perf_lighting"><span></span></label>
+      </div>
+      <div class="row">
+        <div><div class="label">Limit effects in big fights</div><div class="muted small">Gives effects a fixed time budget, so fights don't cause spikes.</div></div>
+        <label class="switch"><input type="checkbox" data-perf="perf_effects"><span></span></label>
+      </div>
+      <div class="row">
+        <div><div class="label">Full speed in the background</div><div class="muted small">No 30 FPS limit when you click another window.</div></div>
+        <label class="switch"><input type="checkbox" data-perf="perf_background"><span></span></label>
+      </div>
+    </div>
   </section>
 
   <!-- SETTINGS -->

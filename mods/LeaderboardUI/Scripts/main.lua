@@ -58,6 +58,10 @@ local function FindScene(classPath)
     return s, c
 end
 FindSceneRaw = function(classPath)
+    -- CRASH FIX (2026-12-15, crash of 12-12 17:48:56 decoded from the exe): FindSceneOfClass walks the open menu screens
+    -- and reads each one's class; while a match LOADS one of them is half destroyed (null read at +0x40). The old check
+    -- was only "not in a match", and a loading match isn't a match yet. Never ask outside the real main menu.
+    if OX.InMenuNow and not OX.InMenuNow() then return nil end
     local mgr = SceneManager()
     local cls = StaticFindObject(classPath)
     if not mgr or not OX.Valid(cls) then return nil, cls end
@@ -1036,6 +1040,20 @@ local function QueueState()
     for x in (line .. "|"):gmatch("([^|]*)|") do table.insert(c, OX.Trim(x)) end
     return c[1] or "idle", c[2] or ""
 end
+-- which ladder the button queues for (2026-12-15); remembered between sessions
+local QMODES = { { "normal", "BATTLE ROYALE" }, { "team", "TEAM" }, { "ffa", "FREE FOR ALL" } }
+local QPick = 1
+do
+    local f = io.open(QUEUE_DIR .. "last_mode.txt", "r")
+    if f then local m = OX.Trim(f:read("*a") or ""); f:close(); for i, q in ipairs(QMODES) do if q[1] == m then QPick = i end end end
+end
+local function QueueNextMode()
+    if RK.busy then return end                  -- already queued: cancel first
+    QPick = QPick % #QMODES + 1
+    local f = io.open(QUEUE_DIR .. "last_mode.txt", "w")
+    if f then f:write(QMODES[QPick][1]); f:close() end
+    SetT(RK.modeText, "MODE:  " .. QMODES[QPick][2] .. "   (click to change)", WHITE)
+end
 local function RefreshQueueUI()
     if not RK or not OX.Valid(RK.btn) then return end
     local st, msg = QueueState()
@@ -1043,14 +1061,14 @@ local function RefreshQueueUI()
     SetT(RK.btnText, busy and "CANCEL QUEUE" or "FIND RANKED MATCH", busy and WHITE or HEX("0B0D12"))
     RK.busy = busy
     pcall(function() RK.btn:SetBrushColor(busy and HEX("3A4252") or GOLD) end)
-    SetT(RK.qstatus, (msg ~= "" and msg ~= "Ready") and msg or "Click to queue for a ranked BR", busy and GOLD or GREY)
+    SetT(RK.qstatus, (msg ~= "" and msg ~= "Ready") and msg or "Click to find a ranked match", busy and GOLD or GREY)
 end
 local NextQueueUI = 0
 local function QueueToggle(why)
     -- decide from what the button is SHOWING (label "CANCEL QUEUE" = busy), so the
     -- action always matches the label the player clicked
     local busy = RK and RK.busy == true
-    local cmd = busy and "cancel" or "start"
+    local cmd = busy and "cancel" or ("start " .. QMODES[QPick][1])
     local f = io.open(QUEUE_DIR .. "queue_cmd.txt", "w")
     if f then f:write(cmd); f:close() end
     Log("queue " .. why .. ": " .. cmd)
@@ -1100,13 +1118,14 @@ local function BuildRanked(host)
     end
     local how = Card(tree, GOLD, VBox(tree, {
         { Heading(tree, "HOW RP WORKS") },
-        { rule("WHAT COUNTS", { "Battle Royale with 2 or more real-player squads", "Bots never count, as kills or as opponents",
-                                "Your squad is rated against every other squad" }) },
-        { rule("EVERY MATCH", { "Placement:  1st +125   2nd +95   3rd +70   4th +55   5th +45",
-                                "Kills:  25 / 20 / 17 per kill for 1st / 2nd / 3rd  (max 6)",
+        { rule("WHAT COUNTS", { "Every mode, on 3 separate ranks: BR, Team and FFA", "Bots never count, as kills or as opponents",
+                                "BR needs 2 real squads. Team and FFA need 4 real players" }) },
+        { rule("EVERY MATCH", { "BR:  1st +125   2nd +95   3rd +70   4th +55   5th +45",
+                                "Team:  win +60, draw +20     FFA:  +75 / +50 / +35",
+                                "Kills:  BR 25 / 20 / 17 (max 6),  Team and FFA 2 (max 15)",
                                 "Entry cost:  Bronze 0  to  Champion -60" }) },
         { rule("PROTECTION", { "Reach a new tier: 3 matches you can't drop out of it" }) },
-        { rule("CHAT", { "!rank    !top    !pass    !help" }) },
+        { rule("CHAT", { "!rank    !top    !top team    !rank ffa    !pass    !help" }) },
     }), 680)
 
     local eb; eb, RK.emblem = Img(tree, 180, 180)
@@ -1122,6 +1141,10 @@ local function BuildRanked(host)
     pcall(function() RK.btn:SetVisibility(0) end)          -- Visible: hit-testable for hover
     RK.btnBox = Box(tree, 300, 52, RK.btn)
     RK.qstatus = Text(tree, "", 15, GREY)
+    RK.modeText = Text(tree, "MODE:  " .. QMODES[QPick][2] .. "   (click to change)", 15, WHITE)
+    RK.modeBtn = Fill(tree, HEX("242A36"), RK.modeText)
+    pcall(function() RK.modeBtn:SetVisibility(0) end)
+    RK.modeBox = Box(tree, 300, 34, RK.modeBtn)
     RK.tier = Text(tree, "", 30, GOLD)
     RK.sub = Text(tree, "", 17, GREY)
     local bb; bb, RK.bar = Progress(tree, 0, GOLD, 300, 12)
@@ -1129,7 +1152,7 @@ local function BuildRanked(host)
     RK.extra = Text(tree, "", 15, GREY)
     local you = Card(tree, GOLD, VBox(tree, {
         { Heading(tree, "YOUR RANK") }, { eb, 12, 2 }, { RK.tier, 10, 2 }, { RK.sub, 4, 2 },
-        { RK.btnBox, 20, 2 }, { RK.qstatus, 8, 2 },
+        { RK.modeBox, 20, 2 }, { RK.btnBox, 6, 2 }, { RK.qstatus, 8, 2 },
         { bb, 18, 2 }, { RK.next, 8, 2 }, { RK.extra, 14, 2 } }), 360)
 
     local page = VBox(tree, {
@@ -1538,6 +1561,7 @@ RegisterKeyBind(Key.LEFT_MOUSE_BUTTON, function()
     ExecuteInGameThread(function()
         if not (Swapped and Swapped.key == "ranked" and RK and OX.Valid(RK.btn)) or OX.InMatch() then return end
         local hov = OX.Call(RK.btn, "IsHovered")
+        if hov ~= true and RK.modeBtn and OX.Call(RK.modeBtn, "IsHovered") == true then pcall(QueueNextMode) return end
         if hov == true then pcall(QueueToggle, "button") end      -- live hover only (clicks in other apps fire this bind too)
     end)
 end)
@@ -1720,10 +1744,8 @@ OX.GameLoop(150, function()
     if not ok then Log("loop error: " .. tostring(err)) end
 end)
 
--- F12 used to open WBP_S_Leaderboards as a new scene; that crashed the game twice.
-RegisterKeyBind(Key.F12, function()
-    Log("F12: disabled (opening new screens crashes). Click Career instead.")
-end)
+-- F12 used to open WBP_S_Leaderboards as a new scene; that crashed the game twice. The plain F12 bind is gone
+-- entirely (2026-12-13): F12 is Steam's screenshot key and the owner couldn't take screenshots.
 
 RegisterKeyBind(Key.F12, { ModifierKey.CONTROL }, function()
     ExecuteInGameThread(function()

@@ -19,3 +19,6 @@ mods/MatchReporter/me.txt
 mods/OXPass/pass.txt
 mods/OXPass/state.txt
 mods/OXDiscord/config.txt
+
+# logs can hold the PC user name
+*.log

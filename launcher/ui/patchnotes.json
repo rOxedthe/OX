@@ -1,5 +1,24 @@
 [
   {
+    "version": "0.3.11",
+    "date": "2026-12-16",
+    "title": "Battle Royale on Onslaught maps",
+    "items": [
+      "New (beta): Battle Royale on the Onslaught maps. Everyone drops from the sky, with loot crates, buy stations and a closing zone. Only the host needs OX. Tested on Drought and Glacier; the minimap is still blank there.",
+      "New for hosts: !zonespeed fast or normal changes how quickly that zone closes, and !zonelook 1-4 changes how the wall looks on your screen.",
+      "New (beta): a Customize page in the launcher for frame generation, the game icon and title, the logo, the loading screen and performance settings.",
+      "New: separate ranks for Battle Royale, Team and FFA. Team and FFA need 4 real players. Their queues aren't open yet.",
+      "Fixed: a crash when a match started loading while a menu was still open.",
+      "Fixed: our performance settings could make the Low preset heavier than the game's own. Your lighter settings are now kept, and new CPU savers are on.",
+      "Fixed: the shield bar getting stuck on the wrong number. OX now redraws it from your real shield.",
+      "Fixed: the third-person camera (F6 / F7) now follows you when you look up and down, and stays out of walls.",
+      "Fixed: a grey body showing through custom character models, and models appearing piece by piece. They also load faster.",
+      "Fixed: the Q ability tile covering the one next to it.",
+      "F12 is free again for Steam screenshots.",
+      "After updating, click Install OX once and restart Splitgate."
+    ]
+  },
+  {
     "version": "0.3.10",
     "date": "2026-12-12",
     "title": "Smoother matches, fewer hitches",

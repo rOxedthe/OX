@@ -395,6 +395,41 @@ $("#saveWebhook").addEventListener("click", async () => {
 });
 window.addEventListener("focus", () => refresh());
 
+// ------------------------------------------------------------------ customize (OXCustom)
+let custom = { values: {}, art: {} };
+function renderCustom() {
+  const v = custom.values || {};
+  if (document.activeElement !== $("#cuTitle")) $("#cuTitle").value = v.title || "";
+  $("#cuFramegen").value = v.framegen || "";
+  document.querySelectorAll("[data-perf]").forEach((i) => (i.checked = v[i.dataset.perf] !== "off"));
+  document.querySelectorAll("[data-art]").forEach((row) => {
+    const url = (custom.art || {})[row.dataset.art], img = row.querySelector("img");
+    if (url) img.src = url; else img.removeAttribute("src");
+    img.hidden = !url; row.querySelector("[data-clear]").disabled = !url;
+  });
+  $("#customNote").textContent = custom.installed === false ? "Install OX first (Play page). Then you can set your own look and performance here."
+    : "Your own look and performance settings. Only you see these. Changes apply the next time Splitgate starts.";
+}
+async function loadCustom() { custom = (await host.call("custom.get").catch(() => null)) || custom; renderCustom(); }
+async function setCustom(key, value, msg) {
+  try { custom = await call("custom.set", { key, value }); toast(msg || "Saved. Applies next time Splitgate starts."); } catch (e) { /* toast shown */ }
+  renderCustom();
+}
+document.querySelector('[data-page="custom"]').addEventListener("click", loadCustom);
+$("#cuTitleSave").addEventListener("click", () => setCustom("title", $("#cuTitle").value.trim()));
+$("#cuFramegen").addEventListener("change", (e) => setCustom("framegen", e.target.value));
+document.querySelectorAll("[data-perf]").forEach((i) => i.addEventListener("change", () => setCustom(i.dataset.perf, i.checked ? "" : "off")));
+document.querySelectorAll("[data-art]").forEach((row) => {
+  row.querySelector("[data-pick]").addEventListener("click", async () => {
+    try { const r = await call("custom.pick", { what: row.dataset.art }); if (r) { custom = r; toast("Picture set. It shows next time Splitgate starts."); } } catch (e) { /* toast shown */ }
+    renderCustom();
+  });
+  row.querySelector("[data-clear]").addEventListener("click", async () => {
+    try { custom = await call("custom.clear", { what: row.dataset.art }); toast("Back to the default."); } catch (e) { /* toast shown */ }
+    renderCustom();
+  });
+});
+
 // ------------------------------------------------------------------ updates + patch notes
 const vcmp = (a, b) => { const x = String(a || "0").split(".").map(Number), y = String(b || "0").split(".").map(Number);
   for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (x[i] || 0) - (y[i] || 0); if (d) return d; } return 0; };

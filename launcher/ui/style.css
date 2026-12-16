@@ -184,9 +184,11 @@ table.board { width: 100%; border-collapse: collapse; }
 .settings { padding: 0; margin-top: 16px; }
 .settings .row { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 16px 18px; border-bottom: 1px solid #13263a; }
 .settings .row:last-child { border-bottom: 0; }
+.settings .art { display: flex; align-items: center; gap: 14px; min-width: 0; }
+.settings .art img { width: 72px; height: 44px; object-fit: contain; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; flex: none; }
 .label { font-weight: 600; }
 .row-actions { display: flex; gap: 8px; align-items: center; }
-select, input[type=password], input[type=text] { background: var(--bg2); border: 1px solid #24405a; border-radius: 8px; padding: 7px 10px; }
+select, input[type=password], #cuTitle, input[type=text] { background: var(--bg2); border: 1px solid #24405a; border-radius: 8px; padding: 7px 10px; }
 input[type=password] { width: 300px; user-select: text; }
 
 .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: #10233a; border: 1px solid #2a4a68; padding: 10px 16px; border-radius: 10px; box-shadow: 0 10px 30px rgba(0,0,0,.5); z-index: 10; max-width: 520px; }

@@ -65,8 +65,8 @@ a.URO.Enable 1
 # Nothing disappears, so no visibility advantage. Cuts the render (DRAW) thread time.
 r.StaticMeshLODDistanceScale 1.5
 foliage.LODDistanceScale 0.7
-r.SkeletalMeshLODRadiusScale 1.5
-# View distance 90% (owner's call, 2026-11-29). Same for every player with the mod.
+# View distance is capped at 90% (owner's call, 2026-11-29). It's only ever LOWERED: if your own video settings
+# already use less (Low = 40%), yours is kept. Same rule for every detail setting in this file (2026-12-15).
 r.ViewDistanceScale 0.9
 
 # --- Full FPS when another window has focus (2026-12-12) ---
@@ -74,3 +74,23 @@ r.ViewDistanceScale 0.9
 # and stays there until you click back in. Off = full speed while the window is visible.
 1047.engine.IdleWhenUnfocused 0
 1047.engine.IdleWhenUnfocused.FPS 1000
+t.IdleWhenNotForeground 0
+
+# --- The game's own CPU savers, in EVERY mode (2026-12-15; they were only on in BR) ---
+# Names found in Splitgate Reborn (github.com/Splitgate-Architects/Splitgate-Mods, MIT). Looks only, no gameplay.
+# other players' cosmetic shadows and third-person weapon / fire animations
+1047.cosmetics.3p.ShadowsMode 0
+1047.cosmetics.DisableThirdPersonWeaponAnimations 1
+1047.cosmetics.DisableThirdPersonFireAnimation 1
+1047.cosmetics.AttachmentDropThirdPersonMaxDistance 0
+# the second view drawn THROUGH each portal: no extra shadows / AO / reflections
+portal.features.DynamicShadows 0
+portal.features.AO 0
+portal.features.SSR 0
+# cheaper indirect light on small props
+1047.lighting.DisableILCForSmallObjects 1
+# effects get a fixed time budget instead of spiking in big fights
+fx.Budget.Enabled 1
+fx.Budget.GameThread 0.5
+fx.Budget.RenderThread 0.6
+fx.Budget.GameThreadConcurrent 1.5

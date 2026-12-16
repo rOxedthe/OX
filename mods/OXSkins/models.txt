@@ -38,7 +38,7 @@ part = vb_spine3 Spine3
 part = vb_neck Neck
 part = vb_head Head
 part = vb_leftshoulder LeftShoulder
-part = vb_leftarm LeftArm
+part = vb_leftarm LeftArm fp=1
 part = vb_leftforearm LeftForeArm fp=1
 part = vb_lefthand LeftHand fp=1
 part = vb_leftinhandindex1 LeftInHandIndex1 fp=1
@@ -62,7 +62,7 @@ part = vb_leftfoot LeftFoot
 part = vb_lefttoebase LeftToeBase
 part = vb_leftbuttcheek LeftButtCheek
 part = vb_rightshoulder RightShoulder
-part = vb_rightarm RightArm
+part = vb_rightarm RightArm fp=1
 part = vb_rightforearm RightForeArm fp=1
 part = vb_righthand RightHand fp=1
 part = vb_rightinhandindex1 RightInHandIndex1 fp=1

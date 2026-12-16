@@ -36,6 +36,23 @@ local function LoadConfig()
         end
     end
     f:close()
+    -- switches from the launcher's Customize page (OXCustom\\custom.txt): "key = off" leaves those settings to the game
+    local GROUP = { perf_weapon_anims = "^1047%.cosmetics%.", perf_portals = "^portal%.features%.", perf_background = "IdleWhen",
+                    perf_lighting = "Lumen", perf_effects = "^fx%.Budget" }
+    local c = io.open((MOD_DIR:gsub("PerfBoost\\?$", "")) .. "OXCustom\\custom.txt", "r")
+    if c then
+        for line in c:lines() do
+            local k, v = line:match("^%s*([%w_]+)%s*=%s*(%w+)")
+            if k and GROUP[k] and v == "off" then
+                for i = #CVars, 1, -1 do
+                    local n = CVars[i].name
+                    if n:find(GROUP[k]) or (k == "perf_lighting" and n == "r.DynamicGlobalIlluminationMethod") then table.remove(CVars, i) end
+                end
+                Log(k .. " is off (Customize page)")
+            end
+        end
+        c:close()
+    end
     Log("Loaded " .. #CVars .. " CVars from perf.txt")
 end
 
@@ -77,6 +94,26 @@ local function Close(a, b)
     return a ~= nil and b ~= nil and math.abs(a - b) < 0.001
 end
 
+-- NEVER HEAVIER (2026-12-15). On Low the game uses r.ViewDistanceScale 0.4, foliage LOD 0.25, mesh LOD 2.0 and no
+-- CSM cascades; perf.txt forced 0.9 / 0.7 / 1.5 / 1, so "boost" made Low players draw MORE. Each setting now has a
+-- cheap direction and is clamped to the player's own value. Same idea as BetterPerf in Splitgate Reborn
+-- (github.com/Splitgate-Architects/Splitgate-Mods, MIT, (c) 2026 Daniel Klingel).
+local CHEAP_LOW = {}
+for _, n in ipairs({ "r.ViewDistanceScale", "foliage.LODDistanceScale", "r.Shadow.MaxResolution", "r.Shadow.MaxCSMResolution",
+    "r.Shadow.CSM.MaxCascades", "r.BloomQuality", "r.ShadowQuality", "fx.Niagara.QualityLevel", "r.EmitterSpawnRateScale",
+    "r.ParticleLightQuality", "r.DetailMode", "r.ScreenPercentage", "r.TranslucencyLightingVolumeDim",
+    "fx.Budget.GameThread", "fx.Budget.RenderThread", "fx.Budget.GameThreadConcurrent" }) do CHEAP_LOW[n] = true end
+local CHEAP_HIGH = {}
+for _, n in ipairs({ "r.StaticMeshLODDistanceScale", "r.Nanite.MaxPixelsPerEdge", "r.Shadow.RadiusThreshold",
+    "r.Shadow.Virtual.ResolutionLodBiasDirectional", "r.Shadow.Virtual.ResolutionLodBiasLocal",
+    "r.SkeletalMeshLODBias" }) do CHEAP_HIGH[n] = true end
+local function NeverHeavier(name, value, own)
+    local v, o = tonumber(value), tonumber(own)
+    if not v or not o then return value end
+    if (CHEAP_LOW[name] and v > o) or (CHEAP_HIGH[name] and v < o) then return tostring(own) end
+    return value
+end
+
 -- Apply the list (or restore originals) and verify by reading back.
 local Logged = {}
 local function Apply(restore)
@@ -88,10 +125,12 @@ local function Apply(restore)
             local cur = ReadCVar(cv.name)
             if cur ~= nil then Original[cv.name] = tostring(cur) end
         end
-        local target = restore and Original[cv.name] or cv.value
+        local target = restore and Original[cv.name] or NeverHeavier(cv.name, cv.value, Original[cv.name])
         if not restore and not Logged[cv.name] then
             Logged[cv.name] = true
-            if Original[cv.name] ~= nil and not Close(Original[cv.name], cv.value) then
+            if target ~= cv.value then
+                Log("  " .. cv.name .. ": kept at your own " .. tostring(target) .. " (ours, " .. cv.value .. ", would be heavier)")
+            elseif Original[cv.name] ~= nil and not Close(Original[cv.name], cv.value) then
                 Log("  " .. cv.name .. ": " .. tostring(Original[cv.name]) .. " -> " .. cv.value)
             end
         end
@@ -179,6 +218,8 @@ local function SampleThreads()
         local v = nil
         pcall(function() v = PSS:GetStat(stat) end)
         v = tonumber(v)
+        -- the game reports SECONDS (0.0066); this was logged as "0.0 ms" until 2026-12-15
+        if v and v > 0 and v < 0.5 then v = v * 1000 end
         if v and v > 0 and v < 1000 then
             local list = Thread[key]
             table.insert(list, v)
@@ -301,7 +342,7 @@ local function ApplyTier(level, why)
             local cur = ReadCVar(name)
             if cur ~= nil then Tier.orig[name] = tostring(cur) end
         end
-        local target = want[name] or Tier.orig[name]
+        local target = want[name] and NeverHeavier(name, want[name], Tier.orig[name]) or Tier.orig[name]
         if target ~= nil and not Close(ReadCVar(name), target) then Exec(pc, name .. " " .. target) end
     end
     Tier.level = level
@@ -538,6 +579,8 @@ local function ABSet(on)
     end
 end
 local function ABStart(name, secs)
+    -- a second start would read the test's own values as "original" (2026-12-15: that voided a result)
+    if AB then Log("ab: " .. AB.name .. " is still running, ignored") return "an A/B test is already running" end
     name = OX.Lower(OX.Trim(name or ""))
     local list = {}
     local f = io.open(MOD_DIR .. "ab_" .. name .. ".txt", "r")
@@ -551,13 +594,19 @@ local function ABStart(name, secs)
     if #list == 0 then Log("ab: nothing to test in ab_" .. name .. ".txt") return "no ab_" .. name .. ".txt" end
     local orig = {}
     for _, cv in ipairs(list) do local v = ReadCVar(cv.name); if v ~= nil then orig[cv.name] = tostring(v) end end
-    AB = { name = name, list = list, orig = orig, secs = math.max(10, math.min(60, tonumber(secs) or 30)),
+    AB = { name = name, world = OX.Addr(OX.GetGameState()), list = list, orig = orig, secs = math.max(10, math.min(60, tonumber(secs) or 30)),
            stage = 0, res = { on = {}, off = {} } }
     Log(string.format("ab %s: starting (%d settings, %ds per stage, ON/OFF/ON/OFF)", name, #list, AB.secs))
     return "A/B test '" .. name .. "' started (about " .. math.floor((AB.secs + 3) * 4 / 60 + 0.5) .. " min)"
 end
 local function ABTick()
     if not AB then return end
+    if OX.Addr(OX.GetGameState()) ~= AB.world then      -- match ended: put everything back, no result
+        ABSet(false)
+        Log("ab " .. AB.name .. ": cancelled (map changed)")
+        AB = nil
+        return
+    end
     local now = os.clock()
     if AB.stage == 0 or now >= AB.stageEnd then
         if AB.stage > 0 then

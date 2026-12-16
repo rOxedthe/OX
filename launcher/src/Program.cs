@@ -35,7 +35,7 @@ namespace OXLauncher
 
     public partial class MainForm : Form
     {
-        public const string Version = "0.3.10";
+        public const string Version = "0.3.11";
         const string GameExe = "PortalWars2-Win64-Shipping";
         const string SteamAppId = "2918300";
 
@@ -186,6 +186,10 @@ namespace OXLauncher
                 case "update.seen": settings["lastSeenVersion"] = Version; SaveSettings(); return null;
                 case "hero.pick": { var u = PickHero(); ApplyUserIcon(); return u; }
                 case "hero.clear": foreach (var f in Directory.GetFiles(CustomDir, "hero.*")) File.Delete(f); ApplyUserIcon(); return null;
+                case "custom.get": return CustomState();
+                case "custom.set": return CustomSet(Str(a, "key"), Str(a, "value"));
+                case "custom.pick": return CustomPick(Str(a, "what"));
+                case "custom.clear": CustomClear(Str(a, "what")); return CustomState();
                 case "packs.list": return PacksList();
                 case "packs.catalog": PacksCatalog(id); return new NoReply();
                 case "packs.install": PacksInstallCatalog(id, Str(a, "id")); return new NoReply();
@@ -453,7 +457,14 @@ namespace OXLauncher
             try { return File.ReadAllText(path).IndexOf("REAL 1047 numbers", StringComparison.Ordinal) < 0; }
             catch { return false; }
         }
-        static readonly string[] KeepIfPresent = { "abilities.txt", "rewards.txt", "perf.txt", "br.txt", "hostmode.txt", "tier1.txt", "tier2.txt", "mappass.txt", "hud.txt", "banlist.txt", "config.txt" };
+        // 0.3.11: perf.txt from 0.3.10 or older misses the new CPU savers; replaced once (the old one is in the backup folder).
+        static bool IsOldPerf(string path)
+        {
+            if (!Path.GetFileName(path).Equals("perf.txt", StringComparison.OrdinalIgnoreCase)) return false;
+            try { return File.ReadAllText(path).IndexOf("1047.cosmetics.3p.ShadowsMode", StringComparison.Ordinal) < 0; }
+            catch { return false; }
+        }
+        static readonly string[] KeepIfPresent = { "custom.txt", "abilities.txt", "rewards.txt", "perf.txt", "br.txt", "hostmode.txt", "tier1.txt", "tier2.txt", "mappass.txt", "hud.txt", "banlist.txt", "config.txt" };
 
         void RunInstall(object id)
         {
@@ -496,7 +507,7 @@ namespace OXLauncher
             {
                 string rel = f.Substring(src.Length + 1), dst = Path.Combine(mods, rel);
                 Directory.CreateDirectory(Path.GetDirectoryName(dst));
-                if (File.Exists(dst) && KeepIfPresent.Contains(Path.GetFileName(f), StringComparer.OrdinalIgnoreCase) && !IsOldAbilities(dst)) { kept++; continue; }
+                if (File.Exists(dst) && KeepIfPresent.Contains(Path.GetFileName(f), StringComparer.OrdinalIgnoreCase) && !IsOldAbilities(dst) && !IsOldPerf(dst)) { kept++; continue; }
                 File.Copy(f, dst, true); copied++;
             }
             Log("Copied " + copied + " files (" + kept + " of your config files kept)");

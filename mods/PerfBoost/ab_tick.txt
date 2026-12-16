@@ -1,3 +1,0 @@
-# A/B: move tick dispatch / cleanup work off the game thread (UE5 options, off by default)
-tick.AllowAsyncTickDispatch 1
-tick.AllowAsyncTickCleanup 1
