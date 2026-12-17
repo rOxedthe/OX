@@ -99,46 +99,53 @@ end
 
 -- Tabs become nav buttons when a main menu is built, so edit the class default object:
 -- Store -> visible, selectable, named RANKED. (Career is unhidden by MatchReporter too.)
-local TemplateDone = false
+-- 2026-12-17 (owner: "the career tab disappears whenever I go to matches"): this ran once per game start. The template can be
+-- loaded fresh (after a match), and every menu built from a fresh one had only Play / Weapons / Locker. Now checked every 3 s,
+-- also during matches (the menu is built from it on the way back), and only written when a tab is hidden again.
+local TemplateAddr, TemplateSaid = 0, 0
 local function PatchTemplate()
-    if TemplateDone then return end
     local cdo = StaticFindObject("/Game/UI/MainMenu/WBP_S_MainMenu.Default__WBP_S_MainMenu_C")
     if not OX.Valid(cdo) then return end
-    local n = 0
+    local n, fixed = 0, 0
     pcall(function()
         cdo.MainMenuTabs:ForEach(function(_, e)
             local tab = e:get()
             local id = OX.Lower(OX.Str(tab.TabId))
-            if id == "store" then
-                tab.bHideFromNavigation = false
-                tab.bAllowSelection = true
-                tab.DisplayName = FText("RANKED")
+            local name = (id == "store" and "RANKED") or (id == "battlepass" and "OX PASS") or nil
+            if name or id == "career" then
                 n = n + 1
-            elseif id == "battlepass" then
-                tab.bHideFromNavigation = false
-                tab.bAllowSelection = true
-                tab.DisplayName = FText("OX PASS")
-            elseif id == "career" then
-                tab.bHideFromNavigation = false
-                tab.bAllowSelection = true
+                if tab.bHideFromNavigation ~= false or tab.bAllowSelection ~= true then
+                    tab.bHideFromNavigation = false
+                    tab.bAllowSelection = true
+                    fixed = fixed + 1
+                end
+                if name and OX.Str(tab.DisplayName) ~= name then tab.DisplayName = FText(name) end
             end
         end)
     end)
-    TemplateDone = n > 0
-    Log("template: Store -> RANKED, BattlePass -> OX PASS " .. (TemplateDone and "done (shows after the menu is rebuilt)" or "not found"))
+    local a = OX.Addr(cdo)
+    if (fixed > 0 or a ~= TemplateAddr) and TemplateSaid < 20 then
+        TemplateSaid = TemplateSaid + 1
+        Log(string.format("template: %d of %d tabs needed fixing (Career / RANKED / OX PASS)%s", fixed, n, a ~= TemplateAddr and TemplateAddr ~= 0 and ", template was loaded again" or ""))
+    end
+    TemplateAddr = a
 end
 
 --------------------------------------------------------------------------------
 -- Career tab: un-grey (view model flag + enabled + the tab BP's own grey visuals)
 --------------------------------------------------------------------------------
 local FixedMenu = nil      -- address of the menu we already fixed
+MissingSaid = nil
 local function UngreyCareer(force)
     if OX.InMatch() then return false end
     local menu = FindScene(MENU_CLASS)
     if not menu then return false end
     if not force and FixedMenu == OX.Addr(menu) then return true end
     local btns = OurButtons(menu)
-    if #btns == 0 then return false end
+    if #btns == 0 then
+        if MissingSaid ~= OX.Addr(menu) then MissingSaid = OX.Addr(menu); Log("this menu was built without Career / RANKED / OX PASS") end
+        return false
+    end
     for _, b in ipairs(btns) do
         pcall(function() b.vm.bAllowSelection = true end)
         if b.label:find("store", 1, true) then pcall(function() b.vm.DisplayName = FText("RANKED") end) end
@@ -1525,6 +1532,18 @@ function SKP.List()
         local who, id, name, sub, icon = line:match("^%s*([^#|][^|]-)%s*|%s*([%w_]+)%s*|%s*([^|]-)%s*|%s*([^|]-)%s*|%s*(%S+)%s*$")
         if who and me ~= "" and OX.Lower(who) == me then out[#out + 1] = { id = OX.Lower(id), name = name, sub = sub, icon = icon } end
     end
+    -- the owner's PC (OXSkins\\dev.txt) also gets the others' skins to try on; only this PC sees them on the owner
+    if #out > 0 and ReadFile(SKP.DIR .. "dev.txt") then
+        local seen = {}
+        for _, c in ipairs(out) do seen[c.id] = true end
+        for line in ((ReadFile(SKP.DIR .. "own_skins.txt") or "") .. NL):gmatch("([^\r\n]*)\r?\n") do
+            local who, id, name, _, icon = line:match("^%s*([^#|][^|]-)%s*|%s*([%w_]+)%s*|%s*([^|]-)%s*|%s*([^|]-)%s*|%s*(%S+)%s*$")
+            if who and not seen[OX.Lower(id)] then
+                seen[OX.Lower(id)] = true
+                out[#out + 1] = { id = OX.Lower(id), name = name, sub = "TRY ON - ONLY YOU SEE IT", icon = icon }
+            end
+        end
+    end
     if #out > 0 then out[#out + 1] = { id = "off", name = "GAME SKIN", sub = "THE ONE YOU EQUIPPED" } end
     return out
 end
@@ -1786,12 +1805,10 @@ local NextCheck = 0
 OX.GameLoop(150, function()
     local ok, err = pcall(function()
         pcall(HudTick)
+        local check = os.clock() >= NextCheck
+        if check then NextCheck = os.clock() + 3; pcall(PatchTemplate) end
         if OX.InMatch() then FixedMenu = nil return end
-        if os.clock() >= NextCheck then
-            NextCheck = os.clock() + 3
-            pcall(PatchTemplate)
-            UngreyCareer(false)
-        end
+        if check then UngreyCareer(false) end
         local act = ActiveTabName()
         local key = PageFor(act)
         local oks, errs = pcall(SKP.Tick, act)

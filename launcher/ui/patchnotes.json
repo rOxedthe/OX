@@ -1,5 +1,21 @@
 [
   {
+    "version": "0.3.14",
+    "date": "2026-12-17",
+    "title": "Fixes for friends: zone, Big Shield, buy stations, third person",
+    "items": [
+      "Friends now see the zone wall and their Big Shield in OX Battle Royale, not only the host.",
+      "The zone wall is drawn at the true size of the zone.",
+      "Buy stations sell again while something you bought is still lying in front of them.",
+      "EMP now wears off after 12 seconds instead of blocking portals for the rest of the match.",
+      "You can pick your own dropped item back up after a few seconds.",
+      "Third person (F6): you can walk through portals and reloading works. Aiming in F6 is still being fixed - after a portal or in the air, shots can miss the crosshair.",
+      "Own skins: Plaiz's hands show in first person, and your own skin shows in the menus even before your first match.",
+      "New switch: Show other players' skins (your own skin always stays).",
+      "Career, RANKED and OX PASS tabs stay in the menu after a match."
+    ]
+  },
+  {
     "version": "0.3.13",
     "date": "2026-12-17",
     "title": "Smoother hosting and fixes for everyone in the lobby",

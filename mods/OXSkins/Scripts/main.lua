@@ -1732,8 +1732,8 @@ local FPActor = nil          -- the first-person arms actor the pieces are on (k
 -- 2026-12-12: the character the third-person Valk was last built on. The arms built twice per life: the 1.5 s
 -- retry put them on the NEW character's arms right after a respawn, then auto-apply dropped them (still drawn,
 -- forgotten) and built them again. Now arms only go on the character whose Valk build has finished.
-local FPPawnAddr = 0
-local FPBuiltFor = 0     -- the character the arms were last built for: one build per life (it also built at death)
+FPPawnAddr = 0
+FPBuiltFor = 0     -- the character the arms were last built for: one build per life (it also built at death)
 function TryFirstPerson()
     local s, cls = FPSettings, FPCls
     if not s then return false end
@@ -2069,7 +2069,17 @@ function TPPlayMeshes()
                 local noSee, only = OX.Bool(OX.Prop(c, "bOwnerNoSee")), OX.Bool(OX.Prop(c, "bOnlyOwnerSee"))
                 local k = OX.Addr(c)
                 if not T.seen[k] and (noSee or only) then T.seen[k] = { c = c, noSee = noSee } end
-                if only and not noSee then pcall(function() c:SetOwnerNoSee(true) end)            -- first-person arms and gun
+                if only and not noSee then
+                    pcall(function() c:SetOwnerNoSee(true) end)                                   -- first-person arms and gun
+                    -- 2026-12-17 (owner: "reload and the ammo count don't work" in F6): a hidden mesh stops animating, and the
+                    -- reload only finishes on a signal from the first-person animation. Keep it animating while hidden.
+                    if T.seen[k] and T.seen[k].tick == nil then
+                        local t = OX.Prop(c, "VisibilityBasedAnimTickOption")
+                        if t ~= nil then
+                            T.seen[k].tick = t
+                            pcall(function() c.VisibilityBasedAnimTickOption = 0 end)
+                        end
+                    end
                 elseif noSee and not only then pcall(function() c:SetOwnerNoSee(false) end) end   -- body and world gun
             end
         end
@@ -2079,17 +2089,334 @@ function TPPlayOff(why)
     local T = TPPlay
     if not T then return end
     TPPlay = nil
+    pcall(TPPortals, T, false)
+    if T.offset then pcall(TPOffsets, T, false) end
+    if T.native and OX.Valid(T.pawn) and not OX.Bool(OX.Prop(T.pawn, "bTearOff")) then
+        local okr, er = pcall(function() T.pawn:RestoreCameraMode() end)
+        if not okr then Log("third person: RestoreCameraMode failed: " .. tostring(er)) end
+    end
     if OX.Valid(T.pc) then
         pcall(function() T.pc:ClientSetCameraMode(FName("Default")) end)
         local cm = OX.Prop(T.pc, "PlayerCameraManager")
         if OX.Valid(cm) then pcall(function() cm.DefaultFOV = T.fov; cm.FreeCamDistance = T.dist; cm.FreeCamOffset = T.off; cm.ViewTargetOffset = T.up end) end
     end
     if OX.Valid(T.pawn) and not OX.Bool(OX.Prop(T.pawn, "bTearOff")) then
-        for _, m in pairs(T.seen) do if OX.Valid(m.c) then pcall(function() m.c:SetOwnerNoSee(m.noSee) end) end end
+        for _, m in pairs(T.seen) do
+            if OX.Valid(m.c) then
+                pcall(function() m.c:SetOwnerNoSee(m.noSee) end)
+                if m.tick ~= nil then pcall(function() m.c.VisibilityBasedAnimTickOption = m.tick end) end
+            end
+        end
         FPCopiesHidden(false)
     end
     Log("third person off" .. (why and (" (" .. why .. ")") or ""))
 end
+-- 2026-12-17 (owner: "in 3rd person you can't go through portals, you just phase through"): the game's camera modes have
+-- bUseCameraForTeleports, so the portal crossing is checked at the camera. In F6 the camera is 2.6 m behind: the body walks
+-- through the portal before the camera gets there. While F6 is on, the modes on the character's camera stack check the body
+-- instead; put back as they were when F6 goes off. Re-checked every second (zooming pushes another mode).
+function TPPortals(T, on)
+    T.portalModes = T.portalModes or {}
+    if not on then
+        local alive = OX.Valid(T.pawn) and not OX.Bool(OX.Prop(T.pawn, "bTearOff"))
+        if not alive then T.portalModes = {} return end        -- a dying character is never touched; the next one has fresh modes
+        for _, m in pairs(T.portalModes) do if OX.Valid(m) then pcall(function() m.bUseCameraForTeleports = true end) end end
+        T.portalModes = {}
+        return
+    end
+    local cc = OX.Prop(T.pawn, "CameraComponent")
+    if not OX.Valid(cc) then return end
+    local n = 0
+    pcall(function()
+        cc.CameraModeStack.CameraModeStack:ForEach(function(_, e)
+            local m = e:get()
+            if OX.Valid(m) and m.bUseCameraForTeleports == true then
+                m.bUseCameraForTeleports = false
+                T.portalModes[OX.Addr(m)] = m
+                n = n + 1
+            end
+        end)
+    end)
+    if n > 0 and (T.portalSaid or 0) < 6 then
+        T.portalSaid = (T.portalSaid or 0) + 1
+        Log("third person: portals now check your body, not the camera (" .. n .. " camera mode(s))")
+    end
+end
+-- 2026-12-17 FIX (owner's screenshots: crosshair up at her head, portals land low and straight ahead). The aim log said it:
+-- portals followed "straight ahead of the body", 20 m off the crosshair. The game fires portals along the character's own
+-- camera component, which is only turned by the game's camera modes; in F6 (FreeCam) nothing turns it, so it stays level and
+-- follows the body. While F6 is on it is turned to your aim every frame (one small call); the camera modes take it back after.
+-- 2026-12-17 (owner, still: "the aiming is the issue and the portals"): turning the character's camera to the aim made its line
+-- PARALLEL to the crosshair's, 2.6 m apart, and parallel lines hit different spots on floors, angled walls and anything near.
+-- Now: find what the crosshair is on (one trace from the screen camera, 150 m, ignoring me), then turn the character's camera to
+-- look at that spot from where it is. Shots and portals land on the crosshair unless something blocks the eyes' own line.
+AIM = AIM or {}
+function AIM.Atan2(y, x)                            -- math.atan takes 1 argument here
+    if x > 0 then return math.atan(y / x) end
+    if x < 0 then return math.atan(y / x) + (y >= 0 and math.pi or -math.pi) end
+    return y > 0 and math.pi / 2 or (y < 0 and -math.pi / 2 or 0)
+end
+function AIM.LookAt(from, to)                       -- rotator from a point to a point
+    local dx, dy, dz = to.X - from.X, to.Y - from.Y, to.Z - from.Z
+    return { Pitch = math.deg(AIM.Atan2(dz, math.sqrt(dx * dx + dy * dy))), Yaw = math.deg(AIM.Atan2(dy, dx)), Roll = 0 }
+end
+AIM.REACH = 15000
+function AIM.Trace(T, a, b)                         -- hit point between a and b, or nil
+    T.ksl = T.ksl or StaticFindObject("/Script/Engine.Default__KismetSystemLibrary")
+    if not T.ignore then
+        T.ignore = { T.pawn }
+        local got = {}
+        pcall(function() T.pawn:GetAttachedActors(got, true, true) end)
+        for _, x in ipairs(List(got)) do T.ignore[#T.ignore + 1] = x end
+    end
+    local c, out = { R = 0, G = 0, B = 0, A = 0 }, {}
+    local hit = T.ksl:LineTraceSingle(T.pawn, a, b, 0, false, T.ignore, 0, out, true, c, c, 0.0)
+    if hit ~= true then return nil end
+    local p = out.ImpactPoint or out.Location or (out.OutHit and (out.OutHit.ImpactPoint or out.OutHit.Location))
+    if p and p.X then return { X = p.X, Y = p.Y, Z = p.Z } end
+    -- the hit point didn't come back: narrow it down with yes/no traces (8 of them, 0.6 m at 150 m)
+    local lo, hi = 0, 1
+    for _ = 1, 8 do
+        local m = (lo + hi) / 2
+        local e = { X = a.X + (b.X - a.X) * m, Y = a.Y + (b.Y - a.Y) * m, Z = a.Z + (b.Z - a.Z) * m }
+        if T.ksl:LineTraceSingle(T.pawn, a, e, 0, false, T.ignore, 0, {}, true, c, c, 0.0) == true then hi = m else lo = m end
+    end
+    if not T.bisectSaid then T.bisectSaid = true; Log("aim: the trace gives no hit point here, found by narrowing down instead") end
+    return { X = a.X + (b.X - a.X) * hi, Y = a.Y + (b.Y - a.Y) * hi, Z = a.Z + (b.Z - a.Z) * hi }
+end
+function AIM.Converge(T, r)
+    local plain = { Pitch = r.Pitch, Yaw = r.Yaw, Roll = 0 }
+    if T.noConverge then return plain end
+    local ok, res = pcall(function()
+        local cm = T.pc.PlayerCameraManager
+        local cl, d = cm:GetCameraLocation(), AIM.Dir(cm:GetCameraRotation())
+        local a = { X = cl.X, Y = cl.Y, Z = cl.Z }
+        local b = { X = a.X + d.X * AIM.REACH, Y = a.Y + d.Y * AIM.REACH, Z = a.Z + d.Z * AIM.REACH }
+        local p = AIM.Trace(T, a, b) or b
+        local from = T.cc:K2_GetComponentLocation()
+        -- the spot is behind or right at the eyes (aiming at something between camera and me): keep the plain aim
+        local ahead = (p.X - from.X) * d.X + (p.Y - from.Y) * d.Y + (p.Z - from.Z) * d.Z
+        if ahead < 50 then return plain end
+        return AIM.LookAt({ X = from.X, Y = from.Y, Z = from.Z }, p)
+    end)
+    if not ok then T.noConverge = true; Log("aim: can't find what the crosshair is on: " .. tostring(res)); return plain end
+    return res
+end
+AIM_VIEW_MARK = MOD_DIR .. "aim_view_trying.txt"
+AIM_VIEW_DEAD = MOD_DIR .. "aim_view_crashed.txt"
+do
+    local f = io.open(AIM_VIEW_MARK, "r")
+    if f then
+        f:close(); os.remove(AIM_VIEW_MARK)
+        local w = io.open(AIM_VIEW_DEAD, "w"); if w then w:write("the game crashed on the first F6 camera update\n"); w:close() end
+    end
+end
+function TPAimCam()
+    local T = TPPlay
+    if not T or T.noAimCam then return end
+    if not T.cc then
+        T.cc = OX.Prop(T.pawn, "CameraComponent")
+        if not OX.Valid(T.cc) then T.noAimCam = true; Log("aim: no camera component on the character, portals keep the body's line") return end
+    end
+    local ok, e = pcall(function()
+        local r = T.pc:GetControlRotation()
+        local before = T.cc:K2_GetComponentRotation()
+        local look = AIM.Converge(T, r)
+        -- 2026-12-17 (20 portals, 17:52): shots follow the BODY's level facing, not any camera we turned. In first person the
+        -- engine asks the character's camera for its view every frame (GetCameraView), and that keeps the game's aim up to date.
+        -- FreeCam skips that call, so the aim froze level. Ask for it ourselves every frame (the engine's own call).
+        if not T.noView then
+            if not T.viewTried then
+                T.viewTried = true
+                if io.open(AIM_VIEW_DEAD, "r") then T.noView = true; Log("aim: skipping the camera update (it crashed the game before)") end
+                local mk = io.open(AIM_VIEW_MARK, "w"); if mk then mk:write(os.date()); mk:close() end
+            end
+            if not T.noView then
+                local okv, ev = pcall(function() T.cc:GetCameraView(0.016, {}) end)
+                if T.viewTried == true then T.viewTried = 2; os.remove(AIM_VIEW_MARK); Log("aim: the game's camera update runs in F6" .. (okv and "" or (" - failed: " .. tostring(ev)))) end
+                if not okv then T.noView = true end
+            end
+        end
+        -- 2026-12-17: per-frame record of every line a shot could come from (the aim log matches each portal to all of them)
+        local function V(q) return { X = q.X, Y = q.Y, Z = q.Z } end
+        local cm = T.pc.PlayerCameraManager
+        local h = { t = os.clock(), drift = 0 }
+        h.A = { V(cm:GetCameraLocation()), AIM.Dir(cm:GetCameraRotation()) }
+        h.B = { V(T.cc:K2_GetComponentLocation()), AIM.Dir(T.cc:K2_GetComponentRotation()) }
+        if T.anim == nil then T.anim = OX.Prop(T.pawn, "AnimCamera") or false end
+        if T.anim and OX.Valid(T.anim) then
+            pcall(function()
+                T.anim:K2_SetWorldRotation(look, false, {}, false)
+                h.C = { V(T.anim:K2_GetComponentLocation()), AIM.Dir(T.anim:K2_GetComponentRotation()) }
+            end)
+        end
+        pcall(function()
+            local el, er = {}, {}
+            T.pawn:GetActorEyesViewPoint(el, er)
+            if el.X and er.Pitch then h.D = { V(el), AIM.Dir(er) } end
+        end)
+        local me = T.pawn:K2_GetActorLocation()
+        h.E = { { X = me.X, Y = me.Y, Z = me.Z + (tonumber(T.pawn.BaseEyeHeight) or 64) }, AIM.Dir(T.pawn:K2_GetActorRotation()) }
+        T.hist = T.hist or {}
+        table.insert(T.hist, h)
+        if #T.hist > 90 then table.remove(T.hist, 1) end
+    end)
+    if not ok then T.noAimCam = true; Log("aim: can't turn the character's camera: " .. tostring(e)) end
+end
+OX.GameLoop(1, function()
+    local T = TPPlay
+    if not T or T.native then return end
+    -- 2026-12-17 18:10 crash (access violation inside UE4SS, OXSkins running): this per-frame code wrote into T.pawn after it
+    -- was gone (death / respawn). Check the pawn and controller every frame, and never touch a dying one.
+    if not OX.Valid(T.pawn) or not OX.Valid(T.pc) then return end
+    if (T.tearAt or 0) < os.clock() then
+        T.tearAt = os.clock() + 0.1
+        T.dying = OX.Bool(OX.Prop(T.pawn, "bTearOff"))
+    end
+    if T.dying then return end
+    local okc, cur = pcall(function() return T.pc.Pawn end)
+    if not okc or not OX.Valid(cur) or OX.Addr(cur) ~= OX.Addr(T.pawn) then return end
+    if T.offset then
+        -- 2026-12-17 (owner: "when I jump or glide down it breaks"): jumping / gliding / sliding push the game's falling / slide
+        -- camera modes. Move a new one behind you in the same frame it appears (only the top of the stack is looked at).
+        pcall(function()
+            local new = false
+            T.cc.CameraModeStack.CameraModeStack:ForEach(function(_, e)          -- 1-3 modes
+                local m = e:get()
+                if OX.Valid(m) and not (T.offs and T.offs[OX.Addr(m)]) then new = true end
+            end)
+            if new then TPOffsets(T, true) end
+        end)
+        return
+    end
+    -- 2026-12-17 18:02: TPAimCam (trace + camera update + 5-line record every frame) cost 14% of the game thread with 15-20 ms
+    -- spikes. It never moved the shots; RemoteViewPitch below is what made them follow the aim. Off.
+    if AIM_HEAVY then TPAimCam() end
+    -- FreeCam: the engine's GetBaseAimRotation uses the body's rotation plus RemoteViewPitch while the camera is FreeCam (APawn::
+    -- InFreeCam). The body is level, so feed it the aim's pitch (1 byte, 1.4 degree steps).
+    -- 2026-12-17 (owner screenshot): after a portal the aim keeps a sideways roll. The game's own camera straightens it, FreeCam
+    -- doesn't, so the view and the shots stay tilted. Ease the roll back to 0 (fast, so it looks like the normal camera).
+    if not T.noRoll then
+        local okr = pcall(function()
+            local cr = T.pc:GetControlRotation()
+            local roll = ((cr.Roll + 180) % 360) - 180
+            if math.abs(roll) > 0.05 then
+                local nr = math.abs(roll) < 1 and 0 or roll * 0.8
+                T.pc:SetControlRotation({ Pitch = cr.Pitch, Yaw = cr.Yaw, Roll = nr })
+                if not T.rollSaid then T.rollSaid = true; Log(string.format("third person: straightening a %.0f degree tilt (portal)", roll)) end
+            end
+        end)
+        if not okr then T.noRoll = true; Log("aim: can't straighten the tilt") end
+    end
+    if not T.noPitch then
+        local okp = pcall(function()
+            local pitch = T.pc:GetControlRotation().Pitch % 360
+            T.pawn.RemoteViewPitch = math.floor(pitch * 255 / 360 + 0.5) % 256
+        end)
+        if not okp then T.noPitch = true; Log("aim: can't set RemoteViewPitch") end
+    end
+end)
+-- OFF: AGF1047Character:SetCameraMode(GF1047CameraMode_ThirdPerson) crashes the game itself (2026-12-17 17:43 and 17:45, the second
+-- time straight from first person, the log ends at "switching to the game's own third-person camera..."). Never call it.
+TP_NATIVE = false
+-- 2026-12-17 17:43 CRASH: F7 (front camera) on, then F6 switched the game's camera mode in the same frame the front camera was
+-- being removed. A marker file is written right before the switch and removed right after: if the game dies in between, the next
+-- start finds it and F6 keeps to FreeCam (delete OXSkins\tp_native_crashed.txt to try the game's camera again).
+TP_MARK = MOD_DIR .. "tp_native_trying.txt"
+TP_DEAD = MOD_DIR .. "tp_native_crashed.txt"
+do
+    local f = io.open(TP_MARK, "r")
+    if f then
+        f:close(); os.remove(TP_MARK)
+        local w = io.open(TP_DEAD, "w"); if w then w:write("the game crashed while F6 switched to its own third-person camera\n"); w:close() end
+        Log("third person: the game crashed last time while switching to its own third-person camera - F6 uses FreeCam now")
+    end
+    local d = io.open(TP_DEAD, "r")
+    if d then d:close(); TP_NATIVE = false end
+end
+-- the game's own third-person camera (AGF1047Character:SetCameraMode). If the mode has no offset curve the camera would stay at
+-- the eyes: then the game's own third-person curve (made for emotes) is given to it. Checked again in the tick (see TPNativeCheck).
+function TPNative(T)
+    local cls = StaticFindObject("/Script/GameFramework1047.GF1047CameraMode_ThirdPerson")
+    if not OX.Valid(cls) then Log("third person: the game's third-person camera class isn't there, using FreeCam") return false end
+    Log("third person: switching to the game's own third-person camera...")
+    local mk = io.open(TP_MARK, "w"); if mk then mk:write(os.date()); mk:close() end
+    local ok, err = pcall(function() T.pawn:SetCameraMode(cls, false) end)
+    os.remove(TP_MARK)
+    if not ok then Log("third person: SetCameraMode failed (" .. tostring(err) .. "), using FreeCam") return false end
+    T.nativeAt = os.clock()
+    return true
+end
+TP_CURVE = "/Game/Player/Camera/ThirdPerson/C_ThirdPerson_Emote_OffsetCurve.C_ThirdPerson_Emote_OffsetCurve"
+function TPNativeCheck(T)
+    if not T.native or T.nativeDone or os.clock() - (T.nativeAt or 0) < 0.4 then return end
+    T.nativeDone = true
+    local cc = OX.Prop(T.pawn, "CameraComponent")
+    local mode, names = nil, {}
+    pcall(function()
+        cc.CameraModeStack.CameraModeStack:ForEach(function(_, e)
+            local m = e:get()
+            if OX.Valid(m) then
+                names[#names + 1] = OX.ClassName(m)
+                if not mode and OX.ClassName(m):find("ThirdPerson", 1, true) then mode = m end
+            end
+        end)
+    end)
+    local curve = mode and OX.Prop(mode, "OffsetCurve") or nil
+    local fixed = ""
+    if mode and not OX.Valid(curve) then
+        local c = StaticFindObject(TP_CURVE)
+        if not OX.Valid(c) then pcall(function() LoadAsset(TP_CURVE) end); c = StaticFindObject(TP_CURVE) end
+        if OX.Valid(c) and pcall(function() mode.OffsetCurve = c end) then fixed = ", gave it the game's third-person curve" end
+    end
+    local d = "?"
+    pcall(function()
+        local a, b = T.pc.PlayerCameraManager:GetCameraLocation(), T.pawn:K2_GetActorLocation()
+        d = string.format("%.0f cm", math.sqrt((a.X - b.X) ^ 2 + (a.Y - b.Y) ^ 2 + (a.Z - b.Z) ^ 2))
+    end)
+    Log("third person: camera modes now " .. table.concat(names, " > ") .. ", curve " .. (OX.Valid(curve) and OX.ClassName(curve) or "none") .. fixed .. ", camera " .. d .. " from you")
+end
+-- 2026-12-17 ROOT CAUSE of "shots only move horizontally": UE's APawn::GetBaseAimRotation ignores the camera while the camera
+-- style is FreeCam (APawn::InFreeCam) and uses the body's rotation, which is level. So F6 no longer uses FreeCam: the game's own
+-- camera modes stay on and each mode's ViewOffset moves the view back over the shoulder. The engine then aims through that camera,
+-- so shots and portals go to the crosshair. Only property values are set (SetCameraMode crashed). Put back on F6 off.
+-- OFF: the game ignores ViewOffset (2026-12-17 18:00 and 18:07: the camera stayed at eye height, 63 cm, after 2.5 s)
+TP_OFFSET = false
+AIM_HEAVY = false        -- per-frame camera turning / recording (diagnostic, heavy)
+AIM_LOG = false          -- per-portal aim lines (diagnostic)
+TP_BACK = 250
+function TPOffsets(T, on)
+    T.offs = T.offs or {}
+    if not on then
+        if OX.Valid(T.pawn) and not OX.Bool(OX.Prop(T.pawn, "bTearOff")) then
+            for _, o in pairs(T.offs) do if OX.Valid(o.m) then pcall(function() o.m.ViewOffset = o.v end) end end
+        end
+        T.offs = {}
+        return true
+    end
+    local cc = OX.Prop(T.pawn, "CameraComponent")
+    if not OX.Valid(cc) then return false end
+    T.cc = cc
+    local n = 0
+    pcall(function()
+        cc.CameraModeStack.CameraModeStack:ForEach(function(_, e)
+            local m = e:get()
+            if OX.Valid(m) then
+                local a = OX.Addr(m)
+                if not T.offs[a] then
+                    local v = m.ViewOffset
+                    T.offs[a] = { m = m, v = { X = v.X, Y = v.Y, Z = v.Z } }
+                    n = n + 1
+                end
+                local o = T.offs[a].v
+                m.ViewOffset = { X = o.X - TP_BACK, Y = o.Y + TP_SHOULDER, Z = o.Z + AIM_OVER }
+            end
+        end)
+    end)
+    if n > 0 and (T.offSaid or 0) < 6 then T.offSaid = (T.offSaid or 0) + 1; Log("third person: moved " .. n .. " of the game's camera mode(s) behind you") end
+    return next(T.offs) ~= nil
+end
+TP_SHOULDER = 50                          -- cm to the right of the eyes
 AIM_OVER = 32                             -- cm above the eyes: the crosshair clears the head, portals land this much under it
 function TPEyeUp(pawn)                    -- eye height over the actor's centre (lower when crouching), plus AIM_OVER
     local up = 64
@@ -2113,19 +2440,31 @@ function TPPlayOn(pawn, pc)
         -- 2026-12-17 (owner: "the portal goes always straight, not where the crosshair is"): portals are fired from the eyes, the
         -- crosshair is the camera's. The camera sat 45 cm to the right, so portals landed 45 cm left of it at every distance.
         -- Now it is straight behind the eyes (no side offset) and AIM_OVER above them, so it looks over the head.
-        cm.FreeCamOffset = { X = 0, Y = 0, Z = 0 }
-        cm.ViewTargetOffset = { X = 0, Y = 0, Z = TPEyeUp(pawn) }
-        pc:ClientSetCameraMode(FName("FreeCam"))
+        -- 2026-12-17 later: with AIM.Converge the shot goes to what the crosshair is on, so the camera goes back over the right
+        -- shoulder (owner's screenshots: straight behind, her head covered the crosshair and the target)
+        -- 2026-12-17 last: the game's OWN third-person camera mode (death cam / emotes) when it takes. Then the character's
+        -- camera itself sits behind the shoulder and the game aims bullets and portals from it: they go to the crosshair by
+        -- construction (the FreeCam crosshair and the shots never agreed, owner's screenshots 17:35-17:36). FreeCam = fallback.
+        if TP_NATIVE and TPNative(TPPlay) then
+            TPPlay.native = true
+        elseif TP_OFFSET and TPOffsets(TPPlay, true) then
+            TPPlay.offset = true
+        else
+            cm.FreeCamOffset = { X = 0, Y = TP_SHOULDER, Z = 0 }
+            cm.ViewTargetOffset = { X = 0, Y = 0, Z = TPEyeUp(pawn) }
+            pc:ClientSetCameraMode(FName("FreeCam"))
+        end
         TPPlayMeshes()
         FPCopiesHidden(true)
     end)
+    if ok then pcall(TPPortals, TPPlay, true) end
     if not ok then Log("third person failed: " .. tostring(err)); TPPlayOff("failed") return false end
-    Log("third person on: behind view, you can play in it (F6 again = first person)")
+    Log("third person on: " .. (TPPlay.native and "the game's own third-person camera" or TPPlay.offset and "the game's camera moved behind you (no FreeCam)" or "behind view (FreeCam)") .. ", you can play in it (F6 again = first person)")
     return true
 end
 -- 2026-12-17 (owner: "the crosshair doesn't match with the portal position" in F6): the game keeps the trace of every portal shot.
 -- Where it starts, seen along the shot: right 0 = from the eyes, right 45 = from our camera. Only read and logged, 12 shots at most.
-AIM = {}
+AIM = AIM or {}
 function AIM.Along(dir, d)                          -- d split into: along the shot, to the right of it, above it
     local n = math.sqrt(dir.X ^ 2 + dir.Y ^ 2 + dir.Z ^ 2)
     local x, y, z = dir.X / n, dir.Y / n, dir.Z / n
@@ -2135,42 +2474,66 @@ function AIM.Along(dir, d)                          -- d split into: along the s
     local along = d.X * x + d.Y * y + d.Z * z
     return along, right, d.X * (-z * x / h) + d.Y * (-z * y / h) + d.Z * h
 end
+function AIM.Dir(r)                                 -- rotator -> unit vector
+    local p, y = math.rad(r.Pitch or 0), math.rad(r.Yaw or 0)
+    return { X = math.cos(p) * math.cos(y), Y = math.cos(p) * math.sin(y), Z = math.sin(p) }
+end
+function AIM.Off(o, d, q)                           -- how far q is from the line o + t*d, and how far along it
+    local v = { X = q.X - o.X, Y = q.Y - o.Y, Z = q.Z - o.Z }
+    local t = v.X * d.X + v.Y * d.Y + v.Z * d.Z
+    local x, y, z = v.X - t * d.X, v.Y - t * d.Y, v.Z - t * d.Z
+    return math.sqrt(x * x + y * y + z * z), t
+end
+-- 2026-12-17 (owner: "the portal isn't firing from the crosshair" in F6). The portal shot's ability object wasn't found, so the
+-- portals themselves are watched: when one lands, how far is its centre from the camera's line (the crosshair), from the eyes'
+-- line, and from the line straight ahead of the body. The smallest is where portals come from. 12 portals at most.
 function AIM.Look(T)
-    if T.shots == nil then                          -- one search each time F6 is switched on
-        T.shots, T.fire, T.last = 0, nil, nil
-        for _, ab in ipairs(OX.FindAll({ "GF1047GameplayAbility_FirePortal" })) do
-            if not OX.IsCDO(ab) and OX.Addr(OX.Call(ab, "GetAvatarActorFromActorInfo")) == OX.Addr(T.pawn) then T.fire = ab end
-        end
-        Log("aim: " .. (T.fire and "watching the portal shots" or "the portal shot wasn't found"))
-    end
-    if not OX.Valid(T.fire) or T.shots >= 12 then return end
+    T.shots = T.shots or 0
+    if T.shots >= 20 then return end
     local function v(q) return { X = q.X, Y = q.Y, Z = q.Z } end
-    local hit = T.fire.CurrentHitResult
-    local a, b, p = v(hit.TraceStart), v(hit.TraceEnd), v(hit.ImpactPoint)
-    local key = string.format("%.1f %.1f %.1f", b.X, b.Y, b.Z)
-    local first = T.last == nil
-    if key == T.last then return end
-    T.last = key
-    if first or (a.X == b.X and a.Y == b.Y and a.Z == b.Z) then return end      -- the shot from before F6, or an empty one
-    T.shots = T.shots + 1
-    local dir = { X = b.X - a.X, Y = b.Y - a.Y, Z = b.Z - a.Z }
-    local function from(o) return AIM.Along(dir, { X = a.X - o.X, Y = a.Y - o.Y, Z = a.Z - o.Z }) end
-    local me, cam = v(T.pawn:K2_GetActorLocation()), v(T.pc.PlayerCameraManager:GetCameraLocation())
-    local _, mr, mu = from(me)
-    local ca, cr, cu = from(cam)
-    local far = AIM.Along(dir, { X = p.X - a.X, Y = p.Y - a.Y, Z = p.Z - a.Z })
-    local vel = v(T.pawn:GetVelocity())
-    local where = "no portal"
-    pcall(function()
-        local po = T.fire.PlacedPortal:Get()
-        if OX.Valid(po) then
-            local q = v(po:K2_GetActorLocation())
-            local _, pr, pu = AIM.Along(dir, { X = q.X - p.X, Y = q.Y - p.Y, Z = q.Z - p.Z })
-            where = string.format("portal centre right %.0f up %.0f of the hit", pr, pu)
+    local cm = T.pc.PlayerCameraManager
+    local now = { cam = v(cm:GetCameraLocation()), camDir = AIM.Dir(cm:GetCameraRotation()), me = v(T.pawn:K2_GetActorLocation()),
+                  aim = AIM.Dir(T.pc:GetControlRotation()), body = AIM.Dir(T.pawn:K2_GetActorRotation()) }
+    now.eyes = { X = now.me.X, Y = now.me.Y, Z = now.me.Z + (tonumber(T.pawn.BaseEyeHeight) or 64) }
+    local prev = T.view or now
+    T.view = now
+    local now0 = os.clock()
+    AIM.cls = AIM.cls or StaticFindObject("/Script/GameFramework1047.GF1047Portal")
+    local gps = StaticFindObject("/Script/Engine.Default__GameplayStatics")
+    if not OX.Valid(AIM.cls) or not OX.Valid(gps) then return end
+    local got = {}
+    gps:GetAllActorsOfClass(T.pc, AIM.cls, got)
+    T.seenPortals = T.seenPortals or {}
+    local first = T.portalsKnown == nil
+    T.portalsKnown = true
+    for _, x in ipairs(List(got)) do
+        local a, q = OX.Addr(x), v(x:K2_GetActorLocation())
+        local was = T.seenPortals[a]
+        T.seenPortals[a] = q
+        local moved = not was or math.abs(was.X - q.X) + math.abs(was.Y - q.Y) + math.abs(was.Z - q.Z) > 30
+        if moved and not first then
+            T.shots = T.shots + 1
+            local NAMES = { A = "crosshair", B = "character camera", C = "AnimCamera", D = "eye viewpoint", E = "body facing" }
+            local best = {}
+            for _, h in ipairs(T.hist or {}) do
+                if now0 - h.t < 1.0 then
+                    for _, k in ipairs({ "A", "B", "C", "D", "E" }) do
+                        local l = h[k]
+                        if l then
+                            local o = AIM.Off(l[1], l[2], q)
+                            if not best[k] or o < best[k][1] then best[k] = { o, now0 - h.t } end
+                        end
+                    end
+                end
+            end
+            local parts = {}
+            for _, k in ipairs({ "A", "B", "C", "D", "E" }) do
+                parts[#parts + 1] = best[k] and string.format("%s %.0f cm (%.0f ms)", NAMES[k], best[k][1], best[k][2] * 1000) or (NAMES[k] .. " n/a")
+            end
+            local _, dist = AIM.Off(prev.cam, prev.camDir, q)
+            Log(string.format("aim: portal %d at %.0f m - %s", T.shots, dist / 100, table.concat(parts, " | ")))
         end
-    end)
-    Log(string.format("aim: portal shot %d starts right %.0f up %.0f of me, right %.0f up %.0f ahead %.0f of the camera; hit %.0f cm away; %s; speed %.0f",
-        T.shots, mr, mu, cr, cu, ca, far, where, math.sqrt(vel.X ^ 2 + vel.Y ^ 2 + vel.Z ^ 2)))
+    end
 end
 -- END AIM
 function TPPlayTick()
@@ -2181,16 +2544,23 @@ function TPPlayTick()
     end
     if OX.Addr(OX.Call(T.pc, "GetViewTarget")) ~= OX.Addr(T.pawn) then TPPlayOff("the game changed the view") return end
     TPPlayMeshes()                        -- new weapons, and anything the game switched back
+    if os.clock() >= (T.portalAt or 0) then
+        T.portalAt = os.clock() + 1
+        pcall(TPPortals, T, true)
+        if T.offset then pcall(TPOffsets, T, true) end          -- zoom / slide push new modes
+    end
+    pcall(TPNativeCheck, T)
     local up = TPEyeUp(T.pawn)            -- crouching moves the eyes; the camera follows them
-    if math.abs(up - (T.eyeUp or 0)) > 2 then
+    if T.native then up = T.eyeUp or up end
+    if not T.native and math.abs(up - (T.eyeUp or 0)) > 2 then
         T.eyeUp = up
         pcall(function() T.pc.PlayerCameraManager.ViewTargetOffset = { X = 0, Y = 0, Z = up } end)
     end
-    if not T.noAim then
+    if AIM_LOG and not T.noAim then
         local oka, ea = pcall(AIM.Look, T)
         if not oka then T.noAim = true; Log("aim: can't read the portal shot: " .. tostring(ea)) end
     end
-    if not T.checked and os.clock() - T.at > 0.7 then
+    if not T.checked and os.clock() - T.at > (T.offset and 2.5 or 0.7) then     -- the game eases its camera back: give it time
         T.checked = true
         local cm = OX.Prop(T.pc, "PlayerCameraManager")
         local a, b = OX.Call(cm, "GetCameraLocation"), OX.Call(T.pawn, "K2_GetActorLocation")
@@ -2198,6 +2568,18 @@ function TPPlayTick()
         local n = 0
         for _ in pairs(T.seen) do n = n + 1 end
         Log(string.format("third person check: camera is %s from you, %d meshes switched", ok and string.format("%.0f cm", d) or "?", n))
+        if T.offset and ok and d < 100 then
+            -- the game ignored ViewOffset: go to FreeCam (with the RemoteViewPitch aim fix) instead
+            Log("third person: the game's camera didn't move (ViewOffset ignored) - using FreeCam")
+            pcall(TPOffsets, T, false)
+            T.offset = false
+            pcall(function()
+                local cm = T.pc.PlayerCameraManager
+                cm.FreeCamOffset = { X = 0, Y = TP_SHOULDER, Z = 0 }
+                cm.ViewTargetOffset = { X = 0, Y = 0, Z = TPEyeUp(T.pawn) }
+                T.pc:ClientSetCameraMode(FName("FreeCam"))
+            end)
+        end
     end
 end
 
@@ -2218,7 +2600,12 @@ local function ToggleThirdPerson(mode)
         TPPlayOff()
         if mode == "behind" then return end
     end
-    if mode == "behind" and not TPSpec and OX.Valid(TPCam) and TPMode == "front" then ThirdPersonOff() end
+    if mode == "behind" and not TPSpec and OX.Valid(TPCam) and TPMode == "front" then
+        ThirdPersonOff()
+        -- give the camera blend back to you time to finish before the camera mode changes (17:43 crash)
+        OX.Later(500, function() pcall(ToggleThirdPerson, "behind") end)
+        return
+    end
     if not OX.Valid(TPCam) and mode == "behind" then
         local me, mypc = MyPawn(), OX.LocalPC()
         if me and OX.Valid(mypc) and OX.Addr(OX.Call(mypc, "GetViewTarget")) == OX.Addr(me) and TPPlayOn(me, mypc) then return end
@@ -2394,7 +2781,7 @@ end
 -- whatever is equipped, and no locker item is renamed any more. own_skins.txt says who owns which: <player> | <id> | <name> | <subtitle>
 -- | <picture>. The OX SKINS panel in the locker (LeaderboardUI) writes the choice into my_skin.txt: an id, or "off" for the game's skin.
 -- Nothing chosen = the first own skin. Friends' games assume the same, and are told in the lobby chat (!oxskin) when it is another one.
-PICK = { posed = {}, others = {}, skins = {}, hid = {}, orig = {}, me = "" }
+PICK = { dev = DEV == true, posed = {}, others = {}, skins = {}, hid = {}, orig = {}, me = "" }
 function PICK.Own(name)
     if not PICK.list then
         PICK.list = {}
@@ -2423,15 +2810,39 @@ function PICK.Read()
     end
     return PICK.mine
 end
+-- the owner's PC (dev.txt) may also try on the others' skins (2026-12-17, owner: "I can't see their skins in my locker").
+-- Only on this PC: friends are never told about a skin that isn't the owner's own (see PICK.Tell).
+function PICK.Any()
+    PICK.Own("")
+    local all = {}
+    for _, ids in pairs(PICK.list) do for _, id in ipairs(ids) do all[#all + 1] = id end end
+    return all
+end
 function PICK.Id(name, isMe)                        -- what this player wears: an own skin's id, "off", or nil (has no own skin)
     local own = PICK.Own(name)
     if not own then return nil end
     local want = isMe and PICK.Read() or PICK.others[OX.Lower(name)]
     if want == "off" then return "off" end
     for _, id in ipairs(own) do if id == want then return id end end
+    if isMe and PICK.dev then for _, id in ipairs(PICK.Any()) do if id == want then return id end end end
     return own[1]
 end
+-- 2026-12-17 (owner: a launcher switch "Show other players' skins"): OXSkins\others.txt "off" = only your own look is put on.
+-- Read at most every 5 s. Looks already on stay until the next match.
+function PICK.OthersOff()
+    if os.clock() >= (PICK.othersAt or 0) then
+        PICK.othersAt = os.clock() + 5
+        local f = io.open(MOD_DIR .. "others.txt", "r")
+        local t = f and (f:read("*l") or "") or ""
+        if f then f:close() end
+        local off = t:lower():match("^%s*off") ~= nil
+        if off ~= PICK.othersOff then Log("players: other players' looks " .. (off and "OFF (launcher switch)" or "on")) end
+        PICK.othersOff = off
+    end
+    return PICK.othersOff
+end
 function PICK.Looks(name, entries, isMe)            -- the players.txt lines that count for this player right now
+    if not isMe and PICK.OthersOff() then return nil end
     local id = PICK.Id(name, isMe)
     if not id then return entries end
     if id ~= "off" then return { { preset = (id:gsub("%d+$", "")), opts = {} } } end
@@ -2487,6 +2898,9 @@ function PICK.Tell()                                -- only when it isn't the fi
     local now, w = os.clock(), OX.Addr(OX.GetGameState())
     local t = PICK.told
     if not t or t.w ~= w then t = { w = w, at = now - 22, n = 0, id = own[1] }; PICK.told = t end
+    local mine = id == "off"
+    for _, o in ipairs(own) do if o == id then mine = true end end
+    if not mine then return end                     -- someone else's skin, tried on: friends keep seeing the owner's own
     if now - t.at < 30 or people < 2 or (t.id == id and (id == own[1] or people <= t.n)) then return end
     t.at = now
     if PICK.Say("!oxskin " .. id) then t.n, t.id = people, id end
@@ -2698,15 +3112,15 @@ local function PreviewValk(list, pc, paths)
     local gsl = Cached("/Script/Engine.Default__GameplayStatics")
     if not gsl then return end
     local cands, diag = {}, {}
-    local function consider(x, from, mine)
+    local function consider(x, from, mine, pa)
         local cn = OX.ClassName(x)
         if not (cn:find("^SkinBP_") and cn:find("_TP_.*C$")) then return end
         pcall(PreviewLook, x)
         for _, c in ipairs(MeshComponents(x)) do
             if OX.ClassName(c):find("SkeletalMesh") then
                 local seen = OX.Call(c, "WasRecentlyRendered", 0.5) == true
-                table.insert(cands, { skin = x, mesh = c, seen = seen, prof = mine and PICK.Valk(PICK.me, true, list) or nil, locker = not from:find("Party", 1, true) })
-                table.insert(diag, string.format("%s<-%s seen=%s", cn, from, tostring(seen)))
+                table.insert(cands, { skin = x, mesh = c, seen = seen, prof = mine and PICK.Valk(PICK.me, true, list) or nil, locker = not from:find("Party", 1, true), root = OX.Prop(pa, "SkeletalRoot") })
+                table.insert(diag, string.format("%s<-%s seen=%s mine=%s", cn, from, tostring(seen), tostring(mine)))
                 return
             end
         end
@@ -2720,7 +3134,7 @@ local function PreviewValk(list, pc, paths)
                 local att = {}
                 pcall(function() pa:GetAttachedActors(att, true, true) end)
                 local mine = PICK.Mine(pa)
-                for _, x in ipairs(List(att)) do consider(x, OX.ClassName(pa), mine) end
+                for _, x in ipairs(List(att)) do consider(x, OX.ClassName(pa), mine, pa) end
             end
         end
     end
@@ -2731,12 +3145,13 @@ local function PreviewValk(list, pc, paths)
     -- 2026-12-17 (owner's log: 5 s for a switch, the same skin built on 3 characters at once): only characters on screen get it.
     for _, c in ipairs(cands) do
         local a = OX.Addr(c.skin)
-        if c.prof and c.seen and not PreviewBuilt[a] then
+        -- the main menu's own character said "not on screen" every time (2026-12-17 log): it is the only one that is mine, build it
+        if c.prof and (c.seen or not c.locker) and not PreviewBuilt[a] then
             PreviewBuilt[a] = true
             PICK.skins[a] = c.skin
             BuildPreviewOn(c.skin, c.mesh, c.prof)
         end
-        if c.prof and c.locker and PreviewBuilt[a] then pcall(PICK.Stance, c.mesh) end
+        if c.prof and c.locker and PreviewBuilt[a] and OX.Valid(c.root) then pcall(PICK.Stance, c.root) end   -- the skin only copies SkeletalRoot's pose
     end
 end
 
@@ -2815,6 +3230,29 @@ local function PickLook(entries, cn)
 end
 -- a look can bring its own 3D pieces: OXSkins\models_<preset>.txt (same format as models.txt), built on the
 -- skin actor like the locker preview (e.g. dubl's black X badge on the back)
+-- 2026-12-17 (owner: "Plaiz's skin shows in 3rd person but not his hands"): a look's own model only went on the
+-- third-person body; first-person hands were built for the Valk only. When the look is on MY character, its fp=1
+-- pieces go on my first-person arms too (same TryFirstPerson as the Valk; once per life).
+function LookHands(skin, file)
+    local me = MyPawn()
+    if not me or (FPSettings and FPSettings ~= LookFP) then return end   -- the Valk path already owns the hands
+    if LookFPPawn == OX.Addr(me) then return end            -- once per life: the look is put on again and again
+    local own = OX.Call(skin, "GetOwner")
+    if not (OX.Valid(own) and OX.Addr(own) == OX.Addr(me)) then
+        own = OX.Call(skin, "GetAttachParentActor")
+        if not (OX.Valid(own) and OX.Addr(own) == OX.Addr(me)) then return end
+    end
+    local st = ReadModelSettings(file)
+    local cls = StaticFindObject("/Script/ProceduralMeshComponent.ProceduralMeshComponent")
+    if not st or not OX.Valid(cls) then return end
+    local any = false
+    for _, pc in ipairs(st.parts or {}) do if pc.fp then any = true end end
+    if not any then return end
+    FPSettings, FPCls, FPActorAddr, FPBuiltFor = st, cls, nil, 0
+    FPPawnAddr, LookFP, LookFPPawn = OX.Addr(me), st, OX.Addr(me)
+    Log("model: " .. file .. " is on me - its hands go on the first-person arms")
+    pcall(TryFirstPerson)
+end
 local function LookModel(skin, preset)
     local file = "models_" .. preset .. ".txt"
     local chk = io.open(MOD_DIR .. file, "r")
@@ -2827,14 +3265,50 @@ local function LookModel(skin, preset)
     for _, c in ipairs(MeshComponents(skin)) do
         if OX.ClassName(c):find("SkeletalMesh") then
             pcall(BuildPreviewOn, skin, c, { file = file, name = preset })
+            pcall(LookHands, skin, file)
             return
         end
     end
 end
 local MenuStyled, MenuMeLogged = {}, nil
 local MenuPassIdx = 0
+-- 2026-12-17 (owner: "Plaiz says he doesn't see anything", no logs): a friend's menus only knew their name from
+-- MatchReporter\me.txt, written during a match. Without it: no own skin in menus and no OX SKINS panel. The menu's own
+-- party card of the local player has the real name: read it (every 5 s at most, until known) and save me.txt if missing.
+function PICK.MenuName(pc, gsl)
+    if os.clock() < (PICK.nameAt or 0) then return nil end
+    PICK.nameAt = os.clock() + 5
+    local cls = Cached(PREVIEW_CLS[5])
+    if not OX.Valid(pc) or not gsl or not cls then return nil end
+    local got, name = {}, nil
+    pcall(function() gsl:GetAllActorsOfClass(pc, cls, got) end)
+    for _, pa in ipairs(List(got)) do
+        pcall(function()
+            local vm = pa.PortalWarsUIPartyPlayerLoadoutCosmeticPreview.PreviewedPartyPlayerVM
+            local pvm = OX.Valid(vm) and OX.Prop(vm, "PlayerVM") or nil
+            if OX.Valid(pvm) and (OX.Call(vm, "IsLocalPlayer") == true or OX.Bool(OX.Prop(pvm, "bIsLocalPlayer"))) then
+                local n = OX.Trim(OX.Str(OX.Prop(pvm, "UserName")) or "")
+                if n == "" then n = OX.Trim(OX.Str(OX.Prop(pvm, "PlatformUserName")) or "") end
+                if n ~= "" and OX.Lower(n) ~= "player" then name = n end
+            end
+        end)
+        if name then break end
+    end
+    if not name then return nil end
+    local path = MOD_DIR .. "../MatchReporter/me.txt"
+    local f = io.open(path, "r")
+    local had = f and OX.Trim(f:read("*a") or "") or ""
+    if f then f:close() end
+    if had == "" or OX.Lower(had) == "player" then
+        local w = io.open(path, "w")
+        if w then w:write(name); w:close() end
+    end
+    Log("players: your name from the menu is '" .. name .. "'" .. ((had == "" or OX.Lower(had) == "player") and " (saved for the OX SKINS panel)" or ""))
+    return OX.Lower(name)
+end
 local function PlayersMenuPass()
     if MyPawn() or OX.InMatch() then MenuStyled = {} return end  -- in a match (alive or dead) the players.txt loop handles it
+    local pc0, gsl0 = OX.LocalPC(), Cached("/Script/Engine.Default__GameplayStatics")
     local f = io.open(MOD_DIR .. "players.txt", "r")
     if not f then return end
     local me = OX.Lower(OX.PSName(OX.LocalPS()) or "")
@@ -2842,6 +3316,7 @@ local function PlayersMenuPass()
         local mf = io.open(MOD_DIR .. "../MatchReporter/me.txt", "r")
         if mf then me = OX.Lower(OX.Trim(mf:read("*a") or "")); mf:close() end
     end
+    if me == "" or me == "player" then me = PICK.MenuName(pc0, gsl0) or "" end
     PICK.me = me
     if PICK.reset then PICK.reset = nil; MenuStyled = {} end
     if me ~= MenuMeLogged then MenuMeLogged = me; Log("players: you are '" .. me .. "' (players.txt matches this name)") end
@@ -2935,7 +3410,7 @@ OX.GameLoop(1000, function()
     local w = OX.Addr(OX.GetGameState())
     if PreWorld ~= w then PreWorld, PreDone, PrePresets = w, {}, LoadPresets(); LoadPlayerLooks() end
     for _, ps in ipairs(OX.PlayerStates()) do
-        for _, e in ipairs(PlayerLooks[OX.Lower(OX.PSName(ps))] or {}) do
+        for _, e in ipairs(PICK.Looks(OX.PSName(ps), PlayerLooks[OX.Lower(OX.PSName(ps))], PICK.IsMe(ps)) or {}) do
             local files = { e.preset .. ".png" }
             for _, r in ipairs(PrePresets[e.preset] or {}) do
                 local f = r.value:match("^png:(.+)$")

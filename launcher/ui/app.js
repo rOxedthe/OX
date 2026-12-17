@@ -291,6 +291,8 @@ function parsePlaces(t) {
 }
 const clampNum = (v, min, max, def) => { const n = Math.round(+v); return v === undefined || v === "" || isNaN(n) ? def : Math.max(min, Math.min(max, n)); };
 // own effects (HostTools\\effects.txt): name | effect, ability or code | path or function | times or seconds
+// Other players' OX looks: OXSkins reads this file (no file or "on" = shown). Your own skin is never affected.
+const OTHERS_FILE = "OXSkins\\others.txt";
 const FX_FILE = "HostTools\\effects.txt", ZONE_FILE = "HostTools\\zonecolor.txt", ZONE_DEFAULT = "#b340ff";
 const FX_BUILTIN = { shield: ITEM_FX.shield, heal: ITEM_FX.heal, speed: ITEM_FX.speed, damage: ["Extra damage", "Seconds of extra damage", 30] };
 ITEM_FX.damage = FX_BUILTIN.damage;
@@ -422,6 +424,8 @@ async function refresh() {
     await loadData();
     const tm = await host.call("readMod", { path: "MatchReporter\\testmode.txt" }).catch(() => null);
     $("#testMode").checked = !!(tm && tm.trim() === "on");
+    const others = await host.call("readMod", { path: OTHERS_FILE }).catch(() => null);
+    $("#othersSkins").checked = !(others && others.trim().toLowerCase() === "off");
     const br = (await host.call("readMod", { path: BR_FILE }).catch(() => null)) || "";
     document.querySelectorAll(".br-set").forEach((x) => { x.checked = !new RegExp("^\\s*" + x.dataset.br + "\\s*=\\s*off", "mi").test(br); });
     if (!pickingKey) { bigKey = readBigKey(br); renderBigKey(); }
@@ -579,6 +583,10 @@ document.querySelectorAll(".br-set").forEach((x) => x.addEventListener("change",
   try { await call("writeMod", { path: BR_FILE, text: brText() }); toast("Saved. Counts from the next match you host."); }
   catch (e) { x.checked = !x.checked; }
 }));
+$("#othersSkins").addEventListener("change", async (e) => {
+  try { await call("writeMod", { path: OTHERS_FILE, text: e.target.checked ? "on\n" : "off\n" }); toast("Other players' skins " + (e.target.checked ? "shown" : "hidden") + ". Counts from the next match."); }
+  catch (err) { e.target.checked = !e.target.checked; }
+});
 $("#testMode").addEventListener("change", async (e) => {
   try { await call("writeMod", { path: "MatchReporter\\testmode.txt", text: e.target.checked ? "on" : "off" }); toast("Test mode " + (e.target.checked ? "on" : "off") + ". Applies next game start."); }
   catch (err) { e.target.checked = !e.target.checked; }

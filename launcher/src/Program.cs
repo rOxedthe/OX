@@ -40,7 +40,7 @@ namespace OXLauncher
 
     public partial class MainForm : Form
     {
-        public const string Version = "0.3.13";
+        public const string Version = "0.3.14";
         const string GameExe = "PortalWars2-Win64-Shipping";
         const string SteamAppId = "2918300";
 
@@ -464,9 +464,10 @@ namespace OXLauncher
             File.WriteAllBytes(p, b);
         }
         // Writes are limited to a few config files the page edits.
-        static readonly string[] Writable = { @"OXDiscord\config.txt", @"MatchReporter\testmode.txt", BrSettings, BrItems, BrEffects, ZoneColor, BannedSongs };
+        static readonly string[] Writable = { @"OXDiscord\config.txt", @"MatchReporter\testmode.txt", BrSettings, BrItems, BrEffects, ZoneColor, BannedSongs, OthersSkins };
         const string BrEffects = @"HostTools\effects.txt", ZoneColor = @"HostTools\zonecolor.txt", BannedSongs = @"OXMusic\banned_songs.txt";
-        static readonly string[] WritableInGame = { BrSettings, BrItems, BrEffects, ZoneColor, BannedSongs };
+        static readonly string[] WritableInGame = { BrSettings, BrItems, BrEffects, ZoneColor, BannedSongs, OthersSkins };
+        const string OthersSkins = @"OXSkins\others.txt";     // "off" = other players' OX looks hidden (OXSkins, from the next match)
         const string BrItems = @"HostTools\items.txt";
         const string BrSettings = @"HostTools\brsettings.txt";      // the mod reads it when a match begins, so it may change while the game runs
         void WriteModFile(string rel, string text)
