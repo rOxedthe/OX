@@ -24,8 +24,13 @@ local AppliedWorld = 0    -- gamestate address we last applied for
 local ApplyAt = nil       -- os.clock() deadline for the next apply
 local LastReport = ""
 
+local Left = {}           -- groups the player switched off on the launcher's Customize page: pattern list
+local function LeftAlone(name)
+    for _, p in ipairs(Left) do if name:find(p) then return true end end
+    return false
+end
 local function LoadConfig()
-    CVars = {}
+    CVars, Left = {}, {}
     local f = io.open(CONFIG_PATH, "r")
     if not f then Log("No perf.txt found at " .. CONFIG_PATH) return end
     for line in f:lines() do
@@ -44,10 +49,9 @@ local function LoadConfig()
         for line in c:lines() do
             local k, v = line:match("^%s*([%w_]+)%s*=%s*(%w+)")
             if k and GROUP[k] and v == "off" then
-                for i = #CVars, 1, -1 do
-                    local n = CVars[i].name
-                    if n:find(GROUP[k]) or (k == "perf_lighting" and n == "r.DynamicGlobalIlluminationMethod") then table.remove(CVars, i) end
-                end
+                Left[#Left + 1] = GROUP[k]
+                if k == "perf_lighting" then Left[#Left + 1] = "^r%.DynamicGlobalIlluminationMethod$"; Left[#Left + 1] = "^r%.ReflectionMethod$" end
+                for i = #CVars, 1, -1 do if LeftAlone(CVars[i].name) then table.remove(CVars, i) end end
                 Log(k .. " is off (Customize page)")
             end
         end
@@ -155,6 +159,20 @@ end
 -- forward declarations: Tick re-applies host mode after a map change, but host mode is
 -- defined further down (selene found Tick using undefined globals, 2026-11-30)
 local HostOn, HostMode
+
+-- LOG SPAM (2026-12-16). The radar keeps 16 death markers; with more players out, the game asked for another one every frame and
+-- wrote a warning to disk each time: 7,856 lines in one minute of a BR. These categories only repeat themselves, so they are
+-- limited to what matters. Once per game start. Nothing else is touched (LogNet is read for player ids).
+local Quiet = false
+local function QuietLog()
+    if Quiet then return end
+    local pc = OX.LocalPC()
+    if not pc then return end
+    Quiet = true
+    for _, c in ipairs({ "LogUI1047WidgetPool off", "LogGF1047QuickBar off", "LogPortalWarsHangmanSpawning off",
+                         "LogStreamableManager warning", "LogPhysics error", "LogNiagara error" }) do Exec(pc, "Log " .. c) end
+    Log("repeated log warnings limited (6 kinds)")
+end
 local function Tick()
     local gs = OX.GetGameState()
     local addr = OX.Addr(gs)
@@ -166,6 +184,7 @@ local function Tick()
     if ApplyAt and os.clock() >= ApplyAt then
         ApplyAt = nil
         if Enabled then Apply(false) end
+        QuietLog()
         if HostOn then HostMode(true) end
     end
 end
@@ -442,7 +461,8 @@ local function BRProfile(on, why)
         local isText = tonumber(cv.value) == nil
         local read = isText and ReadCVarText or ReadCVar
         local same = isText and function(a, b) return a ~= nil and tostring(a) == tostring(b) end or Close
-        if on then
+        if on and LeftAlone(cv.name) then                      -- br.txt has some of the same settings: the player's switch wins
+        elseif on then
             if BR.orig[cv.name] == nil then
                 local cur = read(cv.name)
                 if cur ~= nil and cur ~= "" then BR.orig[cv.name] = tostring(cur) end

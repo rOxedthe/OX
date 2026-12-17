@@ -1,5 +1,33 @@
 [
   {
+    "version": "0.3.13",
+    "date": "2026-12-17",
+    "title": "Smoother hosting and fixes for everyone in the lobby",
+    "items": [
+      "Much smoother Battle Royale when you host on Onslaught maps. The Big Shield tiles were freezing the host's game several times a second.",
+      "Shields: the host now sends every shield and health change right away. This should help when shields wouldn't pop in full lobbies or with players far from the host.",
+      "Less stutter in every mode: OX mods now remember what they already looked up instead of searching the whole game again.",
+      "Custom skins are now made into real game models once, instead of being rebuilt every time somebody spawns. That means less stutter around players who wear them.",
+      "Big Shield can't be used while dead.",
+      "Less stutter in hosted Battle Royale (zone edge and map events).",
+      "Third person (F6): portals land where the crosshair points, and own skins show on the main menu too.",
+      "Leaving a Battle Royale early no longer gives every living squad a win.",
+      "Type !music to see if lobby music is ready, and what to do if it isn't.",
+      "Plaiz has their own character model. Own skins have their own OX SKINS panel in the locker and go over any game skin.",
+      "The launcher no longer uses hidden scripts to install updates, and the performance switches now also work in Battle Royale.",
+      "Make your own items in the launcher: choose where players find them (floor, crates, buy stations, care packages or a mix), how many or how likely, and give them a picture.",
+      "Loot Drop now sends real packages falling from the sky.",
+      "Fixed: the closing zone looked like a big white wall for players who weren't hosting.",
+      "Players who aren't hosting now see the zone, the next circle and events on the big map on Drought. The host needs this version too.",
+      "The Big Shield now works for everyone in the match, not just the host: your own inventory tile, buy station tile, prompt, key and purple effect. You can also drop one for a squad mate.",
+      "Fixed: when you spectated someone with an OX skin, their first-person arms showed the normal skin.",
+      "Fewer freezes when you host Battle Royale on Onslaught maps. Landing spots, crates, the zone and respawns are now worked out a little at a time instead of all at once.",
+      "Fixed: loot crates on Onslaught maps opened towards the wall.",
+      "Fixed: !play could do nothing and say nothing. It now tells you when lobby music is switched off or the launcher isn't open.",
+      "After updating, click Install OX once and restart Splitgate."
+    ]
+  },
+  {
     "version": "0.3.12",
     "date": "2026-12-16",
     "title": "Fly in, events, your own items and lobby music",
@@ -22,8 +50,6 @@
       "New: type !unstuck if you're stuck in Battle Royale on an Onslaught map. Stand still for 3 seconds and you're moved.",
       "!start now starts the rounds in Battle Royale on Onslaught maps.",
       "New chat commands: !pause, !unpause and !kd in a match, !team and !swap in the lobby.",
-      "Fewer freezes when you host Battle Royale on Onslaught maps. Landing spots, crates, the zone and respawns are now worked out a little at a time instead of all at once.",
-      "Fixed: loot crates on Onslaught maps opened towards the wall.",
       "Fixed: everyone finished #1 in Battle Royale on Onslaught maps, and in team modes with one player per team. Onslaught Battle Royale gives places and XP, but no RP.",
       "Fixed: !oxzone no longer shows up in chat under the host's name.",
       "After updating, click Install OX once and restart Splitgate."

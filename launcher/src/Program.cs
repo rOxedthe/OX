@@ -25,17 +25,22 @@ namespace OXLauncher
     static class Program
     {
         [STAThread]
-        static void Main()
+        static int Main(string[] args)
         {
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+            if (args.Length == 3 && args[0] == "--apply-update") return UpdateSwap.Run(args[1], args[2]);      // see Updater.cs
+            if (args.Contains("--update-failed"))
+                MessageBox.Show("The update couldn't be copied. Close other OX Launcher windows and try again, or download the new version from GitHub.",
+                    "OX Launcher", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             Application.Run(new MainForm());
+            return 0;
         }
     }
 
     public partial class MainForm : Form
     {
-        public const string Version = "0.3.12";
+        public const string Version = "0.3.13";
         const string GameExe = "PortalWars2-Win64-Shipping";
         const string SteamAppId = "2918300";
 
@@ -125,6 +130,7 @@ namespace OXLauncher
             core.NewWindowRequested += (s, e) => { e.Handled = true; OpenUrl(e.Uri); };
             core.WebMessageReceived += OnMessage;
             core.Navigate("https://ox.launcher/index.html");
+            UpdateSwap.CleanUp(dataDir);
             lastRunning = GameRunning();
             poll.Start();
             music.Tick += (s, e) => { try { MusicTick(); } catch { } };
@@ -246,17 +252,17 @@ namespace OXLauncher
             {
                 case "state": return State();
                 case "readMod": return ReadModFile(Str(a, "path"));
-                case "listMod": return ListModDir(Str(a, "path"));
                 case "setMod": SetModEnabled(Str(a, "name"), Str(a, "on") == "True"); return State();
                 case "install": RunInstall(id); return new NoReply();
                 case "launch": return Launch();
                 case "yt.find": FindVideos(id, Str(a, "q")); return new NoReply();
                 case "yt.status": return MusicState(Str(a, "state"));
                 case "openFolder": return OpenFolder(Str(a, "which"));
-                case "openUrl": OpenUrl(Str(a, "url")); return null;
                 case "browseGame": return BrowseGame();
                 case "setSetting": settings[Str(a, "key")] = a.ContainsKey("value") ? a["value"] : null; SaveSettings(); return settings;
                 case "writeMod": WriteModFile(Str(a, "path"), Str(a, "text")); return null;
+                case "item.image.get": return ItemImageGet(Str(a, "file"));
+                case "item.image.set": ItemImageSet(Str(a, "file"), Str(a, "data")); return null;
                 case "update.check": CheckUpdate(id); return new NoReply();
                 case "update.apply": ApplyUpdate(id); return new NoReply();
                 case "update.notes": return LocalNotes();
@@ -437,6 +443,26 @@ namespace OXLauncher
             if (!Directory.Exists(p)) return new string[0];
             return Directory.GetFiles(p).Select(Path.GetFileName).OrderBy(x => x).ToArray();
         }
+        // Pictures of own Battle Royale items: small PNGs in HostTools\item_images, nothing else.
+        string ItemImagePath(string file)
+        {
+            if (!System.Text.RegularExpressions.Regex.IsMatch(file, @"^[A-Za-z0-9_-]{1,60}\.png\z")) throw new Exception("Bad picture name.");
+            return SafeModPath(@"HostTools\item_images\" + file);
+        }
+        object ItemImageGet(string file)
+        {
+            string p = ItemImagePath(file);
+            if (!File.Exists(p) || new FileInfo(p).Length > 2000000) return null;
+            return "data:image/png;base64," + Convert.ToBase64String(File.ReadAllBytes(p));
+        }
+        void ItemImageSet(string file, string data)
+        {
+            string p = ItemImagePath(file);
+            byte[] b = Convert.FromBase64String(data), sig = { 137, 80, 78, 71, 13, 10, 26, 10 };
+            if (b.Length < 64 || b.Length > 2000000 || !b.Take(8).SequenceEqual(sig)) throw new Exception("Not a small PNG.");
+            Directory.CreateDirectory(Path.GetDirectoryName(p));
+            File.WriteAllBytes(p, b);
+        }
         // Writes are limited to a few config files the page edits.
         static readonly string[] Writable = { @"OXDiscord\config.txt", @"MatchReporter\testmode.txt", BrSettings, BrItems, BrEffects, ZoneColor, BannedSongs };
         const string BrEffects = @"HostTools\effects.txt", ZoneColor = @"HostTools\zonecolor.txt", BannedSongs = @"OXMusic\banned_songs.txt";
@@ -605,19 +631,8 @@ namespace OXLauncher
             string ver = ReadOr(Path.Combine(PayloadDir, "version.txt"), "unknown");
             File.WriteAllText(Path.Combine(mods, @"shared\OXCommon\ox_version.txt"), ver);
 
-            string patch = Path.Combine(PayloadDir, "patch_gc_nullcheck.ps1");
-            if (File.Exists(patch))
-            {
-                var psi = new ProcessStartInfo("powershell.exe", "-NoProfile -ExecutionPolicy Bypass -File \"" + patch + "\" -Dll \"" + Path.Combine(w, @"ue4ss\UE4SS.dll") + "\"")
-                { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
-                using (var p = Process.Start(psi))
-                {
-                    string o = p.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd();
-                    p.WaitForExit();
-                    foreach (var line in o.Split('\n')) if (line.Trim().Length > 0) Log("UE4SS fix: " + line.Trim());
-                    if (p.ExitCode != 0) throw new Exception("UE4SS crash fix failed (exit " + p.ExitCode + ").");
-                }
-            }
+            try { Log("UE4SS crash fix: " + Ue4ssFix.Apply(Path.Combine(w, @"ue4ss\UE4SS.dll"))); }
+            catch (Exception ex) { throw new Exception("UE4SS crash fix failed: " + ex.Message); }
             Log("Done. OX " + ver + " installed.");
         }
 

@@ -117,6 +117,7 @@ h3.sub { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; colo
 .log { margin: 12px 0 0; background: #050c14; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; font: 12px/1.5 "Cascadia Mono", Consolas, monospace; color: #aab0c0; max-height: 160px; overflow: auto; white-space: pre-wrap; user-select: text; }
 
 .btn { border: 1px solid #24405a; background: var(--panel2); padding: 7px 14px; border-radius: 8px; font-weight: 600; font-size: 13px; }
+a.btn { color: inherit; text-decoration: none; }
 .btn:hover { background: #183049; }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--ink); }
 .btn.primary:hover { background: #86dbff; }
@@ -243,7 +244,12 @@ h3.sub .btn.small { margin-left: 8px; padding: 2px 10px; font-size: 12px; vertic
 .item-card label { display: grid; gap: 5px; font-size: 12.5px; color: #b9c9d8; }
 .item-card input:not([type=checkbox]), .item-card select { width: 100%; box-sizing: border-box; padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(255,255,255,.14); background: rgba(0,0,0,.25); color: inherit; font: inherit; }
 .item-card input[type=checkbox] { width: 18px; height: 18px; margin: 8px 0; accent-color: var(--accent); }
-.item-card .btn { grid-column: 4; justify-self: end; }
+.item-card .item-del { grid-column: 4; justify-self: end; }
+.item-card .item-places { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 18px; font-size: 12.5px; color: #b9c9d8; }
+.item-card .item-places label { display: flex; align-items: center; gap: 7px; }
+.item-card .item-pic { grid-column: 1 / 4; display: flex; align-items: center; gap: 10px; }
+.item-card .item-pic img { width: 56px; height: 56px; object-fit: contain; border-radius: 8px; background: rgba(0,0,0,.3); }
+.item-card .item-pic img[hidden] { display: none; }
 
 /* lobby music: YouTube's own player, bottom right while a song plays */
 .yt-box { position: fixed; right: 18px; bottom: 18px; width: 320px; z-index: 40; background: #12141c; border: 1px solid rgba(255,255,255,.12); border-radius: 10px; overflow: hidden; box-shadow: 0 10px 30px rgba(0,0,0,.5); }

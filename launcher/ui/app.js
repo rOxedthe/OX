@@ -281,7 +281,15 @@ const ITEM_FX = {
   heal: ["Heals", "Healing pulses", 8],
   speed: ["Runs faster", "Seconds of speed", 30],
 };
-const BIG_SHIELD = { name: "Big Shield", fx: "shield", amount: 8, secs: 3, start: 1, most: 2, key: 5, found: true };
+const BIG_SHIELD = { name: "Big Shield", fx: "shield", amount: 8, secs: 3, start: 1, most: 2, key: 5, where: ["crates", "stations", "packages"], floor: 6, chance: 0, pack: 50, image: "" };
+// where an item is found: the words in items.txt and what the page calls them
+const PLACES = { floor: "On the floor", crates: "In crates", stations: "At buy stations", packages: "In care packages" };
+function parsePlaces(t) {
+  t = (t || "yes").toLowerCase();
+  if (t === "yes") return [...BIG_SHIELD.where];
+  return Object.keys(PLACES).filter((k) => t.split(/[^a-z]+/).some((w) => w === k || w + "s" === k));
+}
+const clampNum = (v, min, max, def) => { const n = Math.round(+v); return v === undefined || v === "" || isNaN(n) ? def : Math.max(min, Math.min(max, n)); };
 // own effects (HostTools\\effects.txt): name | effect, ability or code | path or function | times or seconds
 const FX_FILE = "HostTools\\effects.txt", ZONE_FILE = "HostTools\\zonecolor.txt", ZONE_DEFAULT = "#b340ff";
 const FX_BUILTIN = { shield: ITEM_FX.shield, heal: ITEM_FX.heal, speed: ITEM_FX.speed, damage: ["Extra damage", "Seconds of extra damage", 30] };
@@ -298,11 +306,30 @@ function ownEffects(text) {
 }
 let items = [], itemsDirty = false, fxDirty = false;
 function parseItems(text) {
-  if (text === null || text === undefined) return [{ ...BIG_SHIELD }];
+  if (text === null || text === undefined) return [{ ...BIG_SHIELD, where: [...BIG_SHIELD.where] }];
   return text.split(/\r?\n/).filter((l) => l.trim() && !l.trim().startsWith("#")).map((l) => {
     const f = l.split("|").map((x) => x.trim());
-    return { name: f[0], fx: ITEM_FX[f[1]] ? f[1] : "shield", amount: +f[2] || 1, secs: +f[3] || 6, start: +f[4] || 0, most: +f[5] || 1, key: +f[6] || 5, found: f[7] !== "no" };
+    return { name: f[0], fx: (f[1] || "shield").toLowerCase(), amount: clampNum(f[2], 1, 9999, 8), secs: clampNum(f[3], 1, 20, 6), start: clampNum(f[4], 0, 5, 1), most: clampNum(f[5], 1, 5, 2),
+      key: clampNum(f[6], 5, 9, 5), where: parsePlaces(f[7]), floor: clampNum(f[8], 1, 20, 6), chance: clampNum(f[9], 0, 100, 0), pack: clampNum(f[10], 1, 100, 50),
+      image: /^[\w-]+\.png$/.test(f[11] || "") ? f[11] : "" };
   }).slice(0, 5);
+}
+// pictures: made 128 x 128 here, kept as HostTools\item_images\<name>.png, which the mod puts on the item's inventory tile
+const pictures = {};
+async function itemPicture(file) {
+  if (!pictures[file]) pictures[file] = await host.call("item.image.get", { file }).catch(() => null);
+  return pictures[file];
+}
+async function pickPicture(it, f) {
+  try {
+    const bmp = await createImageBitmap(f), c = document.createElement("canvas"), k = Math.min(128 / bmp.width, 128 / bmp.height);
+    c.width = c.height = 128;
+    c.getContext("2d").drawImage(bmp, (128 - bmp.width * k) / 2, (128 - bmp.height * k) / 2, bmp.width * k, bmp.height * k);
+    const url = c.toDataURL("image/png"), name = (it.name.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "") || "item") + "_" + Date.now().toString(36) + ".png";
+    await call("item.image.set", { file: name, data: url.split(",")[1] });
+    pictures[name] = url; it.image = name; itemsDirty = true; renderItems();
+    toast("Picture added. Press Save items to keep it.");
+  } catch (e) { toast("That picture can't be used: " + e.message, true); }
 }
 function renderItems() {
   const box = $("#itemList");
@@ -328,16 +355,45 @@ function renderItems() {
     field("Name", make("text", it.name, "name"));
     const sel = document.createElement("select");
     for (const k in ITEM_FX) sel.add(new Option(ITEM_FX[k][0], k, false, k === it.fx));
+    if (!ITEM_FX[it.fx]) sel.add(new Option("Missing effect: " + it.fx, it.fx, true, true));      // never turned into another effect without a word
+    const fx = ITEM_FX[it.fx] || ["", "Amount", 9999];
     sel.addEventListener("change", () => { it.fx = sel.value; it.amount = Math.min(it.amount, ITEM_FX[it.fx][2]); itemsDirty = true; renderItems(); });
     field("What it does", sel);
-    field(ITEM_FX[it.fx][1], make("number", it.amount, "amount", 1, ITEM_FX[it.fx][2]));
+    field(fx[1], make("number", it.amount, "amount", 1, fx[2]));
     field("Seconds to use", make("number", it.secs, "secs", 1, 20));
     field("You start with", make("number", it.start, "start", 0, 5));
     field("Most you can carry", make("number", it.most, "most", 1, 5));
     field("Key (5 to 9)", make("number", it.key, "key", 5, 9));
-    field("Found in crates and at buy stations", make("checkbox", it.found, "found"));
+    const places = document.createElement("div");
+    places.className = "item-places";
+    const head = document.createElement("span"); head.textContent = "Where players find it"; places.append(head);
+    for (const k in PLACES) {
+      const l = document.createElement("label"), x = document.createElement("input");
+      x.type = "checkbox"; x.checked = it.where.includes(k); x.dataset.place = k;
+      x.addEventListener("change", () => { it.where = Object.keys(PLACES).filter((p) => p === k ? x.checked : it.where.includes(p)); itemsDirty = true; renderItems(); });
+      l.append(x, PLACES[k]); places.append(l);
+    }
+    el.append(places);
+    if (it.where.includes("floor")) field("How many on the floor", make("number", it.floor, "floor", 1, 20));
+    if (it.where.includes("crates")) field("Chance in a crate, % (0 = by crate color)", make("number", it.chance, "chance", 0, 100));
+    if (it.where.includes("packages")) field("Chance in a care package, %", make("number", it.pack, "pack", 1, 100));
+    const pic = document.createElement("div");
+    pic.className = "item-pic";
+    const img = document.createElement("img"); img.alt = ""; img.hidden = true;
+    if (it.image) itemPicture(it.image).then((u) => { if (u) { img.src = u; img.hidden = false; } });
+    const file = document.createElement("input"); file.type = "file"; file.accept = "image/*"; file.hidden = true;
+    file.addEventListener("change", () => file.files[0] && pickPicture(it, file.files[0]));
+    const pick = document.createElement("button"); pick.className = "btn"; pick.textContent = it.image ? "Change picture" : "Choose picture";
+    pick.addEventListener("click", () => file.click());
+    pic.append(img, pick, file);
+    if (it.image) {
+      const off = document.createElement("button"); off.className = "btn ghost"; off.textContent = "No picture";
+      off.addEventListener("click", () => { it.image = ""; itemsDirty = true; renderItems(); });
+      pic.append(off);
+    }
+    el.append(pic);
     const del = document.createElement("button");
-    del.className = "btn ghost"; del.textContent = "Remove";
+    del.className = "btn ghost item-del"; del.textContent = "Remove";
     del.addEventListener("click", () => { items.splice(i, 1); itemsDirty = true; renderItems(); });
     el.append(del);
     box.append(el);
@@ -347,14 +403,16 @@ function renderItems() {
 }
 $("#addItem").addEventListener("click", () => {
   const key = [5, 6, 7, 8, 9].find((k) => !items.some((x) => x.key === k)) || 5;
-  items.push({ ...BIG_SHIELD, name: "New item", amount: 2, secs: 3, key });
+  items.push({ ...BIG_SHIELD, where: [...BIG_SHIELD.where], name: "New item", amount: 2, secs: 3, key });
   itemsDirty = true; renderItems();
 });
 $("#saveItems").addEventListener("click", async () => {
   if (items.some((x) => !x.name.trim())) { toast("Give every item a name.", true); return; }
   if (new Set(items.map((x) => x.key)).size < items.length) { toast("Two items use the same key.", true); return; }
-  const text = "# name | effect | amount | seconds | start with | carry | key | at buy stations\n" +
-    items.map((x) => [x.name.trim(), x.fx, x.amount, x.secs, x.start, x.most, x.key, x.found ? "yes" : "no"].join(" | ")).join("\n") + "\n";
+  const lost = items.find((x) => !ITEM_FX[x.fx]);
+  if (lost) { toast(lost.name + " uses an effect that isn't there: " + lost.fx + ". Add it under Own effects or choose another one.", true); return; }
+  const text = "# name | effect | amount | seconds | start with | carry | key | where | on the floor | crate % | package % | picture\n" +
+    items.map((x) => [x.name.trim(), x.fx, x.amount, x.secs, x.start, x.most, x.key, x.where.join("+") || "no", x.floor, x.chance || "auto", x.pack, x.image].join(" | ")).join("\n") + "\n";
   try { await call("writeMod", { path: ITEM_FILE, text }); itemsDirty = false; toast("Items saved. They count from the next match you host."); } catch (e) { /* call() showed it */ }
 });
 async function refresh() {
@@ -514,7 +572,7 @@ $("#zoneColorReset").addEventListener("click", async () => {
 $("#fxText").addEventListener("input", () => { fxDirty = true; });
 $("#saveFx").addEventListener("click", async () => {
   const text = $("#fxText").value.replace(/\r/g, "").trim() + "\n";
-  try { await call("writeMod", { path: FX_FILE, text }); fxDirty = false; ownEffects(text); renderItems(); toast("Effects saved. Pick them under \"What it does\"."); } catch (e) { /* call() showed it */ }
+  try { await call("writeMod", { path: FX_FILE, text }); fxDirty = false; ownEffects(text); items.forEach((x) => { if (ITEM_FX[x.fx]) x.amount = Math.min(x.amount, ITEM_FX[x.fx][2]); }); renderItems(); toast("Effects saved. Pick them under \"What it does\"."); } catch (e) { /* call() showed it */ }
 });
 $("#openItems").addEventListener("click", () => call("openFolder", { which: "items" }));
 document.querySelectorAll(".br-set").forEach((x) => x.addEventListener("change", async () => {

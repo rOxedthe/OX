@@ -131,7 +131,9 @@ local function Stop()
     GameMusic(false)
 end
 
-local function NoSongs()
+local YtWhy
+local function NoSongs(cmd)
+    if cmd == "play" then Show("Type a song name after it, like: !play daft punk\nLobby music is " .. YtWhy(), 7) return end
     local dir = OX.Trim(ReadAll(RUN .. "folder.txt") or "Music\\OX")
     Show("No songs yet. Put your mp3 files in\n" .. dir .. "\nthen type !play", 8)
 end
@@ -180,6 +182,14 @@ local function YtStatus()
     local at, seq, state, title = (ReadAll(RUN .. "yt_status.txt") or ""):match("^(%d+)|(%d+)|(%a+)|([^\r\n]*)")
     return at and os.time() - tonumber(at) < 8, tonumber(seq), state, title
 end
+-- 2026-12-17 (friends: "the music commands don't work"): says which part is missing, so nobody has to guess
+YtWhy = function()
+    local open, _, state = YtStatus()
+    if not open then return "not connected. Keep the OX Launcher open while you play" end
+    if state == "off" then return "switched off in the OX Launcher, on the Custom page" end
+    if Y.off then return "off for you. Type !play to turn it back on" end
+    return Y.now and "on, a song is playing" or "ready. Type !play and a song name"
+end
 local function YtNext()
     Y.votes, Y.said = {}, nil
     Y.now = table.remove(Y.line, 1)
@@ -191,13 +201,17 @@ local function YtNext()
     else GameMusic(false) end
     YtWrite()
 end
-local function YtAdd(id, who)
+local function YtAdd(id, who, isLocal)
     if Y.off then return end
     local open, _, state = YtStatus()
-    if state == "off" then return end                       -- switched off in the launcher
+    -- 2026-12-16: an old "off" from a launcher that was closed long ago counted too, so !play did nothing and said nothing
+    if open and state == "off" then
+        if isLocal then Show("Lobby music is switched off. Turn it on in the OX Launcher, on the Custom page", 5) end
+        return
+    end
     if not open then
         Y.line, Y.now = {}, nil
-        Show(who .. " added a song. Open the OX Launcher to hear it", 5)
+        Show(who .. " added a song. To hear it, keep the OX Launcher open (version 0.3.12 or newer)", 7)
         return
     end
     if Banned(id) then Show("That song is banned", 3) return end
@@ -240,6 +254,8 @@ local function YtLine()
 end
 local function YtTick()
     if not Y.now then return end
+    Y.half = not Y.half                                     -- once a second is enough: reading the file takes about 1.4 ms
+    if Y.half then return end
     local open, seq, state, title = YtStatus()
     if not open then
         if os.time() - Y.now.at > 10 then Show("The OX Launcher was closed, so the music stopped", 4); Y.line = {}; YtNext() end
@@ -278,7 +294,7 @@ end
 local ALIAS = { bansong = "bansong", mysong = "mysong", song = "mysong", queue = "queue", yt = "play", play = "play", skip = "skip", next = "skip", stop = "stop", vol = "vol", volume = "vol", songs = "songs", music = "music" }
 local function Run(cmd, rest)
     if cmd == "play" or cmd == "mysong" then
-        if #Songs == 0 then NoSongs() return end
+        if #Songs == 0 then NoSongs(cmd) return end
         if rest == "" then
             if E.state == "playing" and Now then Show("Now playing: " .. Short(Songs[Now].name, 70), 4) else Next() end
             return
@@ -310,7 +326,7 @@ local function Command(text, sender, isLocal)
         end
         if id then
             if isLocal then Y.off = false end
-            YtAdd(id, sender ~= "" and sender or "Someone")
+            YtAdd(id, sender ~= "" and sender or "Someone", isLocal)
         elseif isLocal then Show("That isn't a YouTube link", 3) end
         return
     end
@@ -333,7 +349,7 @@ local function Command(text, sender, isLocal)
     if cmd == "music" then
         local sub, more = rest:match("^(%a+)%s*(.*)$")
         sub = sub and ALIAS[OX.Lower(sub)]
-        if not sub or sub == "music" then Show("For everyone: !play and a song name or link   !queue   !skip   !bansong\nJust for you: !play   !mysong name   !songs   !stop   !vol 30", 9) return end
+        if not sub or sub == "music" then Show("For everyone: !play and a song name or link   !queue   !skip   !bansong\nJust for you: !play   !mysong name   !songs   !stop   !vol 30\nLobby music is " .. YtWhy(), 10) return end
         cmd, rest = sub, more
     end
     if cmd == "vol" then

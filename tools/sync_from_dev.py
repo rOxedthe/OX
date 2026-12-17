@@ -21,7 +21,7 @@ EXTRA = {   # shipped non-code files per mod (relative to the mod folder)
     "OXFactions": ["abilities.txt"],
     # OXSkins ships in player mode only (no dev.txt): per-player skins from players.txt.
     # The Valk skins, models, profiles, looks.txt and export\ stay on the owner's PC.
-    "OXSkins": ["players.txt", "skins/maps.png", "skins/orm_matte.png"],
+    "OXSkins": ["players.txt", "own_skins.txt", "skins/maps.png", "skins/orm_matte.png"],
     # dubl (2026-12-09): fully white + floating black X on back and face. Files from the game folder, see below.
 }
 
@@ -77,12 +77,12 @@ n += 1
 # (auto-apply is dev-only). profiles.txt maps the worn skin -> Demo 2; Demo 1 = models.txt on the slot skin.
 SK = os.path.join(GAME_MODS, "OXSkins")
 cp(os.path.join(SK, "profiles.txt"), os.path.join(dst_root, "OXSkins", "profiles.txt")); n += 1
-need = {"clear.png"}
+need = {"clear.png", "kup_icon.png", "plaiz_icon.png"}
 # dubl's look (players.txt "dublcrossd isnt live | dubl"): white textures for the dubl preset, models_dubl.txt (the
 # floating X on back + face, built on him for everyone). The Rhinok _dubl test textures stay out (dubl.png covers them).
 for name in ("white.png", "black.png", "dubl.png"):
     cp(os.path.join(SK, "skins", name), os.path.join(dst_root, "OXSkins", "skins", name)); n += 1
-for mf in ("models.txt", "models_vw.txt", "models_dubl.txt"):
+for mf in ("models.txt", "models_vw.txt", "models_dubl.txt", "models_plaiz.txt"):
     cp(os.path.join(SK, mf), os.path.join(dst_root, "OXSkins", mf)); n += 1
     with open(os.path.join(SK, mf), encoding="utf-8") as f:
         for line in f:

@@ -20,6 +20,61 @@ using System.Threading.Tasks;
 
 namespace OXLauncher
 {
+    // The second half of an update. Runs from the unpacked new version, in a small window that says what it does.
+    static class UpdateSwap
+    {
+        public static int Run(string oldPid, string dst)
+        {
+            string src = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\'), exe = Path.Combine(dst, "OXLauncher.exe");
+            if (!File.Exists(exe) || string.Equals(Path.GetFullPath(dst).TrimEnd('\\'), src, StringComparison.OrdinalIgnoreCase)) return 2;
+            bool ok = false;
+            using (var f = new System.Windows.Forms.Form { Text = "OX Launcher", Width = 340, Height = 120, ControlBox = false, TopMost = true,
+                FormBorderStyle = System.Windows.Forms.FormBorderStyle.FixedDialog, StartPosition = System.Windows.Forms.FormStartPosition.CenterScreen })
+            {
+                f.Controls.Add(new System.Windows.Forms.Label { Text = "Installing the update...", Dock = System.Windows.Forms.DockStyle.Fill, TextAlign = System.Drawing.ContentAlignment.MiddleCenter });
+                f.Shown += async (s, e) =>
+                {
+                    ok = await Task.Run(() =>
+                    {
+                        int pid;
+                        try { if (int.TryParse(oldPid, out pid)) using (var p = Process.GetProcessById(pid)) p.WaitForExit(30000); } catch { }      // already gone
+                        return CopyOver(src, dst, 10);
+                    });
+                    f.Close();
+                };
+                System.Windows.Forms.Application.Run(f);
+            }
+            Process.Start(new ProcessStartInfo(exe, ok ? "--updated" : "--update-failed") { UseShellExecute = false, WorkingDirectory = dst });
+            return ok ? 0 : 1;
+        }
+
+        // Copies every file; one that is still in use is tried again once a second. Files only the old version had stay.
+        public static bool CopyOver(string src, string dst, int tries)
+        {
+            foreach (var f in Directory.GetFiles(src, "*", SearchOption.AllDirectories))
+            {
+                string to = Path.Combine(dst, f.Substring(src.Length + 1));
+                for (int i = 1; ; i++)
+                {
+                    try { Directory.CreateDirectory(Path.GetDirectoryName(to)); File.Copy(f, to, true); break; }
+                    catch (Exception) { if (i >= tries) return false; System.Threading.Thread.Sleep(1000); }
+                }
+            }
+            return true;
+        }
+
+        // Unpacked updates (about 100 MB each) and the PowerShell script that versions up to 0.3.12 used.
+        public static void CleanUp(string dataDir)
+        {
+            Task.Run(() =>
+            {
+                System.Threading.Thread.Sleep(8000);       // the swap above may still be closing
+                try { string d = Path.Combine(dataDir, "staging"); if (Directory.Exists(d)) Directory.Delete(d, true); } catch { }
+                try { File.Delete(Path.Combine(dataDir, "apply_update.ps1")); } catch { }
+            });
+        }
+    }
+
     public partial class MainForm
     {
         Dictionary<string, object> verifiedManifest;
@@ -155,18 +210,9 @@ namespace OXLauncher
                     string src = Directory.Exists(Path.Combine(stage, "OXLauncher")) ? Path.Combine(stage, "OXLauncher") : stage;
                     if (!File.Exists(Path.Combine(src, "OXLauncher.exe"))) throw new Exception("Update archive has no OXLauncher.exe.");
 
-                    // Swap after we exit: a hidden PowerShell waits for this process, copies the new files over, restarts.
-                    string ps = Path.Combine(dataDir, "apply_update.ps1");
-                    File.WriteAllText(ps,
-                        "param([int]$P,[string]$Src,[string]$Dst)\r\n" +
-                        "try { Wait-Process -Id $P -Timeout 30 -ErrorAction SilentlyContinue } catch {}\r\n" +
-                        "Start-Sleep -Milliseconds 400\r\n" +
-                        "robocopy \"$Src\" \"$Dst\" /E /R:10 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null\r\n" +
-                        "$ok = $LASTEXITCODE -lt 8\r\n" +
-                        "Start-Process (Join-Path $Dst 'OXLauncher.exe') -ArgumentList $(if ($ok) { '--updated' } else { '--update-failed' })\r\n", Encoding.UTF8);
-                    var psi = new ProcessStartInfo("powershell.exe",
-                        "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + ps + "\" -P " + Process.GetCurrentProcess().Id +
-                        " -Src \"" + src.TrimEnd('\\') + "\" -Dst \"" + appDir.TrimEnd('\\') + "\"") { UseShellExecute = false, CreateNoWindow = true };
+                    // Swap after we exit: the new launcher (just checked against the signed sha256) copies itself over the old one.
+                    var psi = new ProcessStartInfo(Path.Combine(src, "OXLauncher.exe"),
+                        "--apply-update " + Process.GetCurrentProcess().Id + " \"" + appDir.TrimEnd('\\') + "\"") { UseShellExecute = false, WorkingDirectory = src };
                     Process.Start(psi);
                     Reply(id, true, "restarting", null);
                     BeginInvoke(new Action(() => { var t = new System.Windows.Forms.Timer { Interval = 600 }; t.Tick += (s, e) => Close(); t.Start(); }));

@@ -49,3 +49,4 @@ dubl | rough              | scalar:0.85
 dubl | metal              | scalar:0
 dubl | spec               | scalar:0.3
 # PLAIZ100VR (2026-12-09): his own 3D model (models_plaiz.txt, hidebody). One harmless line so the look applies.
+plaiz | orm | png:orm_matte.png

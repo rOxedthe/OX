@@ -1,0 +1,6 @@
+# Own skins: <player> | <id> | <name> | <subtitle> | <picture in models\>
+# They go over any game skin. The player picks one in the locker (OX SKINS panel); the first line is worn until they do.
+oxed | valk | VALKYRIE | SEA AND SKY | valk_icon.png
+oxed | valk2 | VALKYRIE 2 | SEA AND SKY | vv_icon.png
+plaiz100vr | plaiz | PLAIZ100VR | HOODIE | plaiz_icon.png
+kup | maps | KUP | SPLITGATE MAPS | kup_icon.png

@@ -286,7 +286,11 @@ local AB = { slam_key = "B", slam_radius = 600, slam_damage = 60, slam_hop = 950
              debug = 0, factions = 1, toggle_key = "F9", classes = 1, class_key = "F8", class_screen = 1, class_screen_key = "F4", real_panel = 1, real_ability_tile = 1, ability_offset = 175, ability_offset_portal = 175, ability_raise = 0, ability_icon_scale = 0.7, select_x = 60, select_y = 90, select_bottom = 70, taskmaster = 0.75, fortitude = 0.75, wellness = 1.5, hud = 1, hud_mode = "screen", hud_style = "game", hud_emblem = 44, hud_emblem_x = 46, hud_emblem_y = 112, hud_tile = 54, hud_gap = 8, hud_right = 440, hud_bottom = 34, hud_size = 16, hud_host = "HUD", hud_y = 140, hud_classes = "WBP_HUD_FUI_C,WBP_HUD_Equipment_C",
              hack_key = "H", hack_flat = 1, hack_team = 1, hack_pp = "wallhack", hack_stencil = 16, hack_bounds = 1, hack_debug = 0, hack_pp_actor = "", hack_range = 20000, hack_angle = 75, hack_using_cue = 0, hack_time = 5, hack_scan_time = 1.0, hack_cooldown = 25, hack_mode = "powerup", hack_scan_cue = 1, loading_screen = 1, loading_time = 4.5,
              cue_all = 0, damage_tag = "SetByCaller.Damage", damage_ge = "/Game/GameplayAbilities/GameplayEffects/Damage/GE_Damage" }
-local function LoadAbilitySettings()
+local SettingsAt = -100
+local function LoadAbilitySettings(key)
+    -- 2026-12-17: every ability key press read this file again (10-21 ms with a virus scanner): on a key at most every 30 s
+    if key and os.clock() - SettingsAt < 30 then return end
+    SettingsAt = os.clock()
     local f = io.open(MOD_DIR .. "abilities.txt", "r")
     if not f then return end
     for line in f:lines() do
@@ -1787,27 +1791,6 @@ local function EquipCooldown(kind)
 end
 local function MyEquipReady(kind) local t = EquipReady["@me"]; return t and t[kind] or 0 end
 
--- Apply a GameplayEffect with an amount (damage or healing), filling whatever SetByCaller tags the
--- effect really reads.
-local function ApplyEffect(src, target, gePkg, amount, tag)
-    local asl = CDO("/Script/GameplayAbilities.Default__AbilitySystemBlueprintLibrary", "asl")
-    local ge = LoadClass(gePkg)
-    if not asl or not ge then return false, "no lib/ge " .. gePkg end
-    return pcall(function()
-        local mine = asl:GetAbilitySystemComponent(src)
-        local theirs = asl:GetAbilitySystemComponent(target)
-        if not OX.Valid(mine) or not OX.Valid(theirs) then error("no ability system component") end
-        local spec = mine:MakeOutgoingSpec(ge, 1.0, mine:MakeEffectContext())
-        if tag and tag ~= "" then asl:AssignTagSetByCallerMagnitude(spec, { TagName = FName(tag) }, amount) end
-        for _, t in ipairs(SetByCallerTags(gePkg)) do
-            local kind, v = t:match("^(%a+):(.+)$")
-            if kind == "tag" then asl:AssignTagSetByCallerMagnitude(spec, { TagName = FName(v) }, amount)
-            else asl:AssignSetByCallerMagnitude(spec, FName(v), amount) end
-        end
-        mine:BP_ApplyGameplayEffectSpecToTarget(spec, theirs)
-    end)
-end
-
 local function AimDir(me, pc)
     local rot
     pcall(function() rot = me:GetBaseAimRotation() end)
@@ -2493,7 +2476,7 @@ local function BindAbility(label, keySetting, fn)
     RegisterKeyBind(Key[keyName], function()
         ExecuteInGameThread(function()
             local ok, err = pcall(function()
-                LoadAbilitySettings()
+                LoadAbilitySettings(true)
                 local ability, fn = ability, fn
                 -- class mode: Q is your faction's ability, G your faction's equipment (like the original HUD)
                 local cdef = AB.classes == 1 and K.CLASSES[K.MyClass]
@@ -2512,7 +2495,7 @@ local function BindAbility(label, keySetting, fn)
                 local host = OX.IsHost()
                 if host or not ability or (me and OX.Call(me, "HasAuthority") == true) then fn() return end
                 -- not the host: ask the host's OX to run it for us
-                LoadAbilitySettings()
+                LoadAbilitySettings(true)
                 if AB.factions ~= 1 then Log("net: " .. ability .. " pressed, Factions mode is off on this PC (factions = 0 in abilities.txt)") return end
                 local live, why = MatchLive()
                 if not live then
@@ -3768,7 +3751,10 @@ end
 local function Install()
     local container, equip = StripContainer()
     -- our tile anywhere else (e.g. next to the portal launcher from an older placement): take it out
-    pcall(function()
+    -- 2026-12-16: each of these searches costs 20-30 ms in a full match, so this one runs once per match
+    local here = OX.Addr(OX.GetGameState())
+    if RA.tidied ~= here then pcall(function()
+        RA.tidied = here
         local all = FindAllOf("WBP_HUD_Ability_C") or {}
         if #all > 0 then Log("realability: " .. #all .. " Q tile(s) exist; equipment slot " .. (container and "found" or "not found")) end
         for _, w in ipairs(all) do
@@ -3780,7 +3766,7 @@ local function Install()
                 end
             end
         end
-    end)
+    end) end
     if not container then return false, "no equipment slot in this HUD (the Q tile waits for one)" end
     -- already there (e.g. after a mod reload)? reuse, never duplicate
     local n = tonumber(OX.Call(container, "GetChildrenCount")) or 0

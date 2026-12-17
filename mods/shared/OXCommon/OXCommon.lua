@@ -10,6 +10,49 @@ do local ok, m = pcall(require, "UEHelpers"); if ok then UEH = m end end
 local OX = {}
 
 --------------------------------------------------------------------------------
+-- LOOKUPS BY NAME (2026-12-17). On this game StaticFindObject has no index: it walks the objects one by one. A hit costs up to 10 ms,
+-- a miss about 40 ms, and our mods ask in more than 100 places (the Big Shield tiles alone: 60 ms, 3-4 times a second). Every mod
+-- that loads OXCommon gets this version instead:
+--   /Script/...   the engine's own classes never unload: remembered for good
+--   all others    the answer is remembered for 1 second, also "not there"; a load forgets the misses
+-- OX.Finds counts what still had to be searched; the OXPerf minute line shows it.
+--------------------------------------------------------------------------------
+OX.Finds = { n = 0, ms = 0, worst = 0, path = "" }
+do
+    local raw, rawLoad = StaticFindObject, LoadAsset
+    local forever, recent, count = {}, {}, 0
+    local function alive(o)
+        local ok, v = pcall(function() return o:IsValid() end)
+        return ok and v == true
+    end
+    local function forget() recent, count = {}, 0 end
+    if raw then
+        _G.StaticFindObject = function(path, ...)
+            if type(path) ~= "string" or select("#", ...) > 0 then return raw(path, ...) end
+            local o = forever[path]
+            if o ~= nil then
+                if alive(o) then return o end
+                forever[path] = nil
+            end
+            local t, r = os.clock(), recent[path]
+            if r and t - r.t < 1 and (not r.hit or alive(r.o)) then return r.o end
+            o = raw(path)
+            local ms = (os.clock() - t) * 1000
+            local F = OX.Finds
+            F.n, F.ms = F.n + 1, F.ms + ms
+            if ms > F.worst then F.worst, F.path = ms, path end
+            local hit = o ~= nil and alive(o)
+            if hit and path:sub(1, 8) == "/Script/" then forever[path] = o return o end
+            if count > 300 then forget() end
+            if not recent[path] then count = count + 1 end
+            recent[path] = { o = o, hit = hit, t = os.clock() }
+            return o
+        end
+    end
+    if rawLoad then _G.LoadAsset = function(...) forget(); return rawLoad(...) end end
+end
+
+--------------------------------------------------------------------------------
 -- Basics
 --------------------------------------------------------------------------------
 function OX.Logger(mod)
@@ -41,14 +84,6 @@ end
 -- Crash tracing: OX.Trace(mod, step) overwrites Mods/<mod>/trace.txt with the
 -- current step + time. After a native crash the file shows what was running.
 --------------------------------------------------------------------------------
-local TraceDirs = {}
-function OX.TraceInit(mod, dir) TraceDirs[mod] = dir end
-function OX.Trace(mod, step)
-    local dir = TraceDirs[mod]
-    if not dir then return end
-    local f = io.open(dir .. "trace.txt", "w")
-    if f then f:write(os.date("%H:%M:%S"), string.format(" %.3f ", os.clock()), step, string.char(10)); f:close() end
-end
 
 function OX.Valid(o)
     if o == nil then return false end
@@ -182,58 +217,10 @@ end
 -- Object access.
 -- FindAllOf is unreliable on this build (UE4SS can't find FUObjectHashTables).
 -- NotifyOnNewObject from two mods deadlocked the game (2026-11-28), so it is NOT used.
--- Instead: find UPortalWarsUIPlayerDataSubsystem ONCE with a full object walk.
+-- Instead: find UPortalWarsUIPlayerDataSubsystem once (OX.PDS).
 -- It lives all session and links to GameLobbyVM, TextChatVM, PartyLobbyVM,
 -- EndOfMatchVM; its Outer is the ULocalPlayer -> PlayerController -> World -> GameState.
 --------------------------------------------------------------------------------
-local Reg = {}   -- kind -> { addr -> obj }
-
-local KINDS = {
-    { "pds", function(n) return n == "portalwarsuiplayerdatasubsystem" end },
-    { "ai",  function(n) return n:find("aicontroller", 1, true) ~= nil end },
-    { "pc",  function(n) return n:find("playercontroller", 1, true) and not n:find("binding", 1, true) end },
-}
-
-local function RegAdd(kind, o)
-    local a = OX.Addr(o)
-    if a == 0 then return end
-    Reg[kind] = Reg[kind] or {}
-    Reg[kind][a] = o
-end
-
-function OX.Get(kind)
-    local out, bucket = {}, Reg[kind]
-    if not bucket then return out end
-    for a, o in pairs(bucket) do
-        if OX.Valid(o) and not OX.IsCDO(o) and OX.Addr(o) == a then table.insert(out, o)
-        else bucket[a] = nil end
-    end
-    return out
-end
-
-local LastScan = -1000
--- Full object walk (short hitch). Throttled to once per 20s unless forced.
-function OX.Rescan(force)
-    if not force and os.clock() - LastScan < 20 then return false end
-    if OX._pdsFound and OX.InMatch() then return false end   -- never walk objects mid-match
-    LastScan = os.clock()
-    pcall(function()
-        ForEachUObject(function(obj)
-            local cn = OX.ClassName(obj); local ok = cn ~= ""
-            if ok and cn then
-                local low = cn:lower()
-                for _, k in ipairs(KINDS) do
-                    if k[2](low) then
-                        if not OX.IsCDO(obj) then RegAdd(k[1], obj) end
-                        break
-                    end
-                end
-            end
-        end)
-    end)
-    return true
-end
-
 -- On-demand: every live (non-CDO) object whose class name contains any of the
 -- given lowercase substrings. Walks all objects (short hitch) - use only on commands.
 function OX.FindByClassSubstring(subs, allowInMatch)
@@ -259,14 +246,9 @@ function OX.FindByClassSubstring(subs, allowInMatch)
     return out
 end
 
-function OX.StartTracking(log)
-    -- Nothing to register; the subsystem is found lazily by OX.PDS().
-    if log then log("Object access: player-data subsystem (no hooks).") end
-end
-
 local PDSCache = nil
 function OX.PDS()
-    if OX.Valid(PDSCache) then OX._pdsFound = true Recovered("pds") return PDSCache end
+    if OX.Valid(PDSCache) then Recovered("pds") return PDSCache end
     PDSCache = nil
     if not MayScan("pds", 10) then return nil end
     local ok, list = pcall(FindAllOf, "PortalWarsUIPlayerDataSubsystem")
@@ -275,9 +257,7 @@ function OX.PDS()
     end
     -- (2026-11-29) no automatic ForEachUObject fallback: full walks froze/crashed the game.
     -- FindAllOf above is retried every 10 s instead.
-    local l = OX.Get("pds")
-    PDSCache = l[1]
-    return PDSCache
+    return nil
 end
 
 OX.PC_CLASSES = { "BP_PlayerController_C", "PortalWarsPlayerController", "MainMenuPlayerController_BP_C" }
@@ -371,26 +351,6 @@ GetGameStateRaw = function()
     end
     OX._gsFallback = best
     return best
-end
-
--- Slow: walks every UObject. Used only by the F5 diagnostic to learn real class names.
-function OX.ClassCensus(patterns)
-    local counts = {}
-    pcall(function()
-        ForEachUObject(function(obj)
-            local cn = OX.ClassName(obj); local ok = cn ~= ""
-            if ok and cn then
-                local low = cn:lower()
-                for _, p in ipairs(patterns) do
-                    if low:find(p, 1, true) then
-                        if not OX.IsCDO(obj) then counts[cn] = (counts[cn] or 0) + 1 end
-                        break
-                    end
-                end
-            end
-        end)
-    end)
-    return counts
 end
 
 -- True when the current world is a real match (not the main menu).
@@ -490,7 +450,8 @@ end
 -- keeps the ids current, so a player's id is known before anything asks for it
 -- 2026-12-16: opening the 7 MB log took ~10 ms and happened every 3 s while hosting (15-19 hitches a minute). A name we know is
 -- answered from memory; an unknown one is looked up when it is first seen, then at most every 20 s.
-function OX.WatchLogins() OX.GameLoop(30000, function() ScanLog() end) end
+-- 2026-12-16: only while hosting (nobody else needs the ids ahead of time), once a minute: each read is an 8-10 ms hitch
+function OX.WatchLogins() OX.GameLoop(60000, function() if OX.InMatch() and OX.IsHost() then ScanLog() end end) end
 local MissedAt = {}
 local function FromLog(name)
     local k = OX.Lower(name or "")
@@ -504,10 +465,6 @@ end
 function OX.IdFromLog(name)
     local e = FromLog(name)
     return e and ("eos:" .. e.eos) or ""
-end
-
-function OX.AccountInfo(name)
-    return FromLog(name)
 end
 
 function OX.PSId(ps)
@@ -768,8 +725,12 @@ local function DirectChatPoller(handler)
         end
         return v
     end
+    local slowSaid = 0
     return function()
-        for _, vm in ipairs(OX.ChatVMs()) do
+        local t0 = os.clock()
+        local vms = OX.ChatVMs()
+        local t1, how = os.clock(), {}
+        for _, vm in ipairs(vms) do
             local entries = OX.Prop(vm, "ChatEntries")
             local va = OX.Addr(vm)
             if entries then
@@ -798,7 +759,15 @@ local function DirectChatPoller(handler)
                         entries:ForEach(function(_, elem) handle(elem:get(), first) end)
                     end)
                 end
+                how[#how + 1] = string.format("%d entries %s", num, okIdx and ("from " .. from) or "all")
             end
+        end
+        -- 2026-12-17 match log: HostTools' chat reading took 9-36 ms every ~10 s. Say which part, at most 8 times.
+        local t2 = os.clock()
+        if t2 - t0 > 0.008 and slowSaid < 8 then
+            slowSaid = slowSaid + 1
+            print(string.format("[OXCommon] chat read slow: %.0f ms (finding the chat %.0f ms, reading %.0f ms: %s)%s",
+                (t2 - t0) * 1000, (t1 - t0) * 1000, (t2 - t1) * 1000, table.concat(how, ", "), string.char(10)))
         end
     end
 end
@@ -878,9 +847,6 @@ function OX.Diagnose()
         add(string.format("  chat[%d] %s entries=%d last='%s' lastIsLocal=%s", i, OX.Str(OX.Call(vm, "GetFName")), n,
             lastMsg, tostring(lastLocal)))
     end
-    local parts = {}
-    for _, k in ipairs(KINDS) do table.insert(parts, k[1] .. "=" .. #OX.Get(k[1])) end
-    add("  registry: " .. table.concat(parts, " "))
     local pds = OX.PDS()
     add("  pds=" .. tostring(pds ~= nil) .. " localPC=" .. OX.ClassName(OX.LocalPC()))
     for _, vm in ipairs({ pds and OX.Prop(pds, "GameLobbyVM") }) do
@@ -992,11 +958,16 @@ do
         if now - P.since >= 60 then
             local secs = now - P.since
             local busy = P.total / secs * 100
+            local F = OX.Finds
+            if F.ms > 20 then
+                print(string.format("[OXPerf] %s: %d object searches, %.0f ms, worst %.0f ms (%s)\n", mod, F.n, F.ms, F.worst, F.path))
+            end
+            OX.Finds = { n = 0, ms = 0, worst = 0, path = "" }
             if P.max > 0.002 or busy > 0.2 then
                 local w = {}
                 for k, v in pairs(P.where) do w[#w + 1] = k .. " x" .. v end
-                print(string.format("[OXPerf] %s: %d runs, avg %.2f ms, max %.1f ms, %.2f%% of the game thread, %d spikes over 8 ms (%s)\n",
-                    mod, P.n, P.total / math.max(1, P.n) * 1000, P.max * 1000, busy, P.spikes, table.concat(w, ", ")))
+                print(string.format("[OXPerf] %s: %d runs, avg %.2f ms, max %.1f ms, %.2f%% of the game thread, %d spikes over 8 ms (%s), memory %.1f MB\n",
+                    mod, P.n, P.total / math.max(1, P.n) * 1000, P.max * 1000, busy, P.spikes, table.concat(w, ", "), collectgarbage("count") / 1024))
             end
             P.n, P.total, P.max, P.since, P.spikes, P.where = 0, 0, 0, now, 0, {}
         end
@@ -1010,7 +981,11 @@ do
             if cnow - (OX._crumbAt or -10) >= 1 then
                 OX._crumbAt = cnow
                 local okm, inm = pcall(OX.InMatch)
-                OX._crumbOn = okm and inm == false
+                -- 2026-12-16: this ran all the time in the menu, ~100 lines a second from all mods together. The crashes it was
+                -- made for happen while a map changes, so only the first 20 s of a new world are marked.
+                local okw, w = pcall(function() return OX.Addr(OX.GetGameState()) end)
+                if okw and w ~= OX._crumbWorld then OX._crumbWorld, OX._crumbTill = w, cnow + 20 end
+                OX._crumbOn = okm and inm == false and cnow < (OX._crumbTill or 0)
             end
             if OX._crumbOn then print("[OXCrumb] " .. mod .. string.char(10)) end
         end
@@ -1064,7 +1039,6 @@ end
 local function ForgetWorld()
     MemoPC, MemoPCAt, MemoGS, MemoGSAt = nil, -1, nil, -1
     OX._pcFallback, OX._gsFallback = nil, nil
-    Reg.pc, Reg.ai = nil, nil
 end
 function OX.WorldReady()
     local now = os.clock()

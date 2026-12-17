@@ -27,14 +27,6 @@ local MIN_MATCH_SECONDS = 30
 local MIN_PARTICIPANTS = 2
 local RANKED_BR_ONLY = false    -- true = only battle royale matches change ratings (2026-12-15: every mode has a ladder)
 
--- Ranked BR v2 (2026-11-29). Final change = placement Elo + kill points.
-local PROVISIONAL_MATCHES = 0   -- (Elo leftover; RP v3 has no provisional phase)
-local K_PROVISIONAL = 48
-local KILL_POINTS = 3           -- per real-player kill (bots never count)
-local KILL_POINTS_CAP = 15      -- max kill points per match
-local DEATH_POINTS = 1          -- per death to a real player
-local RATING_FLOOR = 0
-
 -- Crash isolation (16:44 crash, EXCEPTION_ACCESS_VIOLATION right after these were added).
 -- Each risky native read is OFF until proven safe; BREADCRUMBS logs before each read
 -- so a crash shows which one it was.
@@ -160,18 +152,6 @@ local function ZonePlaces(units, scores)
     for _, u in ipairs(units) do if u.place == 1 then tied = tied + 1 end end
     if tied > 1 then for _, u in ipairs(units) do if u.place == 1 then u.place = tied end end end
     return units, #units > 1 and tied == 1
-end
-
--- Alive = has a pawn whose health component isn't in a death state.
-local function IsAlive(ps)
-    if not SAFE.alive then return false end
-    Crumb("alive state")
-    local pawn = OX.Prop(ps, "PawnPrivate")
-    if not OX.Valid(pawn) then return false end
-    local ds = nil
-    pcall(function() ds = pawn.HealthComponent.DeathInfo.DeathState end)
-    if type(ds) == "number" then return ds == 0 end
-    return true
 end
 
 local function PSFromActor(actor, depth)
@@ -303,12 +283,24 @@ local function Snapshot(gs, useCache)
             if useCache and M then M.statCache = M.statCache or {}; M.statCache[OX.Addr(ps)] = stats end
         end
         local k, d, a = KDA(stats)
-        local name = OX.PSName(ps)
+        -- 2026-12-17: the backup snapshot (12-19 ms every 30 s) read name, id, bot and team of all 24 players again each time;
+        -- the tick above already keeps them, and an id never changes
+        local pa = useCache and M and OX.Addr(ps) or nil
+        local pi = pa and M.pinfo and M.pinfo[pa] or nil
+        if pi and pi.name == "" then pi = nil end
+        local name = pi and pi.name or OX.PSName(ps)
+        local isBot, team = nil, nil
+        if pi then isBot, team = pi.bot, pi.team else isBot, team = OX.PSIsBot(ps), OX.PSTeam(ps) end
+        local id = pa and M.ids and M.ids[pa] or nil
+        if id == nil then
+            id = OX.PSId(ps)
+            if pa and (id ~= "" or isBot) then M.ids = M.ids or {}; M.ids[pa] = id end
+        end
         local hk = M and M.kd and M.kd[name]
         local allK, allD = k, d
         if not TEST then k, d = hk and hk.k or 0, hk and hk.d or 0 end   -- real-player kills only (test mode: all)
         table.insert(players, {
-            name = name, id = OX.PSId(ps), bot = OX.PSIsBot(ps), team = OX.PSTeam(ps),
+            name = name, id = id, bot = isBot, team = team,
             kills = k, deaths = d, assists = a, kills_incl_bots = allK, deaths_incl_bots = allD,
             score = pscores[name], stats = stats,
         })
@@ -341,6 +333,7 @@ local function LadderOf(s)
     return nil
 end
 
+local EARLY_ALIVE_S = 5            -- seen alive this short before the leave = still in the match (players are read every 2 s)
 local function Placements(s)
     local byTeam, teamList = {}, {}
     for _, p in ipairs(s.players) do
@@ -377,6 +370,21 @@ local function Placements(s)
         for i, u in ipairs(units) do
             if i == 1 or u.score < units[i - 1].score then place = i end
             u.place = (haveOfficial and u.official) or place
+        end
+        -- 2026-12-17 BUG: after an early leave every squad still alive was "#1" (+125 RP and a win for each). They are only sure
+        -- of the last place among the living: 3 alive = at least 3rd. One squad alive = it won.
+        -- The same when the match is ended by force (12-16 05:55: 10 people got +125); there only an exact tie counts.
+        if s.early or not haveOfficial then
+            local window = s.early and EARLY_ALIVE_S or 0
+            local last, open = 0, {}
+            for _, u in ipairs(units) do last = math.max(last, s.team_last_alive[u.key] or 0) end
+            for _, u in ipairs(units) do if not u.official and last - (s.team_last_alive[u.key] or 0) <= window then table.insert(open, u) end end
+            s.open = #open
+            if #open > 1 then
+                s.nowin = true
+                for _, u in ipairs(open) do u.open, u.place = true, #open end
+            elseif #open == 1 then open[1].place = 1 end
+            table.sort(units, function(a, b) return a.place < b.place end)
         end
         return units, true
     elseif s.zbr then
@@ -584,6 +592,9 @@ local function UpdateRatings(s)
         if i == 1 or u.place ~= units[i - 1].place then hp = i end
         u.hplace = hp
     end
+    local open = 0                                            -- squads still alive at an early leave: the place they are sure of
+    for _, u in ipairs(units) do if u.open then open = open + 1 end end
+    for _, u in ipairs(units) do if u.open then u.hplace = open end end
     local function PlaceRP(h)
         if n > 1 and h == n then return 0 end                 -- last real squad gets nothing
         if PLACE_RP[h] then return PLACE_RP[h] end
@@ -623,7 +634,8 @@ local function UpdateRatings(s)
                 r.matches = r.matches + 1
                 r.kills = r.kills + (p.kills or 0)
                 r.deaths = r.deaths + (p.deaths or 0)
-                if u.hplace == 1 then
+                if s.nowin and u.open then                    -- not over for them: no win, no loss
+                elseif u.hplace == 1 then
                     r.wins = r.wins + 1
                     r.streak = (r.streak or 0) + 1
                     r.best_streak = math.max(r.best_streak or 0, r.streak)
@@ -836,10 +848,16 @@ local function FinishBody(reason)
     if not M or M.written or not M.snapshot or not M.was_in_progress then return end
     M.written = true
     local s = M.snapshot
+    s.early = s.br and reason ~= "match_ended"
+    if s.early then                                           -- the snapshot can be 30 s old, this list is not
+        s.team_last_alive = {}
+        for t, v in pairs(M.team_last_alive or {}) do s.team_last_alive[t] = v end
+    end
     local ended = os.time()
     local duration = M.started and (ended - M.started) or 0
 
     local units, isTeams, changes, breakdown = nil, nil, nil, nil
+    local unfinished = false
     local ladder = LadderOf(s)
     if not s.br and (RANKED_BR_ONLY or not ladder) then
         units, isTeams = Placements(s)
@@ -852,6 +870,11 @@ local function FinishBody(reason)
             p.old_pos = r and RankPos[r.key] or nil
         end
         units, isTeams, changes, breakdown = UpdateLadder(s, duration, reason)
+    elseif s.host and Placements(s) and (s.open or 0) > 1 then
+        -- the host leaving or ending it stops the match for everybody. The server can't rate a match without a winner, so neither do we
+        units, isTeams = Placements(s)
+        unfinished = true
+        Log("Not rated: " .. (s.early and "the host left" or "the match was ended") .. " with " .. s.open .. " squads alive.")
     elseif duration >= MIN_MATCH_SECONDS then
         for _, p in ipairs(s.players) do
             local r = Ratings[RKey(p)]
@@ -892,7 +915,7 @@ local function FinishBody(reason)
     else Log("ERROR: cannot write " .. path) end
     -- 2026-12-10: the match host also hands BR results to OXBrain, whose helper sends them to the shared
     -- leaderboard (the brain re-checks and computes RP itself; only PCs with a host key are accepted).
-    if s.host and ladder then
+    if s.host and ladder and not unfinished then
         local ob = io.open((MOD_DIR:gsub("MatchReporter\\?$", "")) .. "OXBrain\\outbox\\" ..
             os.date("%Y%m%d_%H%M%S", ended) .. "_" .. safeMap .. ".json", "w")
         if ob then ob:write(OX.Json(rec)); ob:close(); Log("Match queued for the OX brain") end
@@ -905,14 +928,16 @@ local function FinishBody(reason)
         local names = {}
         for _, p in ipairs(top.members) do table.insert(names, p.name) end
         local who = table.concat(names, " + ")
-        if s.zbr and s.nowin then
+        if (s.br or s.zbr) and s.nowin then
             summary = string.format("BR on %s ended without a winner (%d squads)", s.map, #units)
         elseif s.br or s.zbr then
             summary = string.format("%s won BR on %s (%d squads)", who, s.map, #units)
         elseif isTeams then
             summary = string.format("%s won on %s (%s pts)", who, s.map, tostring(top.score))
         else
-            summary = string.format("%s won FFA on %s (%s pts)", who, s.map, tostring(top.score))
+            local p = top.members[1]                          -- top.score is a number made for sorting (1004500029 = 4500 pts, 29 kills)
+            local pts = p.stats and tonumber(p.stats["GameStats.Player.Score"])
+            summary = string.format("%s won FFA on %s (%s%d kills)", who, s.map, pts and string.format("%d pts, ", pts) or "", p.kills_incl_bots or p.kills or 0)
         end
     else
         summary = string.format("Match on %s recorded (%ds, unrated)", s.map, duration)
@@ -1437,113 +1462,6 @@ end
 local LBCrumbs = {}
 local function LBCrumb(w) if not LBCrumbs[w] then LBCrumbs[w] = true; Log("LB step: " .. w) end end
 
-local LBSub = nil
-local function LeaderboardSubsystem()
-    if OX.Valid(LBSub) then return LBSub end
-    for _, f in ipairs(OX.FindByClassSubstring({ "portalwarsuileaderboardsubsystem" })) do LBSub = f.obj end
-    return LBSub
-end
-
-local function NewObj(classPath, outer)
-    local cls = StaticFindObject(classPath)
-    if not OX.Valid(cls) then error("class not found: " .. classPath) end
-    return StaticConstructObject(cls, outer)
-end
-
-local function FillGameLeaderboard(maxRows)
-    LBCrumb("find subsystem")
-    local sub = LeaderboardSubsystem()
-    if not sub then Log("LB: leaderboard subsystem not found") return 0 end
-    local vm = OX.Prop(sub, "RankedLeaderboardVM")
-    if not OX.Valid(vm) then Log("LB: no ranked leaderboard VM") return 0 end
-
-    local list = Sorted()
-    local n = math.min(maxRows, #list)
-    local entries = vm.LeaderboardEntries
-    LBCrumb("clear entries")
-    pcall(function() entries:Empty() end)
-
-    for i = 1, n do
-        local r = list[i]
-        LBCrumb("construct entry objects")
-        local e = NewObj("/Script/PortalWarsUI.PortalWarsUIRankedLeaderboardEntryViewModel", vm)
-        local social = NewObj("/Script/PortalWarsUI.PortalWarsUITestLeaderboardSocialPlayerViewModel", e)
-        local pvm = NewObj("/Script/PortalWarsUI.PortalWarsUIPlayerViewModel", social)
-        LBCrumb("set player fields")
-        pvm.UserName = FText(r.name)
-        pvm.PlatformUserName = FText(r.name)
-        pvm.bIsABot = r.bot == true
-        social.PlayerVM = pvm
-        e.SocialPlayerVM = social
-        e.LeaderboardPosition = i
-        LBCrumb("set rank fields")
-        local rankIdx, div, label = GameRank(r.rating, i)
-        e.bHasUserRank = true
-        e.UserRank.TotalRankPoints = math.floor(r.rating + 0.5)
-        e.UserRank.Rank = rankIdx
-        e.UserRank.Division = div
-        e.RankDefinition.Rank = rankIdx
-        e.RankDefinition.DivisionIndex = div
-        e.RankDefinition.DisplayName = FText(label)
-        e.RankDefinition.MinRankPoints = rankIdx * RP_TIER
-        e.RankDefinition.MaxRankPoints = (rankIdx + 1) * RP_TIER - 1
-        LBCrumb("append entry")
-        entries[i] = e
-    end
-    LBCrumb("set totals")
-    vm.NumLeaderboardEntries = n
-    vm.DisplayName = FText("OX Battle Royale Ranked")
-    Log("LB: filled game leaderboard with " .. n .. " rows (array now " .. entries:GetArrayNum() .. ")")
-    return n
-end
-
-local function OpenLeaderboardScreen()
-    LBCrumb("find scene class")
-    local path = "/Game/UI/MainMenu/Career/Leaderboard/WBP_S_Leaderboards.WBP_S_Leaderboards_C"
-    local cls = StaticFindObject(path)
-    if not OX.Valid(cls) then
-        LBCrumb("load scene class")
-        pcall(function() LoadAsset("/Game/UI/MainMenu/Career/Leaderboard/WBP_S_Leaderboards") end)
-        cls = StaticFindObject(path)
-    end
-    if not OX.Valid(cls) then Log("LB: leaderboard screen class not found") return false end
-    local pc = OX.LocalPC()
-    if not pc then Log("LB: no player controller") return false end
-    LBCrumb("open scene")
-    local helpers = StaticFindObject("/Script/UI1047.Default__UI1047Helpers")
-    -- Scenes must be opened on a layer, or they exist but are never drawn.
-    local init = { SceneLayerTag = { TagName = FName("UI.Scene.Layer.Main") } }
-    -- Preferred: the PC's own UUI1047SceneManager component.
-    local opened = false
-    for _, f in ipairs(OX.FindByClassSubstring({ "ui1047scenemanager" })) do
-        local owner = OX.Call(f.obj, "GetOwner")
-        Log("LB: scene manager " .. f.class .. " owner=" .. OX.ClassName(owner))
-        local hud = OX.Prop(pc, "MyHUD")
-        if not opened and (OX.Addr(owner) == OX.Addr(pc) or OX.Addr(owner) == OX.Addr(hud)) then
-            LBCrumb("open via scene manager")
-            local ok, err = pcall(function() f.obj:OpenScene(cls, init) end)
-            Log("LB: scene manager OpenScene ok=" .. tostring(ok) .. (ok and "" or (" err=" .. tostring(err))))
-            opened = ok
-        end
-    end
-    if not opened then
-        helpers:OpenScene(pc, cls, init)
-        Log("LB: opened via UI1047Helpers on UI.Scene.Layer.Main")
-    end
-    return true
-end
-
--- The P2P build hides Career (and its Leaderboard) via FMainMenuTab.bHideFromNavigation.
--- Exact class only (WBP_S_MainMenu_C, child of UPortalWarsMainMenuScene). Probing
--- properties on every "*mainmenu*" object crashed the game (2026-11-28 17:10).
-local function MainMenuScene()
-    LBCrumb("find main menu scene")
-    for _, f in ipairs(OX.FindByClassSubstring({ "wbp_s_mainmenu_c" })) do
-        if OX.Lower(f.class) == "wbp_s_mainmenu_c" then return f.obj, f.class end
-    end
-    return nil
-end
-
 local function UnhideTabs(scene)
     local unhidden = {}
     pcall(function()
@@ -1574,58 +1492,6 @@ local function UnhideCareerOnTemplate()
     return #u > 0
 end
 OX_UnhideCareerOnTemplate = UnhideCareerOnTemplate
-
-local function DescribeNav(scene)
-    local nav = OX.Prop(scene, "MenuNavigation")
-    if not OX.Valid(nav) then Log("LB: no MenuNavigation") return end
-    local box = OX.Prop(nav, "NavItemBox")
-    local n = -1
-    pcall(function() n = box:GetChildrenCount() end)
-    Log("LB: nav " .. OX.ClassName(nav) .. " items=" .. tostring(n))
-end
-
-local function OpenCareer()
-    UnhideCareerOnTemplate()
-    local scene, cls = MainMenuScene()
-    if not scene then Log("LB: main menu scene not found (open the main menu first)") return false end
-    Log("LB: main menu scene " .. cls .. " careerTab=" .. OX.Str(OX.Prop(scene, "CareerTabId")))
-    LBCrumb("read/unhide tabs")
-    local unhidden = UnhideTabs(scene)
-    Log("LB: unhid tabs: " .. table.concat(unhidden, ", "))
-    DescribeNav(scene)
-    LBCrumb("GoToCareerTab")
-    local ok, err = pcall(function() scene:GoToCareerTab() end)
-    Log("LB: GoToCareerTab ok=" .. tostring(ok) .. (ok and "" or (" err=" .. tostring(err))))
-
-    -- The P2P build never puts a page behind the Career tab. Open the Career hub into
-    -- the main menu's own stack ("MainMenu"), tagged as the Career tab.
-    -- DISABLED: OpenSceneInSameStack(CareerHub) crashed (null deref, 2026-11-28 17:18);
-    -- the hub needs a DataContext view model we don't build yet.
-    if true then return ok end
-    LBCrumb("load career hub")
-    local hubPath = "/Game/UI/MainMenu/Career/WBP_S_CareerHub.WBP_S_CareerHub_C"
-    local hub = StaticFindObject(hubPath)
-    if not OX.Valid(hub) then
-        pcall(function() LoadAsset("/Game/UI/MainMenu/Career/WBP_S_CareerHub") end)
-        hub = StaticFindObject(hubPath)
-    end
-    if not OX.Valid(hub) then Log("LB: career hub class not found") return ok end
-    LBCrumb("build tab init data")
-    local tabCls = StaticFindObject("/Script/UI1047.UI1047SceneStackTabbedSceneInitData")
-    local spec = StaticConstructObject(tabCls, scene)
-    spec.TabName = FName("Career")
-    spec.bSetTabActive = true
-    local init = {
-        SceneLayerTag = { TagName = FName("UI.Scene.Layer.Main") },
-        StackName = FName("MainMenu"),
-        SpecializedData = spec,
-    }
-    LBCrumb("OpenSceneInSameStack")
-    local helpers = StaticFindObject("/Script/UI1047.Default__UI1047Helpers")
-    local ok2, err2 = pcall(function() helpers:OpenSceneInSameStack(scene, hub, init) end)
-    Log("LB: opened Career hub in main menu stack ok=" .. tostring(ok2) .. (ok2 and "" or (" err=" .. tostring(err2))))
-    return ok or ok2
-end
 
 -- Main-menu news tile -> live BR leaderboard. UPortalWarsUINewsfeedEntryViewModel has
 -- Titles/ShortTexts/LongTexts, each FPortalWarsUINewsfeedTextData{Instance1..5}.

@@ -1,0 +1,22 @@
+# PLAIZ100VR, slim version (74k triangles, shading painted into the texture): models/plaiz/pzs_export.py + shade_tex.py, 2026-12-17
+hidebody = 1
+model = pzs_spine3_a
+bone = Spine3
+offset = 0 0 0
+scale = 1
+part = pzs_head_a Head
+part = pzs_hips_a Hips
+part = pzs_leftarm_a LeftArm
+part = pzs_leftfoot_a LeftFoot
+part = pzs_leftforearm_a LeftForeArm fp=1
+part = pzs_lefthand_a LeftHand fp=1
+part = pzs_leftleg_a LeftLeg
+part = pzs_leftupleg_a LeftUpLeg
+part = pzs_rightarm_a RightArm
+part = pzs_rightfoot_a RightFoot
+part = pzs_rightforearm_a RightForeArm fp=1
+part = pzs_righthand_a RightHand fp=1
+part = pzs_rightleg_a RightLeg
+part = pzs_rightupleg_a RightUpLeg
+part = pzs_spine1_a Spine1
+part = pzs_spine2_a Spine2

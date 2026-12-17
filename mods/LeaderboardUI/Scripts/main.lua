@@ -252,49 +252,6 @@ end
 --------------------------------------------------------------------------------
 local function NameStr(n) local s = "" pcall(function() s = n:ToString() end) return s end
 
-local function DiagnoseMenuStack()
-    local menu = FindScene(MENU_CLASS)
-    if not menu then Log("diag: main menu not open") return end
-    local cfgName = ""
-    pcall(function() cfgName = NameStr(menu.SceneStackConfig.StackName) end)
-    Log("diag: menu stack name = '" .. cfgName .. "'")
-    local i = 0
-    pcall(function()
-        menu.InitialSceneData:ForEach(function(_, e)
-            i = i + 1
-            local d = e:get()
-            local cls, stack, tab = "?", "", ""
-            pcall(function() cls = OX.Str(OX.Call(d.SceneClass, "GetName")) end)
-            pcall(function() stack = NameStr(d.SceneInitData.StackName) end)
-            pcall(function()
-                local spec = d.SceneInitData.SpecializedData
-                if OX.Valid(spec) then tab = NameStr(spec.TabName) end
-            end)
-            Log(string.format("diag: initial[%d] %s stack='%s' tab='%s'", i, cls, stack, tab))
-        end)
-    end)
-    Log("diag: " .. i .. " initial scene(s)")
-    local stackW = OX.Prop(menu, "SceneStackWidget")
-    if not OX.Valid(stackW) then Log("diag: no SceneStackWidget") return end
-    Log("diag: stack widget " .. OX.ClassName(stackW) .. " active tab '" .. NameStr(OX.Prop(stackW, "ActiveTab")) .. "'")
-    local n = 0
-    pcall(function()
-        stackW.Tabs:ForEach(function(k, v)
-            n = n + 1
-            local tabName = NameStr(k:get())
-            local names = {}
-            pcall(function()
-                v:get().Scenes:ForEach(function(_, sc)
-                    local o = sc:get()
-                    table.insert(names, OX.Valid(o) and OX.ClassName(o) or "nil")
-                end)
-            end)
-            Log(string.format("diag: tab '%s' -> %s", tabName, #names > 0 and table.concat(names, ", ") or "(no scenes)"))
-        end)
-    end)
-    Log("diag: " .. n .. " tab(s) in stack")
-end
-
 --------------------------------------------------------------------------------
 -- Show the Career tab. The Career scene exists (stack 'MainMenu', tab 'Career' ->
 -- WBP_S_CareerContainer_C, 06:17) but the game won't switch to it (native
@@ -1556,9 +1513,129 @@ local function DebugTick()
     end
 end
 
+--------------------------------------------------------------------------------
+-- OX SKINS in the locker (2026-12-17, owner: "it needs its own tab", no game skin covered). Only for players with an own skin
+-- (OXSkins\\own_skins.txt). A click writes OXSkins\\my_skin.txt; the OXSkins mod puts it on, over whatever game skin is equipped.
+--------------------------------------------------------------------------------
+SKP = { open = true, next = 0 }
+SKP.DIR = MODS_DIR .. "OXSkins\\"
+function SKP.List()
+    local me, out = OX.Lower(MyName() or ""), {}
+    for line in ((ReadFile(SKP.DIR .. "own_skins.txt") or "") .. NL):gmatch("([^\r\n]*)\r?\n") do
+        local who, id, name, sub, icon = line:match("^%s*([^#|][^|]-)%s*|%s*([%w_]+)%s*|%s*([^|]-)%s*|%s*([^|]-)%s*|%s*(%S+)%s*$")
+        if who and me ~= "" and OX.Lower(who) == me then out[#out + 1] = { id = OX.Lower(id), name = name, sub = sub, icon = icon } end
+    end
+    if #out > 0 then out[#out + 1] = { id = "off", name = "GAME SKIN", sub = "THE ONE YOU EQUIPPED" } end
+    return out
+end
+function SKP.Choice(list)
+    local want = OX.Lower(OX.Trim((ReadFile(SKP.DIR .. "my_skin.txt") or ""):match("^[^\r\n]*") or ""))
+    for _, c in ipairs(list) do if c.id == want then return want end end
+    return list[1] and list[1].id or nil
+end
+function SKP.Paint()
+    for _, c in ipairs(SKP.cards or {}) do
+        local on = c.id == SKP.pick
+        pcall(function() c.edge:SetBrushColor(on and GOLD or (c.hover and HEX("5A6478") or CARD_EDGE)) end)
+        SetT(c.state, on and (SKP.wait and "PUTTING IT ON..." or "WEARING") or "CLICK TO WEAR", on and GOLD or GREY)
+    end
+    if OX.Valid(SKP.body) then pcall(function() SKP.body:SetVisibility(SKP.open and VIS_SELF_HIT or VIS_COLLAPSED) end) end
+    SetT(SKP.head, SKP.open and "OX SKINS   -" or "OX SKINS   +")
+end
+function SKP.Build(host)
+    local list = SKP.List()
+    SKP.none = #list == 0
+    if SKP.none then return end
+    local tree = OX.Prop(host, "WidgetTree")
+    local root = OX.Valid(tree) and OX.Prop(tree, "RootWidget") or nil
+    if not OX.Valid(root) then return end
+    local overlay, canvas = FindOverlay(root), nil
+    if not overlay then Walk(root, function(w, d) if d <= 6 and not canvas and OX.ClassName(w) == "CanvasPanel" then canvas = w end end) end
+    local panel = overlay or canvas
+    if not panel then SKP.none = true; Log("skins: no place for the panel in " .. OX.ClassName(host)) return end
+    RemoveOld(panel)
+    FreshTextures()
+    SKP.cards, SKP.pick = {}, SKP.Choice(list)
+    local rows = {}
+    for i, c in ipairs(list) do
+        local state = Text(tree, "", 14, GREY, "heading")
+        local words = VBox(tree, { { Text(tree, c.name, 17, WHITE, "heading") }, { Text(tree, c.sub, 14, GREY), 2 }, { state, 8 } })
+        local inside = { { words, 0, 2 } }
+        if c.icon then
+            local box, im = Img(tree, 84, 84)
+            SetImg(im, SKP.DIR .. "models\\" .. c.icon)
+            table.insert(inside, 1, { box, 16, 2 })
+        end
+        local edge = Fill(tree, CARD_EDGE, Fill(tree, CARD_BG, Box(tree, 320, 92, HBox(tree, inside)), { Left = 12, Top = 8, Right = 12, Bottom = 8 }), { Left = 2, Top = 2, Right = 2, Bottom = 2 })
+        SKP.cards[i] = { id = c.id, name = c.name, edge = edge, state = state }
+        rows[i] = { edge, 8, 0 }
+    end
+    SKP.head = Text(tree, "", 20, GOLD, "heading")
+    SKP.bar = Fill(tree, CARD_BG, SKP.head, { Left = 16, Top = 10, Right = 16, Bottom = 10 })
+    SKP.body = VBox(tree, rows)
+    SKP.root = VBox(tree, { { Text(tree, "OX  SKINS", 8, CLEAR) }, { SKP.bar, 0, 0 }, { SKP.body, 0, 0 } })
+    local s = overlay and overlay:AddChildToOverlay(SKP.root) or canvas:AddChildToCanvas(SKP.root)
+    if overlay then
+        pcall(function() s:SetHorizontalAlignment(3) end)            -- right edge, under the header
+        pcall(function() s:SetVerticalAlignment(1) end)
+        pcall(function() s:SetPadding({ Left = 0, Top = 190, Right = 70, Bottom = 0 }) end)
+    else
+        pcall(function() s:SetAnchors({ Minimum = { X = 1, Y = 0 }, Maximum = { X = 1, Y = 0 } }) end)
+        pcall(function() s:SetAlignment({ X = 1, Y = 0 }) end)
+        pcall(function() s:SetPosition({ X = -70, Y = 190 }) end)
+        pcall(function() s:SetAutoSize(true) end)
+        pcall(function() s:SetZOrder(100) end)
+    end
+    SKP.Paint()
+    Log("skins: panel with " .. #list .. " cards in the locker, wearing " .. tostring(SKP.pick))
+end
+function SKP.Drop() SKP.root, SKP.bar, SKP.head, SKP.body, SKP.cards, SKP.host, SKP.none, SKP.wait = nil, nil, nil, nil, nil, nil, nil, nil end
+function SKP.Tick(tab)                                       -- 150 ms, menus only
+    if not OX.Lower(tab or ""):find("locker", 1, true) then SKP.up = false return end
+    local now = os.clock()
+    if now >= SKP.next then
+        SKP.next = now + 1
+        OX.ShSet("OX_LOCKER", string.format("%.2f", now))
+        local _, _, scenes = StackParts()
+        local host = nil
+        for _, sc in pairs(scenes or {}) do if OX.ClassName(sc) == "WBP_S_LockerContainer_C" then host = sc end end
+        if not host then SKP.up = false return end
+        if SKP.host ~= OX.Addr(host) then SKP.Drop(); SKP.host = OX.Addr(host); SKP.Build(host) end
+    end
+    SKP.up = SKP.cards ~= nil and SKP.none == false
+    if not SKP.up then return end
+    if SKP.wait and (now - SKP.wait > 8 or (tonumber(OX.ShGet("OX_SKIN_ON") or "") or -1) >= SKP.wait) then SKP.wait = nil; SKP.Paint() end
+    for _, c in ipairs(SKP.cards) do
+        local h = OX.Valid(c.edge) and OX.Call(c.edge, "IsHovered") == true
+        if h ~= (c.hover == true) then c.hover = h; SKP.Paint() end
+    end
+end
+function SKP.Click()
+    if not SKP.up or not SKP.cards then return false end
+    if OX.Valid(SKP.bar) and OX.Call(SKP.bar, "IsHovered") == true then SKP.open = not SKP.open; SKP.Paint() return true end
+    if not SKP.open then return false end
+    for _, c in ipairs(SKP.cards) do
+        if OX.Valid(c.edge) and OX.Call(c.edge, "IsHovered") == true then
+            if c.id == SKP.pick then return true end             -- already on, or on its way
+            local f = io.open(SKP.DIR .. "my_skin.txt", "w")
+            if not f then Log("skins: can't save the choice") return true end
+            f:write(c.id); f:close()
+            SKP.pick, SKP.wait = c.id, math.floor(os.clock() * 100) / 100
+            SKP.Paint()
+            Log("skins: chose " .. c.id)
+            return true
+        end
+    end
+    return false
+end
+-- END SKP
+
 -- click = left mouse button pressed while the queue button is hovered
 RegisterKeyBind(Key.LEFT_MOUSE_BUTTON, function()
     ExecuteInGameThread(function()
+        if OX.InMatch() then return end
+        local okc, took = pcall(SKP.Click)
+        if okc and took then return end
         if not (Swapped and Swapped.key == "ranked" and RK and OX.Valid(RK.btn)) or OX.InMatch() then return end
         local hov = OX.Call(RK.btn, "IsHovered")
         if hov ~= true and RK.modeBtn and OX.Call(RK.modeBtn, "IsHovered") == true then pcall(QueueNextMode) return end
@@ -1699,6 +1776,7 @@ end
 -- Forget them WITHOUT touching them; pages are rebuilt on the new menu when opened.
 OX_LBUI_OnMenuRebuilt = function()
     C, RK, PS, Swapped = nil, nil, nil, nil
+    SKP.Drop(); SKP.up = false
     FixedMenu = nil
     LastActive = nil
     Log("menu rebuilt: dropped old page widgets")
@@ -1716,6 +1794,8 @@ OX.GameLoop(150, function()
         end
         local act = ActiveTabName()
         local key = PageFor(act)
+        local oks, errs = pcall(SKP.Tick, act)
+        if not oks and SKP.err ~= errs then SKP.err = errs; Log("skins panel: " .. tostring(errs)) end
         if Swapped and act == LastActive and key and Swapped.key == key then
             pcall(EnforcePage, key)
         end

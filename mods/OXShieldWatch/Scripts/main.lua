@@ -181,6 +181,45 @@ local function Tick()
     end
 end
 
+-- THE HOST SENDS SHIELDS AT ONCE (2026-12-17, owner: shields can't be popped in a full lobby, worst for players far from the host).
+-- Health and shield belong to the player state. The engine sends a quiet one less and less often (down to twice a second, and our
+-- BR profile switches that saver on). Now real players' states keep at least 20 looks a second, and every change goes out at once.
+local Push = { world = 0, set = {}, was = {}, n = 0 }
+local function HostPush()
+    local gs = OX.GetGameState()
+    if not OX.InMatch(gs) or not OX.IsHost(gs) then return end
+    local w = OX.Addr(gs)
+    if Push.world ~= w then Push = { world = w, set = {}, was = {}, n = 0 } end
+    for _, ps in ipairs(OX.PlayerStates(gs)) do
+        local k = OX.Addr(ps)
+        if Push.set[k] == nil then
+            Push.set[k] = not OX.PSIsBot(ps)
+            if Push.set[k] then
+                local was, full = tonumber(OX.Prop(ps, "MinNetUpdateFrequency")), tonumber(OX.Prop(ps, "NetUpdateFrequency"))
+                if was and was < 20 then pcall(function() ps.MinNetUpdateFrequency = 20.0 end) end
+                if full and full < 20 then pcall(function() ps.NetUpdateFrequency = 20.0 end) end
+                Push.n = Push.n + 1
+                if Push.n == 1 then
+                    Log(string.format("host: shields are sent at least %s times a second (was %s, at most %s)", tostring(OX.Prop(ps, "MinNetUpdateFrequency")), tostring(was), tostring(full)))
+                end
+            end
+        end
+        if Push.set[k] then
+            local set = OX.Prop(ps, "HealthAttributeSet")
+            local now = OX.Valid(set) and ((AttrValue(set, "Armor") or 0) * 1000 + (AttrValue(set, "Health") or 0)) or nil
+            if now and now ~= Push.was[k] then
+                Push.was[k] = now
+                pcall(function() ps:ForceNetUpdate() end)
+            end
+        end
+    end
+end
+OX.GameLoop(100, function()
+    if Push.err then return end
+    local ok, err = pcall(HostPush)
+    if not ok then Push.err = true; Log("host push ERROR: " .. tostring(err)) end
+end)
+
 OX.GameLoop(250, function()
     local ok, err = pcall(Tick)
     if not ok then Log("ERROR: " .. tostring(err)) end

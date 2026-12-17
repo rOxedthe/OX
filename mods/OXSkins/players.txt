@@ -2,4 +2,5 @@
 # Every OX player sees this preset on that player. Players without OX see the normal skin.
 kup | maps
 oxed | valk
+plaiz100vr | plaiz | rhinok
 dublcrossd isnt live | dubl | all

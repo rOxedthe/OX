@@ -15,9 +15,18 @@ Changes count from the next match. The game may stay open.
 
 1. ITEMS.TXT - one item per line
 --------------------------------
-  name | effect | amount | seconds to use | start with | most you carry | key | at buy stations
+  name | effect | amount | seconds to use | start with | most you carry | key | where | on the floor | crate % | package % | picture
 
   Big Shield | shield | 8 | 3 | 1 | 2 | 5 | yes
+  Speed Cola | speed | 10 | 2 | 0 | 3 | 6 | floor+crates+packages | 8 | 25 | 100 | cola.png
+
+  where: floor, crates, stations, packages. Put + between them for a mix.
+         yes = crates, stations and packages.  no = only what you start with.
+  on the floor   how many lie around the map, 1 to 20 (40 for all items together)
+  crate %        chance in an opened crate. auto = by the crate's color, grey 20 to gold 100
+  package %      chance in an opened care package
+  picture        a .png in the folder item_images, shown on your inventory tile
+  The last four can be left out.
 
   effect can be:
     shield   fills the shield      amount = pieces, 8 is all of it

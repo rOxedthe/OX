@@ -4,9 +4,10 @@ A free community client for **Splitgate 2** lobby hosts: ranked battle royale, t
 
 ## For players and hosts
 
-1. Install UE4SS once with [SGL](https://github.com/SGLifers/SGL) (Mods tab, enable any mod).
-2. Download `OXLauncher-<version>.zip` from [Releases](../../releases/latest) and extract it somewhere in your user folder (for example `Documents\OXLauncher`).
-3. Open `OXLauncher.exe`, press **Install OX**, then **PLAY**.
+1. Download `OXLauncher-<version>.zip` from [Releases](../../releases/latest) and extract it somewhere in your user folder (for example `Documents\OXLauncher`).
+2. Open `OXLauncher.exe`, press **Install OX**, then **PLAY**. The mod loader (UE4SS) is included.
+
+**Windows says "Windows protected your PC"?** That appears because OX has no paid Windows certificate and is still new to Microsoft, not because a virus was found. [Is OX safe?](SAFETY.md) explains the warning, everything OX does on your PC, and how to check your download.
 
 The launcher updates itself and the OX mods, and shows patch notes when something new ships.
 It never overwrites your ratings, bans, OX Pass progress or match history.
@@ -25,6 +26,11 @@ It never overwrites your ratings, bans, OX Pass progress or match history.
 | OXComp | Comp mode: ready check, Bo3/Bo5, POI claims |
 | OXQueue | Serverless queue through custom lobbies (Ctrl+Q) |
 | OXDiscord | Posts match results to a Discord webhook |
+| OXMusic | Your own songs, and YouTube songs for the lobby (`!play`) |
+| OXSkins | Player skins |
+| OXFactions | Factions with their own abilities |
+| OXShieldWatch | Looks for shields that don't break |
+| OXCustom | Your own window title, icon, menu logo and loading screen |
 
 ## Building
 
