@@ -17,6 +17,10 @@ local OX = require("OXCommon")
 local ShortMat            -- defined further down; used by a function above its definition
 local Log = OX.Logger("OXSkins")
 local MOD_DIR = OX.ModDir()
+-- 2026-12-18 (owner: "we can't see each other's skins in the game"): in some matches the game shows names with a tag in front,
+-- "[5] kup", "[1] Oxed", so players.txt / own_skins.txt ("kup", "oxed") matched nobody. Strip leading [..] tags (this mod only).
+OX.SkinName = function(n) n = tostring(n or ""); for _ = 1, 3 do local m = n:gsub("^%s*%[[^%]]*%]%s*", "") if m == n then break end n = m end return n end
+do local raw = OX.PSName; OX.PSName = function(ps) return OX.SkinName(raw(ps)) end end
 -- 2026-12-08: dev.txt in the OXSkins folder = the owner's PC: Valk tools, hotkeys (F6/F7 third person,
 -- Ctrl+F8-F10), file triggers, auto-apply/auto-capture, models and locker previews. Without it (everyone
 -- who installs OX through the launcher) only players.txt runs: per-player skins like "kup | maps".
@@ -332,6 +336,12 @@ local function Revert()
 end
 
 local BaseMissLogged = {}
+-- 2026-12-18 (Dubl's sent log: a 162 ms freeze when "maps" went on kup's Fray): each missing base material cost a failed
+-- StaticFindObject + LoadAsset (~100 ms) the first time in every game. Misses are kept in base_missing.txt across games.
+do
+    local f = io.open(MOD_DIR .. "base_missing.txt", "r")
+    if f then for line in f:lines() do local t = line:match("^%s*(/%S+)") if t then BaseMissLogged[t] = true end end f:close() end
+end
 -- 2026-12-11 (kup's maps skin: the Trailblazer's main body kept its own gun skin): a gun part's worn material
 -- is its skin's version (MI_AER_AssaultRifle_Base_Platinum01_UpReceiver), and those skins drown our texture.
 -- Every gun part also has a plain version (MI_AER_AssaultRifle_Base_UpReceiver) - presets with "@base" build
@@ -458,12 +468,17 @@ local function Apply(presetName, targets)
                 elseif part then
                     local path = baseRule.value:sub(5):gsub("{part}", part)
                     local b
-                    pcall(function() b = StaticFindObject(path) end)
+                    -- known missing (this game or an earlier one): don't search again
+                    if not BaseMissLogged[path] then pcall(function() b = StaticFindObject(path) end) end
                     -- 2026-12-11: a failed LoadAsset costs ~70 ms and kup's Fray retried two missing ones
                     -- (_grey, _PortalGun) every respawn (186 ms). Remember misses for the session.
                     if not OX.Valid(b) and not BaseMissLogged[path] then pcall(function() b = LoadAsset(path) end) end
                     if OX.Valid(b) then src = b
-                    elseif not BaseMissLogged[path] then BaseMissLogged[path] = true; Log("apply: base material not found: " .. path) end
+                    elseif not BaseMissLogged[path] then
+                        BaseMissLogged[path] = true; Log("apply: base material not found: " .. path)
+                        local w = io.open(MOD_DIR .. "base_missing.txt", "a")
+                        if w then w:write(path .. "\n"); w:close() end
+                    end
                 end
             end
             -- which parameters does this material expose?
@@ -1080,7 +1095,15 @@ function BAKE.Finish(j)
         BAKE.Drop(d, sm)
         return "the count is off"
     end
+    local tb = os.clock()
     sm:BuildFromStaticMeshDescriptions({ d }, false, true)      -- the last one MUST be true: the shipped game only has the fast build
+    tb = os.clock() - tb
+    -- 2026-12-18 (Dubl's menu log: 74-87 ms frames at this loop): one engine call per piece, can't be split. Say which piece
+    -- and how big, to see if cutting big pieces into smaller ones is worth it.
+    if tb > 0.02 then
+        BAKE.slowN = (BAKE.slowN or 0) + 1
+        if BAKE.slowN <= 30 then Log(string.format("models: making %s took %.0f ms in one frame (%d triangles, menu only)", j.name, tb * 1000, j.nt)) end
+    end
     BAKE.Drop(d, sm)                                            -- the description is big and no longer needed
     BAKE.addr[OX.Addr(sm)] = true
     BAKE.ready[j.key] = { baked = sm, tex = j.tex, nv = j.nv, nt = j.nt }
@@ -1169,20 +1192,37 @@ local function LoadOxm(name, s)
     end
     return geo, err
 end
-LoadOxmRaw = function(name, s)
-    local f = io.open(MOD_DIR .. "models\\" .. name .. ".oxm", "r")
-    if not f then return nil, "no file models\\" .. name .. ".oxm" end
-    local V, N, UV, T, tex = {}, {}, {}, {}, nil
+-- 2026-12-18 (logs: "longest frame 110 ms" building Plaiz in the locker, 63 hitches at the build step): pzs_spine3_a.oxm is
+-- 1.1 MB of text and was parsed in one frame. OXM.Parse reads a file in slices (budget seconds per call) and keeps its place;
+-- builders call it every frame until the piece is cached, then build. LoadOxmRaw = the whole file at once (as before).
+OXM = OXM or { jobs = {}, failed = {}, parseT = 0 }
+function OXM.Need(name, s)
+    local key = BAKE.Key(name, s)
+    if OxmCache[key] or OXM.failed[key] then return false end
+    if BAKE.Geo(name, s) then return false end
+    return true
+end
+function OXM.Parse(name, s, budget)
+    local key = BAKE.Key(name, s)
+    local j = OXM.jobs[key]
+    if not j then
+        local f = io.open(MOD_DIR .. "models\\" .. name .. ".oxm", "r")
+        if not f then OXM.failed[key] = "no file models\\" .. name .. ".oxm" return true end
+        j = { f = f, V = {}, N = {}, UV = {}, T = {}, t0 = os.clock(), spent = 0, slices = 0 }
+        OXM.jobs[key] = j
+    end
+    local V, N, UV, T = j.V, j.N, j.UV, j.T
     local ox, oy, oz, sc = s.offset[1], s.offset[2], s.offset[3], s.scale
-    for line in f:lines() do
+    local t0, k, eof = os.clock(), 0, false
+    while true do
+        local line = j.f:read("l")
+        if not line then eof = true break end
         local c = line:sub(1, 1)
-        if line:sub(1, 8) == "texture " then tex = (line:sub(9):gsub("%s+$", ""))
+        if line:sub(1, 8) == "texture " then j.tex = (line:sub(9):gsub("%s+$", ""))
         elseif c == "v" then
             local x, y, z, nx, ny, nz, u, v = line:match("^v (%S+) (%S+) (%S+) (%S+) (%S+) (%S+) (%S+) (%S+)")
             if x then
-                -- 2026-12-11: flat number arrays, not one small table per vertex. The cached Valk was ~1M
-                -- long-lived tables and every major Lua GC walked them all (94-315 ms hitches, line "1473/1534").
-                -- Numbers inside an array aren't GC objects; Expand() makes the per-vertex tables only while building.
+                -- 2026-12-11: flat number arrays, not one small table per vertex (GC hitches with ~1M small tables)
                 local n3 = #V
                 V[n3 + 1], V[n3 + 2], V[n3 + 3] = tonumber(x) * sc + ox, tonumber(y) * sc + oy, tonumber(z) * sc + oz
                 N[n3 + 1], N[n3 + 2], N[n3 + 3] = tonumber(nx), tonumber(ny), tonumber(nz)
@@ -1191,17 +1231,37 @@ LoadOxmRaw = function(name, s)
             end
         elseif c == "t" then
             local a, b, d = line:match("^t (%d+) (%d+) (%d+)")
-            -- the game culls the side .oxm files call front (seen 2026-12-04: the face showed the inside of the head),
-            -- so flip each triangle; models.txt "winding = keep" restores the file order
+            -- the game culls the side .oxm files call front, so flip each triangle; "winding = keep" restores the file order
             if a then
-                if s.winding == "keep" then table.insert(T, tonumber(a)); table.insert(T, tonumber(b)); table.insert(T, tonumber(d))
-                else table.insert(T, tonumber(a)); table.insert(T, tonumber(d)); table.insert(T, tonumber(b)) end
+                local n = #T
+                if s.winding == "keep" then T[n + 1], T[n + 2], T[n + 3] = tonumber(a), tonumber(b), tonumber(d)
+                else T[n + 1], T[n + 2], T[n + 3] = tonumber(a), tonumber(d), tonumber(b) end
             end
         end
+        k = k + 1
+        if budget and k % 256 == 0 and os.clock() - t0 > budget then break end
     end
-    f:close()
-    if #V == 0 or #T == 0 then return nil, "model file has no geometry" end
-    return { V = V, N = N, UV = UV, T = T, tex = tex, nv = math.floor(#V / 3) }
+    j.spent, j.slices = j.spent + (os.clock() - t0), j.slices + 1
+    OXM.parseT = OXM.parseT + (os.clock() - t0)
+    if not eof then return false end
+    j.f:close()
+    OXM.jobs[key] = nil
+    if #V == 0 or #T == 0 then OXM.failed[key] = "model file has no geometry" return true end
+    local geo = { V = V, N = N, UV = UV, T = T, tex = j.tex, nv = math.floor(#V / 3) }
+    if OxmCacheN > 600 then OxmCache, OxmCacheN = {}, 0 end
+    OxmCache[key] = geo; OxmCacheN = OxmCacheN + 1
+    if budget and j.slices > 1 then
+        Log(string.format("build: read %s over %d frames (%.0f ms of reading, %d triangles)", name, j.slices, j.spent * 1000, #T / 3))
+    end
+    return true, geo
+end
+LoadOxmRaw = function(name, s)
+    local key = BAKE.Key(name, s)
+    OXM.failed[key] = nil
+    local _, geo = OXM.Parse(name, s, nil)
+    if geo then OxmCache[key] = nil; OxmCacheN = OxmCacheN - 1 end    -- LoadOxm caches it itself
+    if not geo then return nil, OXM.failed[key] or "model file has no geometry" end
+    return geo
 end
 
 -- OxmWarm (2026-12-10: the first spawn of a session froze 378 ms parsing vb_head.oxm mid-match). In menus,
@@ -1608,14 +1668,11 @@ end
 -- 2026-12-10 STUTTER FIX: one CreateMeshSection with a 70k-triangle piece cost ~115 ms in a single frame (vb_head,
 -- valk_pack, ss_sash...). Big pieces are split ONCE (cached on the geometry) into sections of <= CHUNK_TRIS, and
 -- BuildPiece returns the extra sections as jobs, so the staged builders add one section per frame.
-local CHUNK_TRIS = 6000
-local function GeoChunks(geo)
-    if geo.baked then return { geo } end
-    if geo.chunks then return geo.chunks end
-    local nt = math.floor(#geo.T / 3)
-    if nt <= CHUNK_TRIS then geo.chunks = { geo } return geo.chunks end
-    local chunks = {}
-    for t0 = 0, nt - 1, CHUNK_TRIS do
+-- 2026-12-18 (Dubl's "3rd person lag" log: 63 frames over 8 ms at the build step): 6000 triangles = ~10 ms per section, now
+-- 3000 (~5 ms); and OXM.SplitStep splits a piece one section per call, so the builders can spread the split over frames too.
+local CHUNK_TRIS = 3000
+function OXM.OneChunk(geo, t0)
+        local nt = math.floor(#geo.T / 3)
         local V, N, UV, T, remap = {}, {}, {}, {}, {}
         for t = t0, math.min(nt, t0 + CHUNK_TRIS) - 1 do
             for k = 1, 3 do
@@ -1632,10 +1689,29 @@ local function GeoChunks(geo)
                 T[#T + 1] = j
             end
         end
-        table.insert(chunks, { V = V, N = N, UV = UV, T = T, tex = geo.tex, nv = math.floor(#V / 3) })
-    end
-    geo.chunks = chunks
-    return chunks
+        return { V = V, N = N, UV = UV, T = T, tex = geo.tex, nv = math.floor(#V / 3) }
+end
+local function GeoChunks(geo)
+    if geo.baked then return { geo } end
+    if geo.chunks then return geo.chunks end
+    local nt = math.floor(#geo.T / 3)
+    if nt <= CHUNK_TRIS then geo.chunks = { geo } return geo.chunks end
+    local sp = geo.splitting or { list = {}, at = 0 }
+    for t0 = sp.at, nt - 1, CHUNK_TRIS do table.insert(sp.list, OXM.OneChunk(geo, t0)) end
+    geo.chunks, geo.splitting = sp.list, nil
+    return geo.chunks
+end
+-- one more section of geo split off; true when the whole piece is split (or needs no split)
+function OXM.SplitStep(geo)
+    if geo.baked or geo.chunks then return true end
+    local nt = math.floor(#geo.T / 3)
+    if nt <= CHUNK_TRIS then geo.chunks = { geo } return true end
+    local sp = geo.splitting or { list = {}, at = 0 }
+    geo.splitting = sp
+    table.insert(sp.list, OXM.OneChunk(geo, sp.at))
+    sp.at = sp.at + CHUNK_TRIS
+    if sp.at >= nt then geo.chunks, geo.splitting = sp.list, nil return true end
+    return false
 end
 
 OxmWarmChunk = GeoChunks
@@ -2344,6 +2420,42 @@ OX.GameLoop(1, function()
             end
         end
     end
+    -- 2026-12-18 (owner: "the camera angle is a bit messed up when a person is close to a wall"): the camera sits TP_SHOULDER
+    -- to the right. With that side against a wall the shoulder point is inside the wall and the camera ends up in or behind
+    -- it. 30 times a second: trace from the eye to the shoulder point; on a hit pull the side offset in (at once), and let it
+    -- slide back out (slowly) when the side is clear again.
+    if AIM_CHECK and not T.noCheck then
+        local okc, ec = pcall(function()
+            if os.clock() >= (T.ringAt or 0) then T.ringAt = os.clock() + 0.033; AIM.Ring(T) end
+            if os.clock() >= (T.checkAt or 0) then T.checkAt = os.clock() + 0.2; AIM.Check(T) end
+        end)
+        if not okc then T.noCheck = true; Log("aim check off: " .. tostring(ec)) end
+    end
+    if not T.noWall and os.clock() >= (T.wallAt or 0) then
+        T.wallAt = os.clock() + 0.033
+        local okw, ew = pcall(function()
+            if os.clock() >= (T.eyeAt or 0) then T.eyeAt = os.clock() + 1; T.eyeUp = TPEyeUp(T.pawn) end
+            local l, yaw = T.pawn:K2_GetActorLocation(), math.rad(T.pc:GetControlRotation().Yaw)
+            local eye = { X = l.X, Y = l.Y, Z = l.Z + (T.eyeUp or 64) }
+            local rx, ry = -math.sin(yaw), math.cos(yaw)
+            local reach = TP_SHOULDER + 25
+            local hit = AIM.Trace(T, eye, { X = eye.X + rx * reach, Y = eye.Y + ry * reach, Z = eye.Z })
+            local want = TP_SHOULDER
+            if hit then
+                local d = math.sqrt((hit.X - eye.X) ^ 2 + (hit.Y - eye.Y) ^ 2)
+                want = math.max(0, math.min(TP_SHOULDER, d - 25))
+            end
+            local cur = T.side or TP_SHOULDER
+            if want < cur then cur = want else cur = math.min(want, cur + 4) end
+            if math.abs(cur - (T.sideSet or TP_SHOULDER)) >= 0.5 then
+                T.pc.PlayerCameraManager.FreeCamOffset = { X = 0, Y = cur, Z = 0 }
+                T.sideSet = cur
+                if cur < TP_SHOULDER - 10 and not T.wallSaid then T.wallSaid = true; Log(string.format("third person: wall at your side - camera pulled in to %.0f", cur)) end
+            end
+            T.side = cur
+        end)
+        if not okw then T.noWall = true; Log("third person: can't check the wall at your side: " .. tostring(ew)) end
+    end
     -- 2026-12-17 (owner screenshot): after a portal the aim keeps a sideways roll. The game's own camera straightens it, FreeCam
     -- doesn't, so the view and the shots stay tilted. Ease the roll back to 0 (fast, so it looks like the normal camera).
     if not T.noRoll then
@@ -2582,6 +2694,64 @@ function AIM.Look(T)
             end
             local _, dist = AIM.Off(prev.cam, prev.camDir, q)
             Log(string.format("aim: portal %d at %.0f m - %s", T.shots, dist / 100, table.concat(parts, " | ")))
+        end
+    end
+end
+-- 2026-12-18 (owner: F6 portals land "down and to the left" of the crosshair). Light check, not the old 5-line one: 30 times a
+-- second the camera's place and direction go into a 1 s ring; every 0.2 s new portals are looked up. For each new portal: where it
+-- is from the crosshair line in cm (right +, up +) and in degrees, and from a line through the eyes in the camera's direction.
+-- Constant cm at every distance = the shot starts at the eyes (fix: converge); constant degrees = the aim direction is off.
+AIM_CHECK = true
+function AIM.Ring(T)
+    local cm = T.pc.PlayerCameraManager
+    local c, r = cm:GetCameraLocation(), cm:GetCameraRotation()
+    local l = T.pawn:K2_GetActorLocation()
+    T.ring = T.ring or {}
+    table.insert(T.ring, { t = os.clock(), c = { X = c.X, Y = c.Y, Z = c.Z }, p = r.Pitch, y = r.Yaw,
+        e = { X = l.X, Y = l.Y, Z = l.Z + (T.eyeUp or 64) }, by = T.pawn:K2_GetActorRotation().Yaw, rv = T.pawn.RemoteViewPitch })
+    if #T.ring > 30 then table.remove(T.ring, 1) end
+end
+function AIM.Check(T)
+    if not T.ring or #T.ring == 0 then return end
+    AIM.cls = AIM.cls or StaticFindObject("/Script/GameFramework1047.GF1047Portal")
+    AIM.gps = AIM.gps or StaticFindObject("/Script/Engine.Default__GameplayStatics")
+    if not OX.Valid(AIM.cls) or not OX.Valid(AIM.gps) then return end
+    local got = {}
+    AIM.gps:GetAllActorsOfClass(T.pc, AIM.cls, got)
+    T.seenPortals = T.seenPortals or {}
+    local first = T.portalsKnown == nil
+    T.portalsKnown = true
+    for _, x in ipairs(List(got)) do
+        local a, l = OX.Addr(x), x:K2_GetActorLocation()
+        local q = { X = l.X, Y = l.Y, Z = l.Z }
+        local was = T.seenPortals[a]
+        T.seenPortals[a] = q
+        if not first and (not was or math.abs(was.X - q.X) + math.abs(was.Y - q.Y) + math.abs(was.Z - q.Z) > 30) then
+            T.checks = (T.checks or 0) + 1
+            if T.checks > 40 then return end
+            local best
+            for _, h in ipairs(T.ring) do
+                local d = AIM.Dir({ Pitch = h.p, Yaw = h.y })
+                local o = AIM.Off(h.c, d, q)
+                if not best or o < best.o then best = { o = o, h = h, d = d } end
+            end
+            local h, d = best.h, best.d
+            local yr = math.rad(h.y)
+            local rt = { X = -math.sin(yr), Y = math.cos(yr), Z = 0 }                       -- camera right
+            local up = { X = d.Y * rt.Z - d.Z * rt.Y, Y = d.Z * rt.X - d.X * rt.Z, Z = d.X * rt.Y - d.Y * rt.X }
+            if up.Z < 0 then up = { X = -up.X, Y = -up.Y, Z = -up.Z } end
+            local function rel(o)
+                local v = { X = q.X - o.X, Y = q.Y - o.Y, Z = q.Z - o.Z }
+                local f = v.X * d.X + v.Y * d.Y + v.Z * d.Z
+                return f, v.X * rt.X + v.Y * rt.Y + v.Z * rt.Z, v.X * up.X + v.Y * up.Y + v.Z * up.Z
+            end
+            local f, sx, sz = rel(h.c)
+            local _, ex, ez = rel(h.e)
+            local by = ((h.by - h.y + 180) % 360) - 180
+            local rvp = h.rv and (h.rv * 360 / 255) or 0
+            rvp = ((rvp + 180) % 360) - 180
+            Log(string.format("aim check %d: portal at %.1f m | from crosshair: right %.0f cm, up %.0f cm (%.2f / %.2f deg) | from eye line: right %.0f, up %.0f cm | body yaw %+.2f deg off the camera, pitch sent %.1f vs camera %.1f, %.0f ms before",
+                T.checks, f / 100, sx, sz, math.deg(math.atan(sx / math.max(f, 1))), math.deg(math.atan(sz / math.max(f, 1))), ex, ez, by, rvp, h.p, (os.clock() - h.t) * 1000))
         end
     end
 end
@@ -2917,6 +3087,7 @@ function PICK.HasModel(preset)
     return f ~= nil
 end
 function PICK.Hear(msg, sender, isLocal)
+    if OX.SkinName then sender = OX.SkinName(sender) end
     local id = OX.Lower(msg):match("^!oxskin%s+([%w_]+)$")
     if not id or isLocal or not PICK.Own(sender) then return end
     PICK.others[OX.Lower(sender)] = id
@@ -3006,7 +3177,12 @@ local function WearingSlot()
     for _, x in ipairs(Targets()) do
         local cn = OX.ClassName(x.actor)
         if cn:find("^SkinBP_") and cn:find("_TP_.*C$") then
-            local p = PICK.Valk(OX.PSName(OX.LocalPS()), true, list)
+            -- 2026-12-18 (owner: Valk missing in a match, log "Valk is on the CocoChaos slot, nothing to do"): right after a
+            -- spawn the player state can still have no name, so the own-skin pick wasn't found. Fall back to the menu name.
+            local nm = OX.PSName(OX.LocalPS())
+            if nm == "" or OX.Lower(nm) == "player" then nm = PICK.me or "" end
+            if nm == "" then return false, cn, nil, true end           -- name unknown yet: try again, don't give up
+            local p = PICK.Valk(nm, true, list)
             return p ~= nil, cn, p
         end
     end
@@ -3062,6 +3238,7 @@ local function BuildPreviewOn(skin, mesh, prof)
     local pieces = { s }
     for _, p in ipairs(s.parts or {}) do table.insert(pieces, p) end
     local t0, n, idx, worst, kept = os.clock(), 0, 0, 0, {}
+    local readT, buildT, slowD, slowWhat = 0, 0, 0, "-"
     local shown = false
     local pending = {}      -- a big piece's remaining mesh sections, one per frame (2026-12-10)
     local step
@@ -3076,7 +3253,26 @@ local function BuildPreviewOn(skin, mesh, prof)
             local t1 = os.clock()
             local job = table.remove(pending, 1)
             pcall(job)
-            worst = math.max(worst, os.clock() - t1)
+            local d = os.clock() - t1
+            worst = math.max(worst, d); buildT = buildT + d
+            if d > slowD then slowD, slowWhat = d, "section of " .. tostring((pieces[idx] or {}).model) end
+            return again()
+        end
+        local nx = pieces[idx + 1]
+        if nx and nx.model and not nx.fpcopy and OXM.Need(nx.model, nx) then
+            local t1 = os.clock()
+            local okp = pcall(OXM.Parse, nx.model, nx, 0.004)
+            if not okp then OXM.failed[BAKE.Key(nx.model, nx)] = "read error" end
+            local d = os.clock() - t1
+            worst = math.max(worst, d); readT = readT + d
+            return again()
+        end
+        local ng = nx and nx.model and not nx.fpcopy and OxmCache[BAKE.Key(nx.model, nx)]
+        if ng and not ng.chunks and not ng.baked then
+            local t1 = os.clock()
+            pcall(OXM.SplitStep, ng)
+            local d = os.clock() - t1
+            worst = math.max(worst, d); readT = readT + d
             return again()
         end
         idx = idx + 1
@@ -3108,7 +3304,9 @@ local function BuildPreviewOn(skin, mesh, prof)
             if MyPawn() then pcall(function() HideBody(skin) end)
             else pcall(function() HideBody(skin, true) end); PICK.hid[addr] = HiddenBody end
         end
-        worst = math.max(worst, os.clock() - t1)
+        local d = os.clock() - t1
+        worst = math.max(worst, d); buildT = buildT + d
+        if d > slowD then slowD, slowWhat = d, tostring(p and p.model or "finish") end
         ModelComps, FPComps, AnimParts, HiddenBody, BodyReplaced, BodyHiddenByUs = keep[1], keep[2], keep[3], keep[4], keep[5], keep[6]
         if p then return again()
         else
@@ -3116,6 +3314,8 @@ local function BuildPreviewOn(skin, mesh, prof)
             OX.ShSet("OX_SKIN_ON", string.format("%.2f", os.clock()))          -- the panel's "PUTTING IT ON" ends
             Log(string.format("locker: %s shown on the preview from %s (%d pieces over %.1f s, longest frame %.0f ms)",
                 prof.name, file, n, os.clock() - t0, worst * 1000))
+            Log(string.format("build: %s - reading %.0f ms, building %.0f ms, slowest step %.0f ms (%s)%s",
+                prof.name, readT * 1000, buildT * 1000, slowD * 1000, slowWhat, MyPawn() and " | in a match" or " | menu"))
         end
     end
     step()
@@ -3787,7 +3987,8 @@ OX.GameLoop(1000, function()                -- 2026-12-16: 3000 -> 1000, a spawn
                 BodyReplaced, BodyHiddenByUs, FPSettings, FPActorAddr = false, false, nil, nil
                 ModelGen, FPGen = nil, nil      -- stop any staged build still running on the old character
                 HornMesh = nil
-                local slotOk, worn, prof = WearingSlot()
+                local slotOk, worn, prof, noName = WearingSlot()
+                if noName and AutoTries >= 3 then AutoTries = 2 end      -- keep looking until the name is known
                 if worn and slotOk and prof and not prof.recolor then
                     -- an extra Valk profile (profiles.txt): no recolour, just her own model on the hidden body
                     AppliedPawn = addr

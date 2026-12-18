@@ -1,5 +1,19 @@
 [
   {
+    "version": "0.3.16",
+    "date": "2026-12-18",
+    "title": "Skins for everyone and smoother matches",
+    "items": [
+      "Friends' skins now show in lobbies that put a number in front of names (like \"[5] kup\"). Ratings, bans and the OX Pass also recognise those names now.",
+      "Much smoother matches: removed several repeated hitches of 30-50 ms each (the leaderboard looking for the menu mid-match, faction searches in the drop ship and every few seconds, and ability key presses in lobbies without an OX host).",
+      "Skin models load smoothly: big models (like Plaiz's) are read and built in small steps instead of freezing for up to 110 ms, and missing skin materials are remembered instead of searched again.",
+      "Third person (F6): the camera no longer goes inside walls when your right side is against one.",
+      "The launcher always shows its newest screens after an update.",
+      "Split Worlds no longer freezes for a moment at the start (the map scan only runs on the host's !swscan).",
+      "Battle Royale zone: more status in the log so we can fix the zone for players who don't see it."
+    ]
+  },
+  {
     "version": "0.3.15",
     "date": "2026-12-18",
     "title": "Send log button",

@@ -103,9 +103,16 @@ end
 -- loaded fresh (after a match), and every menu built from a fresh one had only Play / Weapons / Locker. Now checked every 3 s,
 -- also during matches (the menu is built from it on the way back), and only written when a tab is hidden again.
 local TemplateAddr, TemplateSaid = 0, 0
+-- 2026-12-18 (log: "20 object searches, 440 ms, worst 41 ms (.../Default__WBP_S_MainMenu_C)", 20 hitches in a 19-player
+-- match): in a match the template usually isn't loaded and every miss walks the object table. After a miss, don't look
+-- again until the world changes (it gets loaded on the way back to the menu, and the menu world checks it then).
+local TemplateMissWorld = nil
 local function PatchTemplate()
+    local w = OX.Addr(OX.GetGameState())
+    if TemplateMissWorld and TemplateMissWorld == w then return end
     local cdo = StaticFindObject("/Game/UI/MainMenu/WBP_S_MainMenu.Default__WBP_S_MainMenu_C")
-    if not OX.Valid(cdo) then return end
+    if not OX.Valid(cdo) then TemplateMissWorld = w return end
+    TemplateMissWorld = nil
     local n, fixed = 0, 0
     pcall(function()
         cdo.MainMenuTabs:ForEach(function(_, e)

@@ -40,7 +40,7 @@ namespace OXLauncher
 
     public partial class MainForm : Form
     {
-        public const string Version = "0.3.15";
+        public const string Version = "0.3.16";
         const string GameExe = "PortalWars2-Win64-Shipping";
         const string SteamAppId = "2918300";
 
@@ -129,6 +129,18 @@ namespace OXLauncher
             core.SetVirtualHostNameToFolderMapping("ox.user", CustomDir, CoreWebView2HostResourceAccessKind.Allow);
             core.NewWindowRequested += (s, e) => { e.Handled = true; OpenUrl(e.Uri); };
             core.WebMessageReceived += OnMessage;
+            // 2026-12-18 (a friend on 0.3.15 had no SEND LOG button): after an update the page could come from the old cache.
+            // A new launcher version clears the page cache once before showing the page (saved logins and settings stay).
+            try
+            {
+                string uiv = settings.ContainsKey("uiCacheVersion") ? settings["uiCacheVersion"] as string : null;
+                if (uiv != Version)
+                {
+                    await core.Profile.ClearBrowsingDataAsync(CoreWebView2BrowsingDataKinds.DiskCache);
+                    settings["uiCacheVersion"] = Version; SaveSettings();
+                }
+            }
+            catch { }
             core.Navigate("https://ox.launcher/index.html");
             UpdateSwap.CleanUp(dataDir);
             lastRunning = GameRunning();

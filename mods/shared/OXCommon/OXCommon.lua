@@ -382,7 +382,10 @@ end
 function OX.PSName(ps)
     local n = OX.Str(OX.Prop(ps, "PlayerNamePrivate"))
     if n == "" then n = OX.Str(OX.Call(ps, "GetPlayerName")) end
-    return n
+    -- 2026-12-18: in some arena lobbies the game shows names as "[5] kup"; every OX list (skins, ratings, bans, pass) knows "kup".
+    -- Only a number tag is taken off, so a real clan tag like "[OX] name" stays.
+    local bare = n:match("^%[%d+%]%s*(.+)$")
+    return bare or n
 end
 
 function OX.PSIsBot(ps) return OX.Bool(OX.Prop(ps, "bIsABot")) end

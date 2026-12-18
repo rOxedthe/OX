@@ -1421,6 +1421,15 @@ local function ZoneEnd(gs)
     Zone.ring, Zone.hurt, BRX.marker = nil, {}, nil
 end
 
+-- 2026-12-18 (a friend's SEND LOG only holds the last ~2 minutes, and the zone's start was cut off): once a minute the host
+-- repeats where the zone stands
+function BRX.ZoneStatus()
+    if not Zone.r0 or Zone.guest then return end
+    local r = BRMap.safe and BRMap.safe.r or Zone.r0
+    Log(string.format("zone now: %s, wall %s%s, radius %.0f, round %s, %d outside", Zone.off and "OFF" or "on",
+        OX.Valid(Zone.ring) and "up" or "MISSING", Zone.why and (" (" .. Zone.why .. ")") or "", r, tostring(Zone.idx), (function()
+            local n = 0 for _ in pairs(Zone.hurt or {}) do n = n + 1 end return n end)()))
+end
 local function ZoneTick(gs, comp)
     local a = OX.Addr(gs)
     if Zone.world ~= a then
@@ -1444,7 +1453,7 @@ local function ZoneTick(gs, comp)
         Zone.cx, Zone.cy, Zone.cz, Zone.r0, Zone.fx, Zone.fy = x, y, zz, r * 1.2 + 1500, last.x, last.y
         BRX.MarkSpawn(gs)                                    -- before the wall: whoever has the wall has this too
         local ring, c = SpawnRing(gs, Zone)
-        if ring then Zone.ring, Zone.comp = ring, c else Log("zone: no wall (" .. tostring(c) .. "), damage still works") end
+        if ring then Zone.ring, Zone.comp = ring, c else Zone.why = tostring(c); Log("zone: no wall (" .. tostring(c) .. "), damage still works") end
         Log(string.format("zone: centre %.0f,%.0f radius %.0f, ends near %.0f,%.0f", x, y, Zone.r0, last.x, last.y))
         -- OX players give the wall its look when they read this line (OXCommon turns it into "!oxzone"). Until 2026-12-16 a visible
         -- "!oxzone ring" went out under the host's name ("were u typing commands in my chat").
@@ -1464,7 +1473,8 @@ local function ZoneTick(gs, comp)
         -- every round starts from the size the circle has right now: a round that ends early made the wall jump to its next size
         Zone.idx, Zone.len, Zone.t0 = idx, math.max(1, endT - now), now
         Zone.from, Zone.to = Zone.f or 1, ZONE_STEPS[math.min(idx + 1, #ZONE_STEPS)]
-        Log(string.format("zone: round %d, %.0f s (game wanted %.0f, %s)", idx, Zone.len, game, ZoneFast and "fast" or "normal"))
+        Log(string.format("zone: round %d, %.0f s (game wanted %.0f, %s), wall %s", idx, Zone.len, game, ZoneFast and "fast" or "normal",
+            OX.Valid(Zone.ring) and "up" or "MISSING"))
         if idx >= ZONE_LAST then Say("FINAL CIRCLE - no more respawns!")
         else Say(string.format("The zone closes in %d seconds - the white ring on the big map is where it stops", math.floor(Zone.len * ZONE_WAIT + 0.5))) end
     end
@@ -1551,6 +1561,25 @@ function BRX.FindWall(all)
     end
     return ring, rcomp, mark
 end
+-- 2026-12-18 (friends saw no wall; the host's damage ran): what of the host's world is here? Counts the map's own StaticMeshActors
+-- against the ones the host sent, and names a few, so one friend's log says whether the host's wall is missing or not recognised.
+function BRX.WallReport()
+    local list = BRX.ActorsOf("/Script/Engine.StaticMeshActor") or {}
+    local sent, names, sizes = 0, {}, {}
+    for _, a in ipairs(list) do
+        if OX.Valid(a) and tonumber(OX.Prop(a, "Role")) ~= 0 then
+            sent = sent + 1
+            if #names < 4 then
+                local c, n = OX.Prop(a, "StaticMeshComponent"), "no mesh"
+                pcall(function() n = OX.Prop(c, "StaticMesh"):GetFullName():match("([%w_]+)$") or n end)
+                local sc = "?"
+                pcall(function() local v = a:GetActorScale3D(); sc = string.format("%.2f/%.2f/%.2f", v.X, v.Y, v.Z) end)
+                names[#names + 1] = n .. " scale " .. sc
+            end
+        end
+    end
+    Log(string.format("zone: here: %d map pieces, %d sent by the host%s", #list - sent, sent, #names > 0 and (": " .. table.concat(names, ", ")) or ""))
+end
 function BRX.GuestRing(comp)
     local G = BRMap.gz
     if not G then G = { n = 0, at = 0, idx = -1 }; BRMap.gz = G end
@@ -1571,7 +1600,10 @@ function BRX.GuestRing(comp)
             BRMap.oxHost = true
             Zone = { world = BRMap.world, hurt = {}, hp = {}, guest = true }
             Log(string.format("zone: dressed the host's wall on look %d: %s, events from the host: %s", G.n, tostring(StyleRing(rcomp)), tostring(mark ~= nil)))
-        elseif not G.ring and (G.n <= #BRX.LOOKS or G.n % 8 == 0) then Log("zone: the host's wall isn't here yet (look " .. G.n .. ")") end
+        elseif not G.ring and (G.n <= #BRX.LOOKS or G.n % 8 == 0) then
+            Log("zone: the host's wall isn't here yet (look " .. G.n .. ")")
+            if G.n == 4 or G.n == #BRX.LOOKS then pcall(BRX.WallReport) end
+        end
     end
     if not G.ring then return end
     BRX.MeasureRing(G.ring)
@@ -2916,9 +2948,10 @@ BRX.cls = {}
 function BRX.Cls(path)
     local c, now = BRX.cls[path], os.clock()
     if not c or c.world ~= BRMap.world then c = { world = BRMap.world, at = -100 }; BRX.cls[path] = c end
-    if c.o and now - c.at < 30 and OX.Valid(c.o) and OX.ClassName(c.o):find("GeneratedClass", 1, true) then return c.o end
+    -- 2026-12-18 (friends' logs: a 16-21 ms search every 30 s): a class that was found stays found while it is valid
+    if c.o and OX.Valid(c.o) and (c.ok or OX.ClassName(c.o):find("GeneratedClass", 1, true)) then c.ok = true; return c.o end
     if not c.o and now - c.at < (OX.Bool(OX.Prop(OX.LocalPC(), "bShowMouseCursor")) and 1 or 20) then return nil end
-    c.at, c.o = now, nil
+    c.at, c.o, c.ok = now, nil, nil
     local o = StaticFindObject(path)
     if OX.Valid(o) then c.o = o end
     return c.o
@@ -3462,7 +3495,8 @@ function BRX.MapDraw()
         for k, v in pairs(BRX.HALF) do if full:find(k, 1, true) then BRMap.half = v end end
     end
     if not BRMap.half then return end
-    local helpers, cls = StaticFindObject("/Script/UI1047.Default__UI1047Helpers"), BRX.Cls("/MOD_Hangman/UI/HUD/Macromap/WBP_S_Macromap.WBP_S_Macromap_C")
+    if not OX.Valid(BRX.uiHelpers) then BRX.uiHelpers = StaticFindObject("/Script/UI1047.Default__UI1047Helpers") end
+    local helpers, cls = BRX.uiHelpers, BRX.Cls("/MOD_Hangman/UI/HUD/Macromap/WBP_S_Macromap.WBP_S_Macromap_C")
     local pc = OX.LocalPC()
     if not OX.Valid(cls) or not OX.Valid(pc) then return end
     local mgr = OX.Call(helpers, "GetSceneManager", pc)
@@ -3792,7 +3826,9 @@ OX.GameLoop(5000, function()
     SW.world = w
     local full = ""
     pcall(function() full = OX.Lower(gs:GetFullName()) end)
-    if full:find("hangman", 1, true) or full:find("multiteam", 1, true) then
+    -- 2026-12-18: the automatic scan cost 266-339 ms on friends' PCs mid-match. Its job is done (the result is in memory/ROADMAP);
+    -- it now runs only when the host types !swscan.
+    if SW.AUTO and (full:find("hangman", 1, true) or full:find("multiteam", 1, true)) then
         local ok, err = pcall(SW.Scan, "automatic, 20 s into the match")
         if not ok then Log("split worlds scan ERROR: " .. tostring(err)) end
     end
@@ -4367,7 +4403,7 @@ local Ticks = 0
 OX.GameLoop(POLL_MS, function()
     Ticks = Ticks + 1
     if Ticks == 1 then Log("Poll loop running.") end
-    if Ticks % 60 == 0 then pcall(RefreshSharedBans); pcall(BRX.PartReport) end
+    if Ticks % 60 == 0 then pcall(RefreshSharedBans); pcall(BRX.PartReport); pcall(BRX.ZoneStatus) end
     if Ticks % math.max(1, math.floor(2000 / POLL_MS)) == 0 then pcall(ZoneColorTick) end
     local ok, err = pcall(function()
         local gs = OX.GetGameState()

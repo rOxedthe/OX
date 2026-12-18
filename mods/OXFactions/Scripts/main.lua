@@ -667,7 +667,9 @@ local function AllPawns()
     -- object search per world, refreshed at most every 30 s (a full search is what made presses stutter)
     local gs = OX.GetGameState()
     local ga = gs and OX.Addr(gs)
-    if PawnCache.dummyWorld ~= ga or os.clock() - (PawnCache.dummyAt or -99) > 30 then
+    -- 2026-12-18 (Kup's BR log: 31-33 ms "line 684" every ~30 s): FindAllOf walks every object. Once per world; again every
+    -- 30 s only in a world that has dummies (Training Grounds).
+    if PawnCache.dummyWorld ~= ga or (#(PawnCache.dummies or {}) > 0 and os.clock() - (PawnCache.dummyAt or -99) > 30) then
         PawnCache.dummyWorld, PawnCache.dummyAt, PawnCache.dummies = ga, os.clock(), {}
         pcall(function()
             for _, d in ipairs(FindAllOf("BP_PracticeDummy_C") or {}) do
@@ -2475,8 +2477,10 @@ local function BindAbility(label, keySetting, fn)
     for k, f in pairs(ABILITY_FN) do if f == fn then ability = k end end
     RegisterKeyBind(Key[keyName], function()
         ExecuteInGameThread(function()
+            local tk, step = os.clock(), "settings"
             local ok, err = pcall(function()
                 LoadAbilitySettings(true)
+                step = "class"
                 local ability, fn = ability, fn
                 -- class mode: Q is your faction's ability, G your faction's equipment (like the original HUD)
                 local cdef = AB.classes == 1 and K.CLASSES[K.MyClass]
@@ -2491,11 +2495,16 @@ local function BindAbility(label, keySetting, fn)
                     end
                     return
                 end
+                step = "who is host"
                 local me = MyPawn()
                 local host = OX.IsHost()
-                if host or not ability or (me and OX.Call(me, "HasAuthority") == true) then fn() return end
+                if host or not ability or (me and OX.Call(me, "HasAuthority") == true) then step = "ability " .. tostring(ability); fn() return end
                 -- not the host: ask the host's OX to run it for us
-                LoadAbilitySettings(true)
+                -- 2026-12-18 (Kup's BR log: 31-33 ms per Z press, "host isn't running OX Factions (nothing sent)"): the match-live
+                -- check ran before the cheap "does this host run OX" check. Ask that first; RequestFromHost logs and returns.
+                local gs0 = OX.GetGameState()
+                if K.OXHostGS ~= (gs0 and OX.Addr(gs0)) then step = "no OX host"; RequestFromHost(ability) return end
+                step = "match live"
                 if AB.factions ~= 1 then Log("net: " .. ability .. " pressed, Factions mode is off on this PC (factions = 0 in abilities.txt)") return end
                 local live, why = MatchLive()
                 if not live then
@@ -2505,9 +2514,15 @@ local function BindAbility(label, keySetting, fn)
                     end
                     return
                 end
+                step = "send"
                 RequestFromHost(ability)
             end)
             if not ok then Log(label .. " error: " .. tostring(err)) end
+            local ms = (os.clock() - tk) * 1000
+            if ms >= 8 then
+                K.keySlowN = (K.keySlowN or 0) + 1
+                if K.keySlowN <= 20 then Log(string.format("key slow: %s %.0f ms (last step: %s)", label, ms, step)) end
+            end
         end)
     end)
     Log("abilities: " .. label .. " on key " .. keyName)
@@ -3698,6 +3713,9 @@ OX.GameLoop(2000, function()
         return
     end
     if AB.factions ~= 1 then return end       -- 2026-12-16: a 10 ms widget search every 2 s in menus, for a mode that is off
+    -- 2026-12-18 (Kup's BR log: 26-27 frames a minute of ~30 ms, "line 3685"): in a BR pre-game the match isn't "live", so this
+    -- searched every object every 2 s in the drop ship. The loadout screen with the faction panel is a menu: search only there.
+    if OX.InMatch() or MyPawn() then return end
     local any = false
     pcall(function()
         for _, fd in ipairs(FindAllOf("WBP_Loadout_FactionDescription_C") or {}) do
@@ -3862,7 +3880,9 @@ OX.GameLoop(200, function()
         if RA.moveWorld ~= w then RA.moveWorld, RA.moves, RA.moveAt = w, 0, os.clock() + 10 end
         if RA.moves < 4 and os.clock() > RA.moveAt then
             RA.moves, RA.moveAt = RA.moves + 1, os.clock() + 15
+            local tS = os.clock()
             local _, eq = StripContainer()
+            RA.Slow("G tile search", tS, "move " .. tostring(RA.moves))
             if OX.Valid(eq) and not OX.ClassName(eq):find("PortalLauncher", 1, true) then
                 pcall(function() RA.w:RemoveFromParent() end)
                 RA.w, RA.slotParent, RA.last, RA.next, RA.fails = nil, nil, nil, 0, 0
@@ -3884,7 +3904,9 @@ OX.GameLoop(200, function()
         -- (Training Grounds) that was a hitch every 10 s. Back off: 10, 20, 40 ... up to 5 min, reset per match.
         RA.fails = RA.fails or 0
         RA.next = os.clock() + math.min(300, 10 * 2 ^ RA.fails)
+        local tI = os.clock()
         local ok, why = Install()
+        RA.Slow("install", tI, tostring(why) .. " (try " .. tostring((RA.installs or 0) + 1) .. ", fails " .. tostring(RA.fails) .. ")")
         RA.installs = (RA.installs or 0) + 1
         if ok and RA.installs < 4 then RA.fails = 0 else RA.fails = RA.fails + 1 end   -- placed but keeps vanishing: back off too
         -- 2026-12-10: modes with no equipment slot never get one; 2 misses -> stop trying until the next match
@@ -3901,8 +3923,21 @@ OX.GameLoop(200, function()
         RA.placedRaise = AB.ability_raise
         RA.Place(RA.w, RA.equip)
     end
+    local tU = os.clock()
     pcall(Update)
+    RA.Slow("tile update", tU, "")
 end)
+-- 2026-12-18 (logs: "OXFactions spike: 15-19 ms (line 3849)" about every 10 s in a 19-player match, cause unknown): say which
+-- step of this loop was slow. At most 15 lines per world.
+function RA.Slow(what, t0, detail)
+    local ms = (os.clock() - t0) * 1000
+    if ms < 8 then return end
+    local w = OX.Addr(OX.GetGameState())
+    if RA.slowWorld ~= w then RA.slowWorld, RA.slowN = w, 0 end
+    RA.slowN = RA.slowN + 1
+    if RA.slowN <= 15 then Log(string.format("realability slow: %s %.0f ms %s | live %s, tile %s", what, ms, detail or "",
+        tostring(MatchLive()), tostring(RA.w ~= nil))) end
+end
 K.RA = RA
 end
 
