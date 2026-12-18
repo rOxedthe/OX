@@ -90,6 +90,16 @@ h3.sub { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; colo
 .play:disabled { filter: grayscale(.8) brightness(.6); box-shadow: none; cursor: default; }
 .play.running { background: linear-gradient(180deg, #173048, #10233a); color: var(--good); box-shadow: none; }
 .play-status { color: var(--muted); font-size: 13px; max-width: 220px; }
+.sendlog { display: flex; align-items: center; gap: 14px; margin-top: 16px; }
+.sendlog-btn { font: 700 18px var(--head); letter-spacing: .12em; padding: 14px 34px; border: 0; border-radius: 10px; color: #fff; white-space: nowrap;
+  background: linear-gradient(180deg, #ff8a5c, #ff4f6d); box-shadow: 0 8px 26px rgba(255,90,110,.35), inset 0 1px 0 rgba(255,255,255,.3); transition: transform .08s, filter .15s; }
+.sendlog-btn:hover { filter: brightness(1.08); }
+.sendlog-btn:active { transform: translateY(1px); }
+.sendlog-btn:disabled { filter: grayscale(.8) brightness(.6); box-shadow: none; cursor: default; }
+.sendlog-btn.sent { background: linear-gradient(180deg, #1f4a33, #173a28); color: var(--good); box-shadow: none; }
+.sendlog-side { display: flex; flex-direction: column; gap: 6px; min-width: 0; flex: 1; }
+.sendlog-side input { width: 100%; }
+.sendlog-hint { color: var(--muted); font-size: 12px; line-height: 1.35; }
 
 .player-card { position: relative; z-index: 1; margin-top: 18px; width: 340px; background: rgba(10,21,32,.72); backdrop-filter: blur(12px); border: 1px solid rgba(180,236,255,.10); border-radius: 12px; padding: 10px 14px; display: flex; gap: 12px; align-items: center; }
 .player-card:empty { display: none; }

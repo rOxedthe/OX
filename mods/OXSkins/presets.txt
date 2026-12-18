@@ -50,3 +50,5 @@ dubl | metal              | scalar:0
 dubl | spec               | scalar:0.3
 # PLAIZ100VR (2026-12-09): his own 3D model (models_plaiz.txt, hidebody). One harmless line so the look applies.
 plaiz | orm | png:orm_matte.png
+# valk = Valkyrie ice look (reference: Downloads\oar2.jpg)
+#   bodysuit dark navy-teal, wraps icy blue, accents deep red, trim silver, glow icy cyan

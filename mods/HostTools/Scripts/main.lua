@@ -1616,6 +1616,20 @@ function BRX.RingColor()                                   -- the map ring: the 
     local k = 1 / math.max(x, y, z, 0.05)
     return { R = math.min(1, x * k), G = math.min(1, y * k), B = math.min(1, z * k), A = 1 }
 end
+function BRX.ZoneLive()                                    -- the "zone" line of brsettings.txt, read again every 5 s (the launcher writes it live)
+    local now = os.clock()
+    if BRX.zoneAt and now < BRX.zoneAt then return BRX.zoneOn end
+    BRX.zoneAt, BRX.zoneOn = now + 5, true
+    local f = io.open(MOD_DIR .. "brsettings.txt", "r")
+    if f then
+        for line in f:lines() do
+            local v = line:match("^%s*[Zz][Oo][Nn][Ee]%s*=%s*(%a+)")
+            if v and OX.Lower(v) == "off" then BRX.zoneOn = false end
+        end
+        f:close()
+    end
+    return BRX.zoneOn
+end
 function BRX.On(key)
     if BRX.world ~= BRMap.world then
         BRX.world, BRX.set = BRMap.world, {}
@@ -3599,7 +3613,17 @@ local function BRMapTick(gs)
         local ok, err = pcall(function() comp:StartNextSequence() end)
         Log("br map: rounds never started, starting them: " .. (ok and "ok" or tostring(err)))
     end
-    if Zone.world == a and not Zone.off and not BRX.On("zone") then ZoneEnd(gs); Zone.off = true; Log("zone: off (launcher setting)") end
+    if Zone.world == a then                                  -- 2026-12-18: the launcher's "Closing zone" switch now works mid-match too
+        local live = BRX.ZoneLive()
+        if live ~= Zone.lastSet then
+            Zone.lastSet = live
+            if not live and not Zone.off then ZoneEnd(gs); Zone.off = true; Log("zone: off (launcher setting)")
+            elseif live and Zone.off and Zone.lastSet ~= nil and Zone.offBySet then
+                Zone = { world = a, hurt = {}, hp = {}, off = false, lastSet = live }; Log("zone: on again (launcher setting)")
+            end
+            if not live then Zone.offBySet = true end
+        end
+    end
     if BRMap.startAsked and os.clock() - BRMap.since >= 12 then BRX.StartRounds() end
     pcall(BRX.MapPictureTick)
     local oke, ee = pcall(BRX.Tick, gs, idx)
@@ -3643,12 +3667,273 @@ local function BRMapTick(gs)
     if not BRMap.lootDone then for _ = 1, 3 do table.insert(steps, Loot) end end
 end
 
+-- SPLIT WORLDS SCAN (2026-12-18, owner: bring back "OG Split Worlds": pregame lobby with loadouts, the sky bus through every map,
+-- the giant see-through portals between maps, 64 players). The old map (MAP_Hangman) is gone from the game; MAP_HangmanR3 and the
+-- ship / ship lane / level portal code are still there. This writes HostTools\splitworlds_scan.txt: what this match really holds.
+-- Once per match on Split Worlds and Onslaught maps (20 s in), and on "!swscan" from the host. Reads only, changes nothing.
+SW = {}
+function SW.V(v)                                           -- any value, short
+    local t = type(v)
+    if t == "nil" or t == "number" or t == "boolean" or t == "string" then return tostring(v) end
+    local s = nil
+    pcall(function() if v.X and v.Y and v.Z then s = string.format("(%.0f,%.0f,%.0f)", v.X, v.Y, v.Z) end end)
+    if s then return s end
+    pcall(function() s = v:ToString() end)
+    if s then return s end
+    pcall(function() s = v:GetFullName() end)
+    if s then return (s:gsub("^%S+ ", "")) end
+    pcall(function() s = OX.Str(v) end)
+    return s or t
+end
+function SW.Props(o, names)
+    local out = {}
+    for _, n in ipairs(names) do
+        local ok, v = pcall(function() return o[n] end)
+        if ok and v ~= nil then out[#out + 1] = n .. "=" .. SW.V(v) end
+    end
+    return table.concat(out, " ")
+end
+function SW.Count(o) local n = 0; OX.EachObj(o, function() n = n + 1 end); return n end
+function SW.Scan(why, deep)                                -- deep: also walk every object for the option objects (one stutter; !swscan only)
+    local L = { "# OX Split Worlds scan " .. os.date("%Y-%m-%d %H:%M:%S") .. " (" .. why .. ")" }
+    local gs = OX.GetGameState()
+    local full = ""
+    pcall(function() full = gs:GetFullName() end)
+    L[#L + 1] = "game state: " .. full .. "  host=" .. tostring(OX.IsHost(gs)) .. "  players=" .. #OX.PlayerStates(gs)
+    local function actors(cls, names, more)
+        local list = BRX.ActorsOf(cls)
+        L[#L + 1] = ""
+        L[#L + 1] = "== " .. cls .. ": " .. (list and #list or "list failed")
+        for i, a in ipairs(list or {}) do
+            if i > 40 then L[#L + 1] = "  ..." break end
+            local at = ""
+            pcall(function() at = SW.V(a:K2_GetActorLocation()) end)
+            local line = "  " .. SW.V(a) .. " at " .. at .. " active=" .. tostring(OX.Call(a, "IsActive")) .. " hidden=" .. tostring(OX.Prop(a, "bHidden"))
+            line = line .. " " .. SW.Props(a, names)
+            if more then pcall(function() line = line .. " " .. more(a) end) end
+            L[#L + 1] = line
+        end
+    end
+    actors("/Script/PortalWarsHangman.PortalWarsHangmanZone", { "InternalName", "bEnabled", "bEnableShip", "bAlwaysClose", "bRuntimeEnabled",
+        "GroundLevel", "ZoneBounds1", "ZoneBounds2", "ClosedSequenceIndex", "OpenSequenceIndex", "ZoneName", "ShipPortalClass" },
+        function(a) return "adjacent=" .. SW.Count(OX.Prop(a, "AdjacentZones")) .. " open=" .. SW.Count(OX.Prop(a, "OpenAdjacencies")) end)
+    actors("/Script/PortalWarsHangman.PortalWarsHangmanShipLane", { "OwningZone", "Direction" })
+    actors("/Script/PortalWarsHangman.PortalWarsHangmanShipPortal", { "ThisZone", "ConnectedZone" })
+    actors("/Script/PortalWarsHangman.PortalWarsHangmanShip", { "bSpawnFirstPortal", "bSpawnLastPortal", "PortalClass" })
+    actors("/Script/PortalWarsHangman.PortalWarsHangmanZonePortal", { "TargetPortal", "GateOpenPosition", "GateClosePosition", "State", "bShowIndicator" })
+    actors("/Script/GameFramework1047.GF1047LevelPortal", { "TargetPortal", "PortalClass", "PortalSkinClass", "bScalePortal", "bShowIndicator", "Portal" })
+    actors("/Script/PortalWarsHangman.PortalWarsHangmanCircleHazard", { "CircleVisual", "bUseZoneBoundsForCenter" },
+        function(a) return "stages=" .. SW.Count(OX.Prop(a, "Stages")) end)
+    -- settings of this match (the game's own option objects)
+    L[#L + 1] = ""
+    L[#L + 1] = "== game options" .. (deep and "" or " (only with !swscan)")
+    for _, cn in ipairs(not deep and {} or { "PortalWarsGameOptions_HangmanShip", "PortalWarsGameOptions_HangmanShipBots", "PortalWarsGameOptions_HangmanSpawnSelection",
+                          "PortalWarsGameOptions_SpawnSelection", "PortalWarsGameOptions_HangmanPortals", "PortalWarsGameOptions_HangmanProgressiveZoneActivation",
+                          "PortalWarsGameOptions_HangmanSequence", "PortalWarsGameOptions_HangmanRespawns" }) do
+        local ok, list = pcall(FindAllOf, cn)
+        for _, o in ipairs(ok and list or {}) do
+            if not OX.IsCDO(o) then
+                L[#L + 1] = "  " .. SW.V(o) .. "  " .. SW.Props(o, { "bEnableSpawnFromShip", "TotalShipMovementTime", "MinTimeBetweenDrops", "bUseDropSpawning",
+                    "bUseBuddySpawning", "bUseArenaSpawning", "bPreferBuddySpawnsOverArena", "bAllowSpawnsInClosingZones", "DropSpawnBuddyRelativeHeight",
+                    "bStartWithClosedPortals", "bCloseDuringSafeSequences", "bCloseAdjacentClosingZones", "CloseUntilSequence", "EarlyOpenSequence", "bEarlyOpenAllZones",
+                    "bEnabled", "bPredictZoneActivation", "bForceAllZonesToClose", "SequenceStart", "Frequency", "InitialNumberOfZonesToClose",
+                    "AdditionalZonesToCloseEachSequence", "MinimumOpenZones", "NumberOfZonesToReopen", "bCloseWhenAtMinimumZoneCount" })
+            end
+        end
+    end
+    -- the game state's parts: which run the ship, the zones, the spawning
+    L[#L + 1] = ""
+    L[#L + 1] = "== game state components"
+    pcall(function()
+        for _, c in ipairs(gs:K2_GetComponentsByClass(StaticFindObject("/Script/Engine.ActorComponent")) or {}) do
+            local cn = OX.ClassName(c)
+            if cn:find("Hangman") or cn:find("Ship") or cn:find("Spawn") or cn:find("PreGame") or cn:find("Zone") then
+                local extra = ""
+                if cn:find("ShipManager") then
+                    pcall(function() extra = "lanes=" .. SW.Count(c.CurrentState.LaneStates) .. " start=" .. SW.V(c.CurrentState.ServerStartTime) .. " end=" .. SW.V(c.CurrentState.ServerEndTime) .. " ship=" .. SW.V(c.ShipClass) end)
+                end
+                L[#L + 1] = "  " .. cn .. " " .. extra
+            end
+        end
+    end)
+    -- what the game ships for this mode and map (the asset list, nothing is loaded)
+    local helpers = StaticFindObject("/Script/AssetRegistry.Default__AssetRegistryHelpers")
+    local reg
+    pcall(function() reg = helpers:GetAssetRegistry() end)
+    if type(reg) == "table" and not OX.Valid(reg) then for _, v in pairs(reg) do if OX.Valid(v) then reg = v break end end end
+    for _, root in ipairs({ "/MAP_HangmanR3", "/MOD_Hangman/GameModes", "/MOD_Hangman/GiantPortals", "/MOD_Hangman/Ship", "/MOD_Hangman/UI/PreGame",
+                            "/MOD_Hangman/UI/HUD/Ship", "/MOD_Hangman/Playlists", "/Game/Playlists" }) do
+        local out = {}
+        local ok = OX.Valid(reg) and pcall(function() reg:GetAssetsByPath(FName(root), out, true, false) end)
+        local names = {}
+        for _, a in ipairs(out) do
+            local item = (type(a) == "userdata" and a.get) and a:get() or a
+            local pkg, cls = "?", "?"
+            pcall(function() pkg = OX.Str(item.PackageName) end)
+            pcall(function() cls = OX.Str(item.AssetClassPath.AssetName) end)
+            if not pkg:find("/_Generated_/", 1, true) and not pkg:find("BuiltData", 1, true) then names[#names + 1] = pkg .. "  [" .. cls .. "]" end
+        end
+        table.sort(names)
+        L[#L + 1] = ""
+        L[#L + 1] = "== assets under " .. root .. ": " .. #names .. (ok and "" or " (asset list not readable)")
+        for i, n in ipairs(names) do if i > 150 then L[#L + 1] = "  ..." break end L[#L + 1] = "  " .. n end
+    end
+    local f = io.open(MOD_DIR .. "splitworlds_scan.txt", "w")
+    if f then f:write(table.concat(L, "\n") .. "\n"); f:close() end
+    Log("split worlds scan written (" .. #L .. " lines, " .. why .. ")")
+end
+OX.GameLoop(5000, function()
+    local gs = OX.GetGameState()
+    if not OX.InMatch(gs) then return end
+    local w = OX.Addr(gs)
+    if SW.world == w then return end
+    if not SW.since or SW.sinceWorld ~= w then SW.since, SW.sinceWorld = os.clock(), w return end
+    if os.clock() - SW.since < 20 then return end
+    SW.world = w
+    local full = ""
+    pcall(function() full = OX.Lower(gs:GetFullName()) end)
+    if full:find("hangman", 1, true) or full:find("multiteam", 1, true) then
+        local ok, err = pcall(SW.Scan, "automatic, 20 s into the match")
+        if not ok then Log("split worlds scan ERROR: " .. tostring(err)) end
+    end
+end)
+
+-- 2026-12-18 OG Split Worlds step 2: today's map has no giant portals at all (scan: 0 of every kind), but the game still ships the
+-- old one (BP_Hangman_BigPortal). "!swportal" from the host puts a linked pair down: one ahead of you, its partner 60 m to your
+-- right. "!swportal off" takes them away. A test: it logs every step so the next build knows which parts work.
+SW.BIG = "/MOD_Hangman/GiantPortals/BP_Hangman_BigPortal.BP_Hangman_BigPortal_C"
+SW.pair = SW.pair or {}
+function SW.PortalsOff()
+    for _, a in ipairs(SW.pair) do pcall(function() a:K2_DestroyActor() end) end
+    SW.pair = {}
+end
+function SW.PortalTest()
+    SW.PortalsOff()
+    local gs, pawn = OX.GetGameState(), nil
+    pcall(function() pawn = OX.LocalPC().Pawn end)
+    if not OX.Valid(pawn) then return "no body (spawn first)" end
+    local cls = FindOrLoad(SW.BIG)
+    if not cls then return "giant portal class not found" end
+    local l, yaw = pawn:K2_GetActorLocation(), pawn:K2_GetActorRotation().Yaw
+    local rad = math.rad(yaw)
+    local fx, fy, rx, ry = math.cos(rad), math.sin(rad), -math.sin(rad), math.cos(rad)
+    local gps = StaticFindObject("/Script/Engine.Default__GameplayStatics")
+    local function quat(y) local h = math.rad(y) / 2; return { X = 0, Y = 0, Z = math.sin(h), W = math.cos(h) } end
+    local spots = { { x = l.X + fx * 2500, y = l.Y + fy * 2500, z = l.Z - 90, yaw = yaw + 180 },
+                    { x = l.X + rx * 6000, y = l.Y + ry * 6000, z = l.Z - 90, yaw = yaw } }
+    for i, sp in ipairs(spots) do
+        local at = { Rotation = quat(sp.yaw), Translation = { X = sp.x, Y = sp.y, Z = sp.z }, Scale3D = { X = 1, Y = 1, Z = 1 } }
+        local ok, a = pcall(function() return gps:BeginDeferredActorSpawnFromClass(gs, cls, at, 1, nil, 0) end)
+        if not ok or not OX.Valid(a) then Log("swportal: portal " .. i .. " refused: " .. tostring(a)) return "spawn refused" end
+        pcall(function() a.bActivateOnBeginPlay = true end)
+        pcall(function() a:SetReplicates(true) end)
+        pcall(function() a.bAlwaysRelevant = true end)
+        pcall(function() gps:FinishSpawningActor(a, at, 0) end)
+        SW.pair[i] = a
+    end
+    local A, B = SW.pair[1], SW.pair[2]
+    local function link(x, y, tag)
+        local how = "no"
+        if pcall(function() x.TargetPortal = y end) then how = "direct" end
+        local back = "?"
+        pcall(function() back = tostring(x.TargetPortal) end)
+        Log("swportal: " .. tag .. " link set=" .. how .. " reads back " .. back)
+    end
+    link(A, B, "A->B"); link(B, A, "B->A")
+    for i, a in ipairs(SW.pair) do
+        pcall(function() a:Activate() end)
+        local bits = {}
+        for _, k in ipairs({ "bIsActive", "Portal", "PortalClass", "PortalSkinClass", "RootPrimitive", "bScalePortal" }) do
+            bits[#bits + 1] = k .. "=" .. SW.V(OX.Prop(a, k))
+        end
+        local ext = "?"
+        pcall(function() local o, e = {}, {}; a:GetActorBounds(false, o, e); ext = SW.V(e) end)
+        Log("swportal: portal " .. i .. " " .. table.concat(bits, " ") .. " size " .. ext)
+    end
+    OX.Later(3000, function()
+        for i, a in ipairs(SW.pair) do
+            if OX.Valid(a) then Log("swportal: 3 s later portal " .. i .. " active=" .. SW.V(OX.Prop(a, "bIsActive")) .. " Portal=" .. SW.V(OX.Prop(a, "Portal"))) end
+        end
+    end)
+    return "giant portal pair placed: one ahead, its partner 60 m to your right (!swportal off removes them)"
+end
+
+-- "!swbus": the old sky bus (BP_Ship) flown by us. The old map's bus paths were straight, flat lines of 380-490 m flown in
+-- 60 s (TotalShipMovementTime). This test flies one 450 m line through the spot 40 m above you, starting 225 m behind you.
+SW.SHIP = "/MOD_Hangman/Ship/BP_Ship.BP_Ship_C"
+function SW.BusOff() if OX.Valid(SW.bus) then pcall(function() SW.bus:K2_DestroyActor() end) end SW.bus = nil end
+function SW.BusTest()
+    SW.BusOff()
+    local gs, pawn = OX.GetGameState(), nil
+    pcall(function() pawn = OX.LocalPC().Pawn end)
+    if not OX.Valid(pawn) then return "no body (spawn first)" end
+    local cls = FindOrLoad(SW.SHIP)
+    if not cls then return "bus class not found" end
+    local l, yaw = pawn:K2_GetActorLocation(), pawn:K2_GetActorRotation().Yaw
+    local rad, len, secs = math.rad(yaw), 45000, 60
+    local fx, fy = math.cos(rad), math.sin(rad)
+    local sx, sy, z = l.X - fx * len / 2, l.Y - fy * len / 2, l.Z + 4000
+    local h = rad / 2
+    local at = { Rotation = { X = 0, Y = 0, Z = math.sin(h), W = math.cos(h) }, Translation = { X = sx, Y = sy, Z = z }, Scale3D = { X = 1, Y = 1, Z = 1 } }
+    local gps = StaticFindObject("/Script/Engine.Default__GameplayStatics")
+    local ok, a = pcall(function() return gps:BeginDeferredActorSpawnFromClass(gs, cls, at, 1, nil, 0) end)
+    if not ok or not OX.Valid(a) then Log("swbus: refused: " .. tostring(a)) return "spawn refused" end
+    pcall(function() a:SetReplicates(true) end)
+    pcall(function() a.bAlwaysRelevant = true end)
+    pcall(function() a:SetReplicateMovement(true) end)
+    pcall(function() gps:FinishSpawningActor(a, at, 0) end)
+    SW.bus = a
+    local ext = "?"
+    pcall(function() local o, e = {}, {}; a:GetActorBounds(false, o, e); ext = SW.V(e) end)
+    Log("swbus: bus spawned, size " .. ext .. " flying " .. len .. " units in " .. secs .. " s")
+    local t0 = os.clock()
+    local function step()
+        if not OX.Valid(SW.bus) or SW.bus ~= a then return end
+        local f = (os.clock() - t0) / secs
+        if f >= 1 then Log("swbus: flight over"); SW.BusOff() return end
+        pcall(function() a:K2_SetActorLocation({ X = sx + fx * len * f, Y = sy + fy * len * f, Z = z }, false, {}, true) end)
+        OX.Later(33, step)
+    end
+    OX.Later(33, step)
+    return "bus flying over you for 60 s (!swbus off removes it)"
+end
+
 local function OnCommand(text, sender, isLocal)
     local cmd, rest = text:match("^!(%a+)%s*(.*)$")
     if not cmd then return end
     cmd = OX.Lower(cmd)
     if cmd == "oxzone" then
         if not isLocal then BRMap.oxHost = true end
+        return
+    end
+    if cmd == "swscan" and isLocal then
+        local ok, err = pcall(SW.Scan, "!swscan", true)
+        Say(ok and "Split Worlds scan written to HostTools\\splitworlds_scan.txt" or ("scan failed: " .. tostring(err)))
+        return
+    end
+    if cmd == "zone" and isLocal and OX.IsHost() then                                        -- 2026-12-18 owner: "an option to turn off the zone"
+        local gs, w = OX.GetGameState(), OX.Lower(rest or "")
+        if w == "off" then
+            pcall(ZoneEnd, gs); Zone.world, Zone.off = OX.Addr(gs), true
+            Log("zone: off (!zone off)"); Say("Zone OFF for this match: no wall, no damage. !zone on brings it back.")
+        elseif w == "on" then
+            Zone = { world = OX.Addr(gs), hurt = {}, hp = {}, off = false, lastSet = BRX.ZoneLive() }
+            Log("zone: on again (!zone on)"); Say("Zone ON again: it starts over from full size.")
+        else
+            Say("Zone is " .. ((Zone.off and "OFF") or "on") .. ". Type !zone off or !zone on. The launcher's Battle Royale tab sets it for every match.")
+        end
+        return
+    end
+    if cmd == "swbus" and isLocal then
+        if OX.Lower(rest or "") == "off" then SW.BusOff(); Say("bus removed") return end
+        local ok, msg = pcall(SW.BusTest)
+        Say(ok and tostring(msg) or ("swbus failed: " .. tostring(msg)))
+        return
+    end
+    if cmd == "swportal" and isLocal then
+        if OX.Lower(rest or "") == "off" then SW.PortalsOff(); Say("giant portals removed") return end
+        local ok, msg = pcall(SW.PortalTest)
+        Say(ok and tostring(msg) or ("swportal failed: " .. tostring(msg)))
         return
     end
     if cmd == "dropbig" or cmd == "buybig" then                                               -- anyone may drop a Big Shield, for a squad mate

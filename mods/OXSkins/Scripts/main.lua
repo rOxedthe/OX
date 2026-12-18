@@ -60,17 +60,24 @@ local function LoadPresets()
         f = io.open(path, "r")
     end
     local presets = {}
-    if not f then return presets end
-    for line in f:lines() do
-        if line:sub(1, 1) ~= "#" then
-            local name, match, value = line:match("^%s*([%w_]+)%s*|%s*(.-)%s*|%s*(.-)%s*$")
-            if name then
-                presets[name] = presets[name] or {}
-                table.insert(presets[name], { match = OX.Lower(match), value = value })
+    -- 2026-12-18 (owner: "my Valk skin isn't showing"): an OX install replaces presets.txt with the public one, which has no Valk.
+    -- presets_mine.txt is the owner's own file: never shipped, never overwritten, read after presets.txt (same name = its lines win).
+    local function read(fh)
+        local mine = {}
+        for line in fh:lines() do
+            if line:sub(1, 1) ~= "#" then
+                local name, match, value = line:match("^%s*([%w_]+)%s*|%s*(.-)%s*|%s*(.-)%s*$")
+                if name then
+                    if not mine[name] then mine[name] = true; presets[name] = {} end
+                    table.insert(presets[name], { match = OX.Lower(match), value = value })
+                end
             end
         end
+        fh:close()
     end
-    f:close()
+    if f then read(f) end
+    local m = io.open(MOD_DIR .. "presets_mine.txt", "r")
+    if m then read(m) end
     return presets
 end
 
@@ -2294,6 +2301,49 @@ OX.GameLoop(1, function()
     if AIM_HEAVY then TPAimCam() end
     -- FreeCam: the engine's GetBaseAimRotation uses the body's rotation plus RemoteViewPitch while the camera is FreeCam (APawn::
     -- InFreeCam). The body is level, so feed it the aim's pitch (1 byte, 1.4 degree steps).
+    -- 2026-12-17 18:12 (owner: works, then breaks after a portal / flying): in FreeCam the engine aims along the BODY
+    -- (APawn::GetBaseAimRotation) and only uses RemoteViewPitch while the body's pitch is 0. After a portal the game tips the
+    -- body to the exit and stands it up slowly, so the aim is wrong until then. Keep the body upright in F6 (yaw kept).
+    if not T.noLevel then
+        -- 2026-12-18 15:43: K2_SetActorRotation failed in the game (error not logged). Now three ways, the first that works is kept;
+        -- each failure is logged with its message, and only when all three fail does this switch off.
+        local ar, ap, aroll
+        local okr, er = pcall(function()
+            ar = T.pawn:K2_GetActorRotation()
+            ap = ((ar.Pitch + 180) % 360) - 180
+            aroll = ((ar.Roll + 180) % 360) - 180
+        end)
+        if not okr then
+            T.noLevel = true; Log("aim: can't read the body's rotation: " .. tostring(er))
+        elseif math.abs(ap) > 0.3 or math.abs(aroll) > 0.3 then
+            local want = { Pitch = 0, Yaw = ar.Yaw, Roll = 0 }
+            local ways = {           -- 2026-12-18: the root component way works (owner-confirmed); K2_SetActorRotation wants 3 params in UE4SS
+                function() T.pawn.RootComponent:K2_SetWorldRotation(want, false, {}, false) end,
+                function() T.pawn:K2_SetActorRotation(want, false, false) end,
+                function() T.pawn:K2_SetActorLocationAndRotation(T.pawn:K2_GetActorLocation(), want, false, {}, false) end,
+            }
+            local done = false
+            for w = T.levelWay or 1, #ways do
+                local okw, ew = pcall(ways[w])
+                if okw then
+                    if T.levelWay ~= w then T.levelWay = w; Log("aim: standing the body up works (way " .. w .. ")") end
+                    done = true
+                    break
+                end
+                T.levelErr = T.levelErr or {}
+                if not T.levelErr[w] then T.levelErr[w] = true; Log("aim: way " .. w .. " to stand the body up failed: " .. tostring(ew)) end
+                T.levelWay = w + 1
+            end
+            if done then
+                T.levelN = (T.levelN or 0) + 1
+                if T.levelN <= 5 or T.levelN % 200 == 0 then
+                    Log(string.format("third person: body was tipped (pitch %.1f, roll %.1f) - stood it up for the aim (%d)", ap, aroll, T.levelN))
+                end
+            else
+                T.noLevel = true; Log("aim: can't stand the body up (all 3 ways failed)")
+            end
+        end
+    end
     -- 2026-12-17 (owner screenshot): after a portal the aim keeps a sideways roll. The game's own camera straightens it, FreeCam
     -- doesn't, so the view and the shots stay tilted. Ease the roll back to 0 (fast, so it looks like the normal camera).
     if not T.noRoll then

@@ -1,5 +1,17 @@
 [
   {
+    "version": "0.3.15",
+    "date": "2026-12-18",
+    "title": "Send log button",
+    "items": [
+      "New big SEND LOG button under PLAY: if something breaks, press it right after the match and tell the OX team the code it shows.",
+      "It sends only the end of your OX game log (and the crash lines if the game crashed). Your Windows user name and folders are cut out first, only the OX team can read it, and it is deleted after 14 days.",
+      "Third person (F6): shots and portals now follow your crosshair after going through portals and while gliding (the game tipped your body after a portal, which threw the aim off).",
+      "Battle Royale on Onslaught maps: the Closing zone switch now works within 5 seconds, even mid-match, and the host can type !zone off or !zone on in chat.",
+      "First steps toward OG Split Worlds: hosts can try the old giant portals (!swportal) and the old sky bus (!swbus) in a match (test commands, may be unstable)."
+    ]
+  },
+  {
     "version": "0.3.14",
     "date": "2026-12-17",
     "title": "Fixes for friends: zone, Big Shield, buy stations, third person",

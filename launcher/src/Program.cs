@@ -40,7 +40,7 @@ namespace OXLauncher
 
     public partial class MainForm : Form
     {
-        public const string Version = "0.3.14";
+        public const string Version = "0.3.15";
         const string GameExe = "PortalWars2-Win64-Shipping";
         const string SteamAppId = "2918300";
 
@@ -263,6 +263,7 @@ namespace OXLauncher
                 case "writeMod": WriteModFile(Str(a, "path"), Str(a, "text")); return null;
                 case "item.image.get": return ItemImageGet(Str(a, "file"));
                 case "item.image.set": ItemImageSet(Str(a, "file"), Str(a, "data")); return null;
+                case "log.send": SendLog(id, Str(a, "note")); return new NoReply();
                 case "update.check": CheckUpdate(id); return new NoReply();
                 case "update.apply": ApplyUpdate(id); return new NoReply();
                 case "update.notes": return LocalNotes();

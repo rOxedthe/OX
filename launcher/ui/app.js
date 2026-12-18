@@ -580,7 +580,7 @@ $("#saveFx").addEventListener("click", async () => {
 });
 $("#openItems").addEventListener("click", () => call("openFolder", { which: "items" }));
 document.querySelectorAll(".br-set").forEach((x) => x.addEventListener("change", async () => {
-  try { await call("writeMod", { path: BR_FILE, text: brText() }); toast("Saved. Counts from the next match you host."); }
+  try { await call("writeMod", { path: BR_FILE, text: brText() }); toast(x.dataset.br === "zone" ? "Saved. Zone " + (x.checked ? "on" : "off") + " within 5 seconds, also in a match you are hosting." : "Saved. Counts from the next match you host."); }
   catch (e) { x.checked = !x.checked; }
 }));
 $("#othersSkins").addEventListener("change", async (e) => {
@@ -720,3 +720,21 @@ async function startup() {
   if (modal.el.hidden) checkUpdates(false); else setTimeout(() => checkUpdates(false), 4000);
 }
 startup();
+
+// ------------------------------------------------------------------ Send log (2026-12-18): the end of UE4SS.log to the OX team
+$("#sendLog").addEventListener("click", async () => {
+  const b = $("#sendLog"), hint = $("#sendLogHint");
+  b.disabled = true; b.classList.remove("sent"); b.textContent = "SENDING...";
+  try {
+    const r = await call("log.send", { note: $("#sendLogNote").value });
+    b.textContent = "SENT"; b.classList.add("sent");
+    hint.textContent = "Sent (" + r.kb + " KB, code " + r.id + "). Tell the OX team the code: " + r.id;
+    $("#sendLogNote").value = "";
+    toast("Log sent. Code: " + r.id);
+  } catch (e) {
+    b.textContent = "SEND LOG";
+    hint.textContent = e.message || "The log didn't go through.";
+  } finally {
+    setTimeout(() => { b.disabled = false; if (b.classList.contains("sent")) { b.textContent = "SEND LOG"; b.classList.remove("sent"); } }, 8000);
+  }
+});

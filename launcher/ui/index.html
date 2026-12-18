@@ -52,6 +52,13 @@
         </div>
         <label class="mods-toggle" title="Off = Splitgate starts without any UE4SS mods (nothing is deleted)">
           <span class="switch"><input type="checkbox" id="modsOn"><span></span></span><span id="modsOnText">Mods on</span></label>
+        <div class="sendlog" id="sendLogBox">
+          <button id="sendLog" class="sendlog-btn" title="Sends the end of your OX game log to the OX team so they can fix what went wrong">SEND LOG</button>
+          <div class="sendlog-side">
+            <input type="text" id="sendLogNote" maxlength="300" placeholder="What went wrong? (optional)" spellcheck="false" aria-label="What went wrong">
+            <div class="sendlog-hint" id="sendLogHint">Something broke? Press this right after the match. Only the OX team can read it; it is deleted after 14 days.</div>
+          </div>
+        </div>
         <div class="player-card" id="playerCard"></div>
       </div>
     </div>
@@ -222,7 +229,7 @@
         <label class="switch"><input type="checkbox" class="br-set" data-br="stations" checked><span></span></label>
       </div>
       <div class="row">
-        <div><div class="label">Closing zone</div><div class="muted small">The storm wall and its damage. Off = no closing circle.</div></div>
+        <div><div class="label">Closing zone</div><div class="muted small">The storm wall and its damage. Off = no closing circle. Works within 5 seconds, even mid-match (host: !zone off / !zone on in chat).</div></div>
         <label class="switch"><input type="checkbox" class="br-set" data-br="zone" checked><span></span></label>
       </div>
       <div class="row">
