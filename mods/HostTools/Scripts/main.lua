@@ -1425,20 +1425,32 @@ end
 -- repeats where the zone stands
 function BRX.ZoneStatus()
     if not Zone.r0 or Zone.guest then return end
+    -- 2026-12-19 (Dubl's log: "zone now: OFF ... round 4" every minute in an ARENA match he only joined, authority=false): Zone
+    -- was left over from his last BR. Only report the zone of this world, and only on the host.
+    local gs = OX.GetGameState()
+    if Zone.world ~= OX.Addr(gs) or not OX.IsHost(gs) then return end
     local r = BRMap.safe and BRMap.safe.r or Zone.r0
-    Log(string.format("zone now: %s, wall %s%s, radius %.0f, round %s, %d outside", Zone.off and "OFF" or "on",
+    Log(string.format("zone now: %s, wall %s%s, radius %.0f, round %s, %d outside | phase %s", Zone.off and ("OFF (" .. tostring(Zone.offWhy or "?") .. ")") or "on",
         OX.Valid(Zone.ring) and "up" or "MISSING", Zone.why and (" (" .. Zone.why .. ")") or "", r, tostring(Zone.idx), (function()
-            local n = 0 for _ in pairs(Zone.hurt or {}) do n = n + 1 end return n end)()))
+            local n = 0 for _ in pairs(Zone.hurt or {}) do n = n + 1 end return n end)(), tostring(PhaseTag())))
 end
 local function ZoneTick(gs, comp)
     local a = OX.Addr(gs)
     if Zone.world ~= a then
         Zone = { world = a, hurt = {}, hp = {}, off = false }
         local f = io.open(MOD_DIR .. "brzone_off.txt", "r")
-        if f then f:close(); Zone.off = true; Log("zone: off (brzone_off.txt)") end
+        if f then f:close(); Zone.off = true; Zone.offWhy = "brzone_off.txt"; Log("zone: off (brzone_off.txt)") end
     end
     if Zone.off or not BRMap.starts or #BRMap.starts < 2 then return end
-    if not tostring(PhaseTag()):find("Primary", 1, true) then if Zone.ring then ZoneEnd(gs); Zone.off = true end return end
+    if not tostring(PhaseTag()):find("Primary", 1, true) then
+        if Zone.ring then
+            -- 2026-12-19 (Dubl hosting: "zone now: OFF, wall MISSING, round 4", the start cut off): say which phase ended it
+            Zone.offWhy = "match phase " .. tostring(PhaseTag()) .. " in round " .. tostring(Zone.idx)
+            Log("zone: off - " .. Zone.offWhy)
+            ZoneEnd(gs); Zone.off = true
+        end
+        return
+    end
     local idx = tonumber(OX.Prop(comp, "SequenceIndex")) or -1
     if idx < 1 then return end
     local now, endT = ServerTime(gs), nil
@@ -1537,7 +1549,11 @@ function BRX.ActorsOf(path)                                -- the engine's own l
 end
 function BRX.FindWall(all)
     local ring, rcomp, mark = nil, nil, nil
+    local t0 = os.clock()
     local list = BRX.ActorsOf("/Script/Engine.StaticMeshActor")
+    -- 2026-12-19: until today this list was always empty (OX.EachObj couldn't read the out table). Now it really has the map's
+    -- actors: say how many and how long a look takes, so the logs show whether it needs trimming.
+
     if not list and (BRMap.wallWalks or 0) < 5 then                -- the actor list failed: the slow walk, 5 times at most
         BRMap.wallWalks = (BRMap.wallWalks or 0) + 1
         local ok, l2 = pcall(FindAllOf, "StaticMeshActor"); list = ok and l2 or nil
@@ -1559,6 +1575,9 @@ function BRX.FindWall(all)
             if ring and mark then break end
         end
     end
+    BRMap.wallSaid = (BRMap.wallSaid or 0) + 1
+    if BRMap.wallSaid <= 6 then Log(string.format("zone: wall look checked %d actors (%s) in %.0f ms, found wall %s, events %s",
+        #list, all and "all" or "sent only", (os.clock() - t0) * 1000, tostring(ring ~= nil), tostring(mark ~= nil))) end
     return ring, rcomp, mark
 end
 -- 2026-12-18 (friends saw no wall; the host's damage ran): what of the host's world is here? Counts the map's own StaticMeshActors
@@ -3651,7 +3670,7 @@ local function BRMapTick(gs)
         local live = BRX.ZoneLive()
         if live ~= Zone.lastSet then
             Zone.lastSet = live
-            if not live and not Zone.off then ZoneEnd(gs); Zone.off = true; Log("zone: off (launcher setting)")
+            if not live and not Zone.off then ZoneEnd(gs); Zone.off = true; Zone.offWhy = "launcher setting"; Log("zone: off (launcher setting)")
             elseif live and Zone.off and Zone.lastSet ~= nil and Zone.offBySet then
                 Zone = { world = a, hurt = {}, hp = {}, off = false, lastSet = live }; Log("zone: on again (launcher setting)")
             end
@@ -3942,6 +3961,18 @@ local function OnCommand(text, sender, isLocal)
         if not isLocal then BRMap.oxHost = true end
         return
     end
+    -- 2026-12-19 (owner: "they tried the commands when dubl was host, none worked"): host commands only run when the host types
+    -- them; a friend's try was dropped without a word. Say so in the log (at most once per command and player every 30 s).
+    local HOSTCMD = { swscan = true, zone = true, swbus = true, swportal = true }
+    if not isLocal and (HOSTCMD[cmd] or Commands[cmd]) then
+        BRX.cmdSaid = BRX.cmdSaid or {}
+        local k = cmd .. "|" .. tostring(sender)
+        if os.clock() - (BRX.cmdSaid[k] or -99) > 30 then
+            BRX.cmdSaid[k] = os.clock()
+            Log(string.format("command !%s from %s not run: only the host (the player hosting this lobby) can use it%s", cmd, tostring(sender),
+                OX.IsHost() and "" or " - and this PC isn't the host"))
+        end
+    end
     if cmd == "swscan" and isLocal then
         local ok, err = pcall(SW.Scan, "!swscan", true)
         Say(ok and "Split Worlds scan written to HostTools\\splitworlds_scan.txt" or ("scan failed: " .. tostring(err)))
@@ -4037,10 +4068,10 @@ local function OnCommand(text, sender, isLocal)
     if cmd == "help" then
         Say("Match: !start [force] !restart !endmatch !timeleft !time <set|add|remove> <m:ss> !zonelook <1-4> !zonespeed <fast|normal>")
         Say("!players !kick !ban !unban !banlist !addbot [n] !removebot [n] !shuffle !mute !unmute")
-        Say("!pause !unpause !team <player> <number> !swap <player> <player> !kd [player] !use <item> !unstuck !kill [player] !effects")
+        Say("!pause !unpause !spec <player> !unspec <player> !team <player> <number> !swap <player> <player> !kd [player] !use <item> !unstuck !kill [player] !effects")
         Say("Music: !play <song name or youtube link> !queue !skip | only for you: !play !mysong <name> !songs !stop !vol <0-100>")
         Say("Ranked: !top !rank !last | Pass: !pass !passtop !rewards | Perf: !perf !fps !perfbench")
-        Say("Comp: !comp !ready !forcestart !series bo3 A B !poi add <name> !claim <poi> !compinfo")
+        Say("Spectating: !watch <name> !freecam !spot save <name> !spots !tour | Comp: !comp !ready !forcestart !series bo3 A B !poi add <name> !claim <poi> !compinfo")
         return
     end
 
@@ -4104,6 +4135,34 @@ local function OnCommand(text, sender, isLocal)
         local a, b = TeamOf(p), TeamOf(q)
         if not a or not b or a == b then Say("Those two aren't on different teams.") return end
         Say(Move(p, b) and Move(q, a) and ("Swapped " .. p.name .. " and " .. q.name) or "Swap failed")
+        return
+    end
+
+    -- 2026-12-19 (owner: better spectating): move a player into or out of the lobby's spectator slots
+    if cmd == "spec" or cmd == "unspec" then
+        if where ~= "lobby" then Say("!" .. cmd .. " works in the lobby before the match.") return end
+        if not authority then Say("Only the lobby leader can !" .. cmd .. ".") return end
+        local vm = GetLobbyVM()
+        local p, _, err = OX.ResolveArgs(players, rest)
+        if not p then Say(err .. ". Use !" .. cmd .. " <player>") return end
+        local target, label = nil, nil
+        if cmd == "spec" then
+            pcall(function() target = vm.Spectators.TeamID.TeamID end)
+            label = " is spectating"
+        else
+            local best = nil
+            local function Count(t) local n = 0 OX.EachObj(OX.Prop(t, "Players"), function() n = n + 1 end) return n end
+            OX.EachObj(OX.Prop(vm, "Teams"), function(t)
+                local id, n = nil, Count(t)
+                pcall(function() id = t.TeamID.TeamID end)
+                if id and (not best or n < best.n) then best = { id = id, n = n } end
+            end)
+            if best then target = best.id else pcall(function() target = vm.FFATeam.TeamID.TeamID end) end
+            label = " is playing"
+        end
+        if target == nil then Say("This lobby has no " .. (cmd == "spec" and "spectator slots" or "player team") .. ".") return end
+        local ok = pcall(function() vm:AddOrMovePlayerToTeamAsync(p.vm, { TeamID = target }) end)
+        Say(ok and (p.name .. label) or ("Couldn't move " .. p.name))
         return
     end
 

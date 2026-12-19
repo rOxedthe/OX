@@ -133,6 +133,17 @@ function OX.Bool(v) return v == true or v == 1 end
 
 function OX.EachObj(arr, fn)
     if arr == nil then return end
+    -- 2026-12-19 (friends: no zone wall, no zone on the map, no Big Shield - logs "0 map pieces, 0 sent by the host" on every
+    -- map): an out-parameter array (GetAllActorsOfClass(pc, cls, got)) comes back as a plain Lua table, which has no :ForEach,
+    -- so the pcall below swallowed the error and every BRX.ActorsOf list was empty on every PC. Plain tables are walked here.
+    if type(arr) == "table" then
+        for _, x in ipairs(arr) do
+            local o = x
+            if type(x) == "userdata" and not OX.Valid(x) then pcall(function() o = x:get() end) end
+            if OX.Valid(o) then fn(o) end
+        end
+        return
+    end
     pcall(function()
         arr:ForEach(function(_, elem)
             local o = elem:get()
@@ -715,6 +726,18 @@ local function DirectChatPoller(handler)
             print("[OXCommon] chat command seen: " .. msg .. string.char(10))
             local isLocal = OX.Bool(OX.Prop(e, "bSenderIsLocalPlayer"))
             local sender = OX.Str(OX.Prop(e, "SenderPlayerName"))
+            -- 2026-12-19 (owner: "I tried the commands too, they didn't work"): the owner's !start and !swbus seconds after a match
+            -- started did nothing, while !kill later in the same match ran. Early in a match the game doesn't flag our own lines
+            -- as ours yet. Our own name on the line counts as ours too.
+            if not isLocal and sender ~= "" then
+                local me = OX.LocalPS()
+                local mine = me and OX.Lower(OX.PSName(me)) or ""
+                local his = OX.Lower((sender:gsub("^%s*%[%d+%]%s*", "")))
+                if mine ~= "" and mine == his then
+                    isLocal = true
+                    print("[OXCommon] chat: '" .. msg .. "' counted as yours (the game hadn't marked it yet)" .. string.char(10))
+                end
+            end
             local ok, err = pcall(handler, msg, sender, isLocal)
             if not ok then print("[OXCommon] command error '" .. msg .. "': " .. tostring(err) .. string.char(10)) end
         end

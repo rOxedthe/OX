@@ -467,13 +467,17 @@ local function Apply(presetName, targets)
                 if gunBase then src = gunBase
                 elseif part then
                     local path = baseRule.value:sub(5):gsub("{part}", part)
-                    local b
+                    -- 2026-12-19 (13 friend logs: MI_SBK_Fray_Torso looked up 93 times, Arms 67, Legs 40 = ~4 s of 20 ms hitches): a
+                    -- FOUND lookup costs as much as a miss on this build. Keep found ones while they're valid.
+                    BaseFound = BaseFound or {}
+                    local b = BaseFound[path]
+                    if b ~= nil and not OX.Valid(b) then b = nil; BaseFound[path] = nil end
                     -- known missing (this game or an earlier one): don't search again
-                    if not BaseMissLogged[path] then pcall(function() b = StaticFindObject(path) end) end
+                    if not OX.Valid(b) and not BaseMissLogged[path] then pcall(function() b = StaticFindObject(path) end) end
                     -- 2026-12-11: a failed LoadAsset costs ~70 ms and kup's Fray retried two missing ones
                     -- (_grey, _PortalGun) every respawn (186 ms). Remember misses for the session.
                     if not OX.Valid(b) and not BaseMissLogged[path] then pcall(function() b = LoadAsset(path) end) end
-                    if OX.Valid(b) then src = b
+                    if OX.Valid(b) then src = b; BaseFound[path] = b
                     elseif not BaseMissLogged[path] then
                         BaseMissLogged[path] = true; Log("apply: base material not found: " .. path)
                         local w = io.open(MOD_DIR .. "base_missing.txt", "a")

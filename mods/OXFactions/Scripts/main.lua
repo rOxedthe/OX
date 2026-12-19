@@ -3866,7 +3866,11 @@ end
 
 OX.GameLoop(200, function()
     if AB.classes ~= 1 or AB.real_ability_tile ~= 1 then return end
-    if not MatchLive() then
+    -- 2026-12-19 (13 friend logs: 388 hitches at this loop, only ~21 named by the step timers): time the match check too
+    local tM = os.clock()
+    local liveNow, liveWhy = MatchLive()
+    RA.Slow("match check", tM, tostring(liveWhy))
+    if not liveNow then
         RA.w, RA.slotParent, RA.last = nil, nil, nil                  -- forget, never touch
         -- 2026-12-10: the retry back-off reset here too, and in a BR "live" flips during the drop, so Install
         -- (a 45 ms HUD search) ran ~every second (22 hitches a minute). Back-off now resets only in menus.

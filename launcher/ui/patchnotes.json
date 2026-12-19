@@ -1,5 +1,21 @@
 [
   {
+    "version": "0.3.17",
+    "date": "2026-12-19",
+    "title": "Spectator tools and fixes for guests",
+    "items": [
+      "Spectating: a new panel shows who you're watching (health, kills), everyone still alive with their kills, and how many squads are left.",
+      "Spectator keys: Page Down/Up switch players, Home watches the leader, End auto-follows whoever gets a kill, F3 is a free camera (WASD + mouse, Space/Ctrl up/down, Shift fast), F4 hides the panel.",
+      "!watch <part of a name> or !watch <number> jumps straight to that player (\"!watch ku\" finds kup); !watch on its own lists everyone with numbers.",
+      "Camera spots: in the free camera type !spot save <name> to keep a view; Alt+1-9 flies there and Alt+0 tours them like a broadcast. !spots lists them.",
+      "Hosts: !spec <player> and !unspec <player> move someone into or out of the spectator slots in the lobby.",
+      "Fixed for guests: the Battle Royale zone, the map and the new items now show when someone else hosts.",
+      "Fixed: host commands typed early in a match were sometimes ignored.",
+      "The Splitgate news card now says CHECK LEADERBOARDS and points to the live web leaderboard (every OX ladder, with matches shown live as they're played).",
+      "Smoother matches: removed more repeated hitches (leaderboard menu lookups, skin materials, faction checks)."
+    ]
+  },
+  {
     "version": "0.3.16",
     "date": "2026-12-18",
     "title": "Skins for everyone and smoother matches",

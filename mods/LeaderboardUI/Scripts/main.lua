@@ -106,13 +106,20 @@ local TemplateAddr, TemplateSaid = 0, 0
 -- 2026-12-18 (log: "20 object searches, 440 ms, worst 41 ms (.../Default__WBP_S_MainMenu_C)", 20 hitches in a 19-player
 -- match): in a match the template usually isn't loaded and every miss walks the object table. After a miss, don't look
 -- again until the world changes (it gets loaded on the way back to the menu, and the menu world checks it then).
-local TemplateMissWorld = nil
+-- 2026-12-19 (13 friend logs on 0.3.16: still 1616 searches = 51 s of 30 ms hitches): in a match the template IS loaded, and a
+-- found lookup costs as much as a missed one on this build. Keep the object while it is valid; look it up at most once per world.
+local TemplateObj, TemplateLookWorld = nil, nil
 local function PatchTemplate()
     local w = OX.Addr(OX.GetGameState())
-    if TemplateMissWorld and TemplateMissWorld == w then return end
-    local cdo = StaticFindObject("/Game/UI/MainMenu/WBP_S_MainMenu.Default__WBP_S_MainMenu_C")
-    if not OX.Valid(cdo) then TemplateMissWorld = w return end
-    TemplateMissWorld = nil
+    -- a new world always looks once (after a match the game can load a fresh template while the old one still exists)
+    local cdo = TemplateLookWorld == w and TemplateObj or nil
+    if not OX.Valid(cdo) then
+        if TemplateLookWorld == w then return end
+        TemplateLookWorld = w
+        cdo = StaticFindObject("/Game/UI/MainMenu/WBP_S_MainMenu.Default__WBP_S_MainMenu_C")
+        if not OX.Valid(cdo) then TemplateObj = nil return end
+        TemplateObj = cdo
+    end
     local n, fixed = 0, 0
     pcall(function()
         cdo.MainMenuTabs:ForEach(function(_, e)

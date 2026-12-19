@@ -763,9 +763,58 @@ local function WriteLive(line)
 end
 local function LiveOff() WriteLive("off") end
 
+-- 2026-12-19 (owner: the leaderboard page should "show the person playing a match and their points going up"):
+-- the host writes every real player's squad, kills and alive state to OXBrain\live.json every 5 s; the OXBrain helper sends it
+-- to the brain (POST /v1/live), which works out everyone's RP as if the match ended now for the live page.
+MRFeed = { at = 0, path = (MOD_DIR:gsub("MatchReporter\\?$", "")) .. "OXBrain\\live.json" }
+function MRFeed.Write(text)
+    local f = io.open(MRFeed.path, "w")
+    if f then f:write(text); f:close() end
+end
+function MRFeed.Id() return tostring(M and M.snapshot and M.snapshot.world or "?") .. "|" .. tostring(M and M.started or 0) end
+function MRFeed.Tick()
+    if os.clock() < MRFeed.at then return end
+    MRFeed.at = os.clock() + 5
+    local s = M and M.snapshot
+    if not (s and s.br and s.host and M.started) then return end
+    local squads, order, bots = {}, {}, 0
+    for _, r in ipairs(M.roster or {}) do
+        local t = r.team
+        if r.bot then bots = bots + 1
+        elseif not (t ~= nil and SPECTATOR_TEAMS[t]) then
+            local key = t ~= nil and tostring(t) or ("solo:" .. r.name)
+            local q = squads[key]
+            if not q then q = { alive = false, players = {} }; squads[key] = q; table.insert(order, key) end
+            if r.alive then q.alive = true end
+            table.insert(q.players, { name = r.name, alive = r.alive and true or false, kills = (M.kd and M.kd[r.name] and M.kd[r.name].k) or 0 })
+        end
+    end
+    -- a squad keeps the place it had when it was wiped (squads alive at that moment + 1)
+    M.feed_place = M.feed_place or {}
+    local aliveN = 0
+    for _, key in ipairs(order) do if squads[key].alive then aliveN = aliveN + 1 end end
+    local list = {}
+    for _, key in ipairs(order) do
+        local q = squads[key]
+        if q.alive then M.feed_place[key] = nil
+        elseif not M.feed_place[key] then M.feed_place[key] = aliveN + 1 end
+        q.place = M.feed_place[key]
+        table.insert(list, q)
+    end
+    MRFeed.sent = true
+    MRFeed.Write(OX.Json({ format = 1, id = MRFeed.Id(), map = s.map, started = os.date("!%Y-%m-%dT%H:%M:%SZ", M.started),
+        elapsed_s = os.time() - M.started, bots = bots, squads = list }))
+end
+function MRFeed.End()
+    if not MRFeed.sent then return end
+    MRFeed.sent = nil
+    MRFeed.Write(OX.Json({ format = 1, id = MRFeed.Id(), ended = true }))
+end
+
 local function LiveTick(gs)
     if os.clock() < LiveAt then return end
     LiveAt = os.clock() + 1.0
+    pcall(MRFeed.Tick)
     if not (M and M.snapshot and M.snapshot.br) then LiveOff() return end
     local me = MyName()
     if not me then return end
@@ -1032,7 +1081,7 @@ local function FinishBody(reason)
     end
 end
 
-local function Finish(reason) return WithLadder(M and LadderOf(M.snapshot), FinishBody, reason) end
+local function Finish(reason) pcall(MRFeed.End) return WithLadder(M and LadderOf(M.snapshot), FinishBody, reason) end
 
 -- OX Pass level + perks (latest title / badge) for the welcome line.
 local function PassPerks(name)
@@ -1202,6 +1251,7 @@ local function Tick()
     elseif M.was_in_progress and not M.written then
         M.snapshot = Snapshot(gs)
         LiveOff()
+        pcall(MRFeed.End)
         Finish("match_ended")
     end
 end
@@ -1503,6 +1553,21 @@ local function SetNewsText(entry, field, text)
     end)
 end
 
+-- 2026-12-19 (owner: the news card should say "check leaderboards" and open the live page): the game's own news action,
+-- type Url (EPortalWarsNewsFeedActionType 1), opens it from the news screen's button. Page: brain/src/page.js.
+LB_URL = "https://ox-brain.oxclient.workers.dev/leaderboard#br"
+LB_TITLE = "CHECK LEADERBOARDS"
+local function SetNewsLink(entry)
+    local vm = OX.Prop(entry, "NewsfeedActionVM")
+    if not OX.Valid(vm) then
+        local cls = StaticFindObject("/Script/PortalWarsUI.PortalWarsUINewsfeedActionViewModel")
+        if OX.Valid(cls) then pcall(function() vm = StaticConstructObject(cls, entry) end) end
+        if OX.Valid(vm) then pcall(function() entry.NewsfeedActionVM = vm end) end
+    end
+    if not OX.Valid(vm) then return false end
+    local ok = pcall(function() vm.Type = 1; vm.Value = LB_URL; vm.Title = FText("OPEN LIVE LEADERBOARD") end)
+    return ok
+end
 local function UpdateNewsLeaderboard()
     LBCrumb("find news entries")
     local entries = {}
@@ -1518,14 +1583,20 @@ local function UpdateNewsLeaderboard()
         table.insert(short, string.format("%d. %s  %d", i, r.name, math.floor(r.rating + 0.5)))
         table.insert(long, string.format("%d. %s  -  %d  (%s)  %dW", i, r.name, math.floor(r.rating + 0.5), label, r.wins))
     end
-    if #short == 0 then short = { "No ranked BR matches yet" }; long = short end
+    if #short == 0 then short = { "No ranked BR matches yet" }; long = { "No ranked BR matches yet" } end
+    table.insert(short, "Click for the live leaderboard")
+    table.insert(long, "")
+    table.insert(long, "Every OX player's ranked points, live: BR, Team and FFA.")
+    table.insert(long, "ox-brain.oxclient.workers.dev/leaderboard")
     LBCrumb("write news tile")
+    local linked = 0
     for _, e in ipairs(entries) do
-        SetNewsText(e, "Titles", "BR LEADERBOARD")
+        SetNewsText(e, "Titles", LB_TITLE)
         SetNewsText(e, "ShortTexts", table.concat(short, string.char(10)))
         SetNewsText(e, "LongTexts", table.concat(long, string.char(10)))
+        if SetNewsLink(e) then linked = linked + 1 end
     end
-    Log("LB: wrote leaderboard into " .. #entries .. " news tile(s)")
+    Log("LB: wrote leaderboard into " .. #entries .. " news tile(s), " .. linked .. " open the live page")
     return #entries
 end
 OX_UpdateNewsLeaderboard = UpdateNewsLeaderboard
@@ -1614,6 +1685,7 @@ local function UpdateNewsCardWidgets()
     local topLine = #list > 0 and string.format("#1. %s %d", list[1].name, math.floor(list[1].rating + 0.5))
         or "NO RANKED BR YET"
     local body = #top > 0 and table.concat(top, string.char(10)) or "Win a battle royale to get ranked"
+    body = body .. string.char(10) .. "Click for the live leaderboard"
     -- Second card (the unused "Example Title" / lorem ipsum template) -> OX Pass progress,
     -- text written by the OXPass mod into Mods/OXPass/card.txt (title line, then body).
     local passTitle, passBody = nil, nil
@@ -1649,12 +1721,12 @@ local function UpdateNewsCardWidgets()
                     newText = passBody
                     passHere = false
                 elseif up:find("DISCORD", 1, true) or up:find("RACES", 1, true) or up:find("WHERE TO", 1, true)
-                    or up == "BR LEADERBOARD" then
-                    newText = "BR LEADERBOARD"
+                    or up == "BR LEADERBOARD" or up == LB_TITLE then
+                    newText = LB_TITLE
                     titledHere = true
                 elseif up == "NEWSFEED" or up:sub(1, 1) == "#" or up == "NO RANKED BR YET" then
                     newText = topLine
-                elseif titledHere and (cur == "" or cur:match("^%d%. ") or cur:find("^Win a battle royale")) then
+                elseif titledHere and (cur == "" or cur:match("^%d%. ") or cur:find("^Win a battle royale") or cur:find("live leaderboard", 1, true)) then
                     newText = body
                 end
                 if newText then

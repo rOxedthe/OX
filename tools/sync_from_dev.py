@@ -11,7 +11,7 @@ DEV = os.path.expanduser("~/splitgate-mod")
 GAME_MODS = r"C:\Program Files (x86)\Steam\steamapps\common\Splitgate 2\PortalWars2\Binaries\Win64\ue4ss\Mods"
 
 MODS = ["HostTools", "MatchReporter", "PerfBoost", "LeaderboardUI", "OXPass", "OXComp", "OXQueue", "OXDiscord",
-        "OXFactions", "OXSkins", "OXCustom", "OXShieldWatch", "OXMusic"]
+        "OXFactions", "OXSkins", "OXCustom", "OXShieldWatch", "OXMusic", "OXSpectate"]
 EXTRA = {   # shipped non-code files per mod (relative to the mod folder)
     "HostTools": ["README.txt", "HOW_TO_MAKE_ITEMS.txt", "effects.txt", "custom_items.lua", "oxnative.dll"],   # dll: our native fixes, source in ~/splitgate-mod/native
     "LeaderboardUI": ["hud.txt", "art/"],
