@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.3.18",
+    "date": "2026-12-19",
+    "title": "Third person field of view and spectator fixes",
+    "items": [
+      "Third person (F6) has its own field of view, 90 by default instead of your first-person one (it looked far too wide). Change it with the new slider in Settings > Look, or type !fov <50-130> in a match.",
+      "The spectator panel no longer shows while you're still playing; it appears once you're out (or on the spectator team).",
+      "Removed a 230 ms freeze for guests when the big map loads at the start of a Battle Royale."
+    ]
+  },
+  {
     "version": "0.3.17",
     "date": "2026-12-19",
     "title": "Spectator tools and fixes for guests",

@@ -170,6 +170,10 @@
         <label class="switch"><input type="checkbox" id="othersSkins" checked><span></span></label>
       </div>
       <div class="row">
+        <div><div class="label">Third person field of view</div><div class="muted small">How wide the F6 camera sees. Lower = closer and less stretched. Changes right away, even in a match.</div></div>
+        <div class="row-actions"><input type="range" id="tpFov" min="60" max="120" step="1" value="90" aria-label="Third person field of view"><span id="tpFovVal" class="muted" style="min-width:3ch;text-align:right">90</span></div>
+      </div>
+      <div class="row">
         <div><div class="label">Game window name</div><div class="muted small">Shown in the taskbar and when you alt-tab.</div></div>
         <div class="row-actions"><input id="cuTitle" maxlength="60" placeholder="PortalWars2" spellcheck="false"><button class="btn" id="cuTitleSave">Save</button></div>
       </div>

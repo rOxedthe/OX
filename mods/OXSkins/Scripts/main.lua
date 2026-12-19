@@ -2186,6 +2186,7 @@ function TPPlayOff(why)
         pcall(function() T.pc:ClientSetCameraMode(FName("Default")) end)
         local cm = OX.Prop(T.pc, "PlayerCameraManager")
         if OX.Valid(cm) then pcall(function() cm.DefaultFOV = T.fov; cm.FreeCamDistance = T.dist; cm.FreeCamOffset = T.off; cm.ViewTargetOffset = T.up end) end
+        if OX.Valid(cm) and T.locked ~= nil then pcall(function() cm.LockedFOV = T.locked end) end
     end
     if OX.Valid(T.pawn) and not OX.Bool(OX.Prop(T.pawn, "bTearOff")) then
         for _, m in pairs(T.seen) do
@@ -2594,6 +2595,30 @@ function TPEyeUp(pawn)                    -- eye height over the actor's centre 
     end)
     return up + AIM_OVER
 end
+-- 2026-12-19 (owner: "there should be a fov slider for the 3rd person pov since it's like 160 fov"): third person used the
+-- first-person FOV, far too wide from behind the shoulder. Its own FOV: OXSkins\tpfov.txt (launcher slider, or !fov <50-130>), default 90.
+TPFOV = { at = 0 }
+function TPFovValue()
+    local v = nil
+    local f = io.open(MOD_DIR .. "tpfov.txt", "r")
+    if f then v = tonumber((f:read("*l") or ""):match("%d+%.?%d*")); f:close() end
+    return math.max(50, math.min(130, v or 90))
+end
+function TPFovApply(T, force)
+    if not T or not OX.Valid(T.pc) then return end
+    if not force and os.clock() < TPFOV.at then return end
+    TPFOV.at = os.clock() + 1
+    local v = TPFovValue()
+    if T.fovSet == v and not force then return end
+    local cm = OX.Prop(T.pc, "PlayerCameraManager")
+    if not OX.Valid(cm) then return end
+    if T.locked == nil then pcall(function() T.locked = cm.LockedFOV end) end
+    local ok = pcall(function() cm.DefaultFOV = v; cm.LockedFOV = v end)
+    if ok then
+        if T.fovSet ~= v then Log("third person: field of view " .. v) end
+        T.fovSet = v
+    end
+end
 function TPPlayOn(pawn, pc)
     local cm = OX.Prop(pc, "PlayerCameraManager")
     if not OX.Valid(cm) then return false end
@@ -2623,7 +2648,7 @@ function TPPlayOn(pawn, pc)
         TPPlayMeshes()
         FPCopiesHidden(true)
     end)
-    if ok then pcall(TPPortals, TPPlay, true) end
+    if ok then pcall(TPPortals, TPPlay, true); pcall(TPFovApply, TPPlay, true) end
     if not ok then Log("third person failed: " .. tostring(err)); TPPlayOff("failed") return false end
     Log("third person on: " .. (TPPlay.native and "the game's own third-person camera" or TPPlay.offset and "the game's camera moved behind you (no FreeCam)" or "behind view (FreeCam)") .. ", you can play in it (F6 again = first person)")
     return true
@@ -2761,6 +2786,7 @@ function AIM.Check(T)
 end
 -- END AIM
 function TPPlayTick()
+    pcall(TPFovApply, TPPlay)
     local T = TPPlay
     if not T then return end
     if not OX.Valid(T.pc) or not OX.Valid(T.pawn) or OX.Bool(OX.Prop(T.pawn, "bTearOff")) or OX.Addr(MyPawn()) ~= OX.Addr(T.pawn) then
@@ -3091,6 +3117,15 @@ function PICK.HasModel(preset)
     return f ~= nil
 end
 function PICK.Hear(msg, sender, isLocal)
+    local fv = isLocal and OX.Lower(msg):match("^!fov%s+(%d+)")
+    if fv then
+        fv = math.max(50, math.min(130, tonumber(fv)))
+        local f = io.open(MOD_DIR .. "tpfov.txt", "w")
+        if f then f:write(fv .. "\n"); f:close() end
+        if TPPlay then pcall(TPFovApply, TPPlay, true) end
+        OX.Say("Third-person field of view: " .. fv, Log)
+        return
+    end
     if OX.SkinName then sender = OX.SkinName(sender) end
     local id = OX.Lower(msg):match("^!oxskin%s+([%w_]+)$")
     if not id or isLocal or not PICK.Own(sender) then return end

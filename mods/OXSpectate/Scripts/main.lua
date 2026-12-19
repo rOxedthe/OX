@@ -57,14 +57,27 @@ function SP.Alive(ps)
     return ok and v == true
 end
 
--- spectating = in a match with no living character of our own (dead, out of the BR, or on the spectator team)
+-- spectating = on the spectator team, or we had a character this match and have had none for 3 s (dead / out of the BR).
+-- 2026-12-19 (owner: "the spectating UI is showing when he's solo inside the match"): the game's IsAlive was false while
+-- playing; now only our own character counts. Before the first spawn (drop ship) nobody is spectating either.
+function SP.MyPawn()
+    local pc = OX.LocalPC()
+    local pawn = OX.Valid(pc) and OX.Prop(pc, "Pawn") or nil
+    if not OX.Valid(pawn) or OX.Bool(OX.Prop(pawn, "bTearOff")) then return nil end
+    if not OX.Valid(OX.Prop(pawn, "PlayerState")) then return nil end   -- a spectator pawn has no player state
+    return pawn
+end
 function SP.Spectating()
     if not OX.InMatch() then return false end
     local me = OX.LocalPS()
     if not OX.Valid(me) then return false end
     local t = OX.PSTeam(me)
     if t ~= nil and SPEC_TEAMS[t] then return true end
-    return not SP.Alive(me)
+    local now = os.clock()
+    if SP.MyPawn() then SP.hadPawn, SP.lostAt = true, nil return false end
+    if not SP.hadPawn then return false end
+    SP.lostAt = SP.lostAt or now
+    return now - SP.lostAt > 3
 end
 
 function SP.ReadKills(ps)
@@ -514,6 +527,7 @@ function SP.Tick()
     local w = OX.Addr(gs)
     if w ~= SP.world then
         SP.world, SP.kills, SP.want, SP.tour, SP.auto = w, {}, nil, false, false
+        SP.hadPawn, SP.lostAt = false, nil
         if SP.cam then SP.FreeOff(true) end
         SP.panel = nil
     end

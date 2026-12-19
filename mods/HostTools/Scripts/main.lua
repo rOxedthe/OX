@@ -3418,20 +3418,19 @@ function BRX.BigMapPut(im, pic)
     im:SetColorAndOpacity({ R = 1, G = 1, B = 1, A = 0.95 })
     if OX.Valid(slot) then slot:SetHorizontalAlignment(2); slot:SetVerticalAlignment(2) end      -- middle: the picture is square
 end
+-- 2026-12-19 (kup's log: a 229 ms freeze right here): it also searched every object for map screens already open. There never
+-- were any at this point, and BRX.MapBuild puts the picture into a screen when it opens anyway, so the search is gone.
 function BRX.BigMap(pic)
+    local t0 = os.clock()
     local cls = "/MOD_Hangman/UI/HUD/Macromap/WBP_S_Macromap.WBP_S_Macromap_C"
     if not FindOrLoad(cls) then Log("big map: screen not found") return end
+    local t1 = os.clock()
     local im = StaticFindObject(cls .. ":WidgetTree.Background")
     if not OX.Valid(im) then Log("big map: background not found") return end
     local ok, err = pcall(BRX.BigMapPut, im, pic)
     BRX.bigOn = true
-    local n = 0
-    for _, w in ipairs(OX.FindAll({ "WBP_S_Macromap_C" })) do
-        local b = OX.Prop(w, "Background")
-        if not OX.Valid(b) then b = OX.Prop(OX.Prop(w, "WidgetTree"), "Background") end
-        if OX.Valid(b) and OX.Addr(b) ~= OX.Addr(im) and pcall(BRX.BigMapPut, b, pic) then n = n + 1 end
-    end
-    Log(string.format("big map: picture put in: %s, %d open screen(s)", ok and "ok" or tostring(err), n))
+    Log(string.format("big map: picture put in: %s (%.0f ms: screen %.0f, picture %.0f)", ok and "ok" or tostring(err),
+        (os.clock() - t0) * 1000, (t1 - t0) * 1000, (os.clock() - t1) * 1000))
 end
 -- WHAT IS DRAWN ON IT: you (dot with a nose), the safe circle, the event's circle. Only while the map screen is open.
 -- The picture of Drought: centre = world 0,0, edge = 50000 units away, up = +Y, right = -X (checked 2026-12-16 with the start points:
@@ -3580,7 +3579,12 @@ function BRX.MapPictureTick()
     local me = OX.LocalPS()
     local pawn = OX.Valid(me) and OX.Prop(me, "PawnPrivate") or nil
     if not OX.Valid(pawn) or OX.Bool(OX.Prop(pawn, "bTearOff")) then return end
-    if BRMap.pic == nil or BRMap.pic and not OX.Valid(BRMap.pic) then BRMap.pic = MapPicture() or false end   -- the game may have dropped it
+    if BRMap.pic == nil or BRMap.pic and not OX.Valid(BRMap.pic) then
+        local tp = os.clock()
+        BRMap.pic = MapPicture() or false                    -- the game may have dropped it
+        local ms = (os.clock() - tp) * 1000
+        if ms >= 8 then Log(string.format("map picture: found in %.0f ms", ms)) end
+    end
     if not BRMap.pic then BRMap.picMiss = 12 return end
     if not BRMap.bigDone then
         BRMap.bigDone = true
