@@ -43,6 +43,7 @@ You can also upload the zip to [VirusTotal](https://www.virustotal.com), which s
 | YouTube | When a song is asked for with `!play` or in the launcher | The song name that was typed; the video plays in YouTube's own player |
 | OX server (`ox-brain.oxclient.workers.dev`) | When the launcher starts, and every 10 minutes while it is open | Nothing about you: it only downloads the list of songs that are banned from lobby music. Like any website, the server and its host, Cloudflare, see your IP address. |
 | Discord | Only if you paste your own webhook in Settings | Match results, with the names of the players in them |
+| Discord app on your PC | While Splitgate 2 is running, if the Discord app is open and "Show OX on my Discord status" is on (Settings) | Your Discord status: "Playing Splitgate 2 with OX", your OX rank, and the map and player count while you host. It goes to the Discord app through its local connection, and Discord shows it on your profile. The status has two buttons that link to the OX leaderboard (`ox-brain.oxclient.workers.dev`) and the OX Discord invite (`discord.gg`); the OX picture is loaded by Discord from the OX server. Turn it off in Settings and it is cleared. |
 
 OX has no ads and no usage tracking, and doesn't ask for a password. The page is shown with Microsoft Edge WebView2, which is part of Windows 11 and follows your Windows privacy settings.
 

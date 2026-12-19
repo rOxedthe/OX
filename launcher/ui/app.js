@@ -174,6 +174,7 @@ function renderPlayer() {
   const pass = data.me && data.pass.find((p) => p.name.toLowerCase() === data.me.toLowerCase());
   if (!data.me) { $("#playerCard").innerHTML = ""; return; }
   const rp = me ? me.rp : 0, pos = me ? data.ratings.indexOf(me) + 1 : 0, r = gameRank(rp, pos);
+  call("presence", { name: data.me, rank: me ? `${r.label} · ${rp} RP` : "Unranked" }).catch(() => {});   // Discord status
   $("#playerCard").innerHTML = `<img src="${emblem(r)}" alt="">
     <div style="flex:1;min-width:0"><div class="pc-name">${esc(data.me)}</div><div class="pc-tier">${esc(r.label)} &middot; ${rp} RP</div>
     <div class="bar"><i style="width:${Math.round(divProgress(rp, r) * 100)}%"></i></div>
@@ -704,6 +705,7 @@ $("#showNotes").addEventListener("click", async () => {
   openModal("notes", "Patch notes", "What's changed", notes);
 });
 $("#autoOx").addEventListener("change", (e) => call("setSetting", { key: "autoUpdateOx", value: e.target.checked }));
+$("#discordStatus").addEventListener("change", (e) => call("setSetting", { key: "discordStatus", value: e.target.checked }));
 
 async function startup() {
   await refresh();
@@ -711,6 +713,7 @@ async function startup() {
   const s = data.state;
   if (!s) return;
   $("#autoOx").checked = !(s.settings && s.settings.autoUpdateOx === false);
+  $("#discordStatus").checked = !(s.settings && s.settings.discordStatus === false);
   // What's new: once per version, after an update (or on first run)
   if (vcmp(s.version, s.lastSeenVersion) > 0) {
     const notes = ((await host.call("update.notes").catch(() => null)) || [])

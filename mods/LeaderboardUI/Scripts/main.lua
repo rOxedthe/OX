@@ -33,10 +33,21 @@ local function Crumb(w) if not Crumbed[w] then Crumbed[w] = true; Log("step: " .
 --------------------------------------------------------------------------------
 -- Reference helpers (no scans)
 --------------------------------------------------------------------------------
+-- 2026-12-19 (kup's log: "LeaderboardUI: 53 object searches, 325 ms, worst 9 ms (.../WBP_S_MainMenu_C)" every minute in the
+-- menu, 8-10 ms hitches every few seconds): StaticFindObject costs ~6-10 ms even when it finds the object. Found objects
+-- (class objects, defaults) stay for the whole session: look each up once and keep it.
+LBFound = LBFound or {}
+function LBFind(path)
+    local o = LBFound[path]
+    if o and OX.Valid(o) then return o end
+    o = StaticFindObject(path)
+    if OX.Valid(o) then LBFound[path] = o else LBFound[path] = nil end
+    return o
+end
 local function SceneManager()
     local pc = OX.LocalPC()
     if not OX.Valid(pc) then return nil, nil end
-    local helpers = StaticFindObject("/Script/UI1047.Default__UI1047Helpers")
+    local helpers = LBFind("/Script/UI1047.Default__UI1047Helpers")
     local mgr = OX.Valid(helpers) and OX.Call(helpers, "GetSceneManager", pc) or nil
     return OX.Valid(mgr) and mgr or nil, pc
 end
@@ -63,7 +74,7 @@ FindSceneRaw = function(classPath)
     -- was only "not in a match", and a loading match isn't a match yet. Never ask outside the real main menu.
     if OX.InMenuNow and not OX.InMenuNow() then return nil end
     local mgr = SceneManager()
-    local cls = StaticFindObject(classPath)
+    local cls = LBFind(classPath)
     if not mgr or not OX.Valid(cls) then return nil, cls end
     local s = OX.Call(mgr, "FindSceneOfClass", cls)
     return OX.Valid(s) and s or nil, cls

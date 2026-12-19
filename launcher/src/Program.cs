@@ -30,8 +30,10 @@ namespace OXLauncher
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             if (args.Length == 3 && args[0] == "--apply-update") return UpdateSwap.Run(args[1], args[2]);      // see Updater.cs
-            if (args.Contains("--update-failed"))
-                MessageBox.Show("The update couldn't be copied. Close other OX Launcher windows and try again, or download the new version from GitHub.",
+            int uf = Array.IndexOf(args, "--update-failed");
+            if (uf >= 0)
+                MessageBox.Show("The update couldn't be copied. Close other OX Launcher windows and open the launcher again (it tries the update again), or download the new version from GitHub." +
+                    (uf + 1 < args.Length && args[uf + 1] != "" ? "\n\nStuck file: " + args[uf + 1] : ""),
                     "OX Launcher", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             Application.Run(new MainForm());
             return 0;
@@ -40,7 +42,7 @@ namespace OXLauncher
 
     public partial class MainForm : Form
     {
-        public const string Version = "0.3.18";
+        public const string Version = "0.3.19";
         const string GameExe = "PortalWars2-Win64-Shipping";
         const string SteamAppId = "2918300";
 
@@ -69,6 +71,7 @@ namespace OXLauncher
             web.DefaultBackgroundColor = BackColor;
             Controls.Add(web);
             LoadSettings();
+            PresenceStart();                                  // Discord status while the game runs (DiscordPresence.cs)
             Load += async (s, e) => await InitWeb();
             poll.Tick += (s, e) =>
             {
@@ -294,6 +297,7 @@ namespace OXLauncher
                 case "packs.export": return PacksExport(a);
                 case "loader.set": return SetLoader(Str(a, "on") == "True");
                 case "game.ack": return AckBuild();
+                case "presence": return PresenceSet(Str(a, "name"), Str(a, "rank"));
                 case "win":
                     string w = Str(a, "action");
                     if (w == "min") WindowState = FormWindowState.Minimized;

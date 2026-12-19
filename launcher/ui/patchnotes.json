@@ -1,5 +1,18 @@
 [
   {
+    "version": "0.3.19",
+    "date": "2026-12-19",
+    "title": "Discord status, smarter third person camera and smoother menus",
+    "items": [
+      "OX is in beta testing: the launcher and mods are still unstable. Expect bugs and crashes, and press Send log when something breaks. Join the OX Discord (discord.gg/u5ZtppYxDP) for updates and help.",
+      "Your Discord profile shows OX while you play: your rank, and the map and player count when you host. Turn it off in Settings (\"Show OX on my Discord status\").",
+      "Third person (F6): next to a wall or pillar the camera moves to your other shoulder instead of ending up inside your character.",
+      "The third person field of view slider is on the Customize page under Look (the last notes said Settings, sorry).",
+      "Fixed small stutters in menus (a 30 ms check every 2 seconds) and during matches (a 10 ms stat read every 30 seconds).",
+      "If a launcher update can't replace a file, it now waits up to 30 seconds and tells you which file was stuck."
+    ]
+  },
+  {
     "version": "0.3.18",
     "date": "2026-12-19",
     "title": "Third person field of view and spectator fixes",

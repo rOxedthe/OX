@@ -234,6 +234,8 @@ input[type=password] { width: 300px; user-select: text; }
 /* 0.2.0: mods switch, game patch banner, mod packs */
 .mods-toggle { display: inline-flex; align-items: center; gap: 10px; margin-top: 12px; cursor: pointer; user-select: none; }
 .mods-toggle.off #modsOnText { color: #ffb4b4; }
+.beta-tag { background: #ffb347; color: #1a1205; border-radius: 4px; padding: 1px 7px; font-weight: 700; letter-spacing: .08em; }
+.beta-note { margin: 0 0 10px; color: #ffd28a; font-size: 13px; }
 .banner { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 0 0 16px; padding: 14px 18px;
   border-radius: 12px; background: rgba(200, 40, 60, .14); border: 1px solid rgba(220, 70, 90, .45); }
 .banner.info { background: rgba(120, 190, 255, .10); border-color: rgba(120, 190, 255, .35); }

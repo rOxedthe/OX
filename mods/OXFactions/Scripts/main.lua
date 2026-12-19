@@ -669,7 +669,7 @@ local function AllPawns()
     local ga = gs and OX.Addr(gs)
     -- 2026-12-18 (Kup's BR log: 31-33 ms "line 684" every ~30 s): FindAllOf walks every object. Once per world; again every
     -- 30 s only in a world that has dummies (Training Grounds).
-    if PawnCache.dummyWorld ~= ga or (#(PawnCache.dummies or {}) > 0 and os.clock() - (PawnCache.dummyAt or -99) > 30) then
+    if PawnCache.dummyWorld ~= ga or (#(PawnCache.dummies or {}) > 0 and os.clock() - (PawnCache.dummyAt or -99) > 120) then
         PawnCache.dummyWorld, PawnCache.dummyAt, PawnCache.dummies = ga, os.clock(), {}
         pcall(function()
             for _, d in ipairs(FindAllOf("BP_PracticeDummy_C") or {}) do
@@ -3665,6 +3665,25 @@ local function FillAbility(ad, info, keyText, passive)
     SetT(OX.Prop(ad, "TXT_Passive"), passive and "Passive" or keyText)
 end
 
+RP.LOADOUT = "/Game/UI/MainMenu/Loadout/WBP_S_LoadoutSelection_V2.WBP_S_LoadoutSelection_V2_C"
+RP.LoadoutOpen = function()
+    if not OX.Valid(RP.loadoutCls) then
+        RP.loadoutCls = nil
+        if os.clock() < (RP.clsAt or 0) then return false end
+        RP.clsAt = os.clock() + 30                      -- a missing class costs 20-40 ms to look up: not more than every 30 s
+        local c = StaticFindObject(RP.LOADOUT)
+        if not OX.Valid(c) then return false end
+        RP.loadoutCls = c
+    end
+    local pc = OX.LocalPC()
+    if not OX.Valid(pc) then return false end
+    if not OX.Valid(RP.helpers) then RP.helpers = StaticFindObject("/Script/UI1047.Default__UI1047Helpers") end
+    local mgr = OX.Valid(RP.helpers) and OX.Call(RP.helpers, "GetSceneManager", pc) or nil
+    local scene = OX.Valid(mgr) and OX.Call(mgr, "FindSceneOfClass", RP.loadoutCls) or nil
+    local open = OX.Valid(scene)
+    if open ~= RP.wasOpen then RP.wasOpen = open; Log("realpanel: Change Loadout screen " .. (open and "open" or "closed")) end
+    return open
+end
 RP.Fill = function(force)
     if AB.classes ~= 1 then return 0 end
     local c = K.CLASSES[K.MyClass]
@@ -3716,6 +3735,9 @@ OX.GameLoop(2000, function()
     -- 2026-12-18 (Kup's BR log: 26-27 frames a minute of ~30 ms, "line 3685"): in a BR pre-game the match isn't "live", so this
     -- searched every object every 2 s in the drop ship. The loadout screen with the faction panel is a menu: search only there.
     if OX.InMatch() or MyPawn() then return end
+    -- 2026-12-19 (kup's logs: 29-30 ms here every 2 s in menus): the search below walked every object whatever screen was up.
+    -- Ask the game's screen manager first whether the Change Loadout screen is open (one cheap call); search only then.
+    if not RP.LoadoutOpen() then return end
     local any = false
     pcall(function()
         for _, fd in ipairs(FindAllOf("WBP_Loadout_FactionDescription_C") or {}) do
@@ -3882,7 +3904,7 @@ OX.GameLoop(200, function()
     if RA.w and OX.Valid(RA.w) and OX.Valid(RA.equip) and OX.ClassName(RA.equip):find("PortalLauncher", 1, true) then
         local w = OX.Addr(OX.GetGameState())
         if RA.moveWorld ~= w then RA.moveWorld, RA.moves, RA.moveAt = w, 0, os.clock() + 10 end
-        if RA.moves < 4 and os.clock() > RA.moveAt then
+        if RA.moves < 2 and os.clock() > RA.moveAt then     -- 2026-12-19: was 4; kup's logs: all 4 (45-70 ms each) came back empty
             RA.moves, RA.moveAt = RA.moves + 1, os.clock() + 15
             local tS = os.clock()
             local _, eq = StripContainer()

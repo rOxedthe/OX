@@ -2440,22 +2440,49 @@ OX.GameLoop(1, function()
         T.wallAt = os.clock() + 0.033
         local okw, ew = pcall(function()
             if os.clock() >= (T.eyeAt or 0) then T.eyeAt = os.clock() + 1; T.eyeUp = TPEyeUp(T.pawn) end
-            local l, yaw = T.pawn:K2_GetActorLocation(), math.rad(T.pc:GetControlRotation().Yaw)
+            local l, cr = T.pawn:K2_GetActorLocation(), T.pc:GetControlRotation()
+            local yaw, pit = math.rad(cr.Yaw), math.rad(((cr.Pitch + 180) % 360) - 180)
             local eye = { X = l.X, Y = l.Y, Z = l.Z + (T.eyeUp or 64) }
             local rx, ry = -math.sin(yaw), math.cos(yaw)
-            local reach = TP_SHOULDER + 25
-            local hit = AIM.Trace(T, eye, { X = eye.X + rx * reach, Y = eye.Y + ry * reach, Z = eye.Z })
-            local want = TP_SHOULDER
-            if hit then
-                local d = math.sqrt((hit.X - eye.X) ^ 2 + (hit.Y - eye.Y) ^ 2)
-                want = math.max(0, math.min(TP_SHOULDER, d - 25))
+            local fx, fy, fz = math.cos(pit) * math.cos(yaw), math.cos(pit) * math.sin(yaw), math.sin(pit)
+            -- 2026-12-19 (owner's screenshots of kup by a pillar: his back filled the screen / the camera was in his head): pulling the
+            -- side in was not enough, the engine then pulled the whole camera into the body. Now both shoulders are checked: how
+            -- far out to the side there is room, and how far back from there the camera can sit. The camera takes the shoulder
+            -- with more room behind it (switches only for a clear gain, so it doesn't flip back and forth).
+            local function Side(sign)
+                local reach = TP_SHOULDER + 25
+                local hit = AIM.Trace(T, eye, { X = eye.X + rx * reach * sign, Y = eye.Y + ry * reach * sign, Z = eye.Z })
+                local side = TP_SHOULDER
+                if hit then side = math.max(0, math.min(TP_SHOULDER, math.sqrt((hit.X - eye.X) ^ 2 + (hit.Y - eye.Y) ^ 2) - 25)) end
+                local from = { X = eye.X + rx * side * sign, Y = eye.Y + ry * side * sign, Z = eye.Z }
+                local dist = 260
+                local back = AIM.Trace(T, from, { X = from.X - fx * dist, Y = from.Y - fy * dist, Z = from.Z - fz * dist })
+                if back then dist = math.sqrt((back.X - from.X) ^ 2 + (back.Y - from.Y) ^ 2 + (back.Z - from.Z) ^ 2) end
+                return side, dist
             end
+            T.shoulder = T.shoulder or 1
+            local sideA, backA = Side(T.shoulder)
+            local want = sideA * T.shoulder
+            if backA < 200 then
+                local sideB, backB = Side(-T.shoulder)
+                if backB > backA + 60 then
+                    T.swapN = (T.swapN or 0) + 1
+                    if T.swapN >= 3 then                     -- 0.1 s of the other side being clearly better
+                        T.shoulder, T.swapN, want = -T.shoulder, 0, sideB * -T.shoulder
+                        T.swaps = (T.swaps or 0) + 1
+                        if T.swaps <= 5 or T.swaps % 100 == 0 then
+                            Log(string.format("third person: camera to the %s shoulder (room behind %.0f vs %.0f cm) (%d)", T.shoulder > 0 and "right" or "left", backB, backA, T.swaps))
+                        end
+                    end
+                else T.swapN = 0 end
+            else T.swapN = 0 end
             local cur = T.side or TP_SHOULDER
-            if want < cur then cur = want else cur = math.min(want, cur + 4) end
+            if math.abs(want) < math.abs(cur) and (want >= 0) == (cur >= 0) then cur = want       -- a wall: in at once
+            elseif want > cur then cur = math.min(want, cur + 15) else cur = math.max(want, cur - 15) end   -- out / across: ~0.2 s
             if math.abs(cur - (T.sideSet or TP_SHOULDER)) >= 0.5 then
                 T.pc.PlayerCameraManager.FreeCamOffset = { X = 0, Y = cur, Z = 0 }
                 T.sideSet = cur
-                if cur < TP_SHOULDER - 10 and not T.wallSaid then T.wallSaid = true; Log(string.format("third person: wall at your side - camera pulled in to %.0f", cur)) end
+                if math.abs(cur) < TP_SHOULDER - 10 and not T.wallSaid then T.wallSaid = true; Log(string.format("third person: wall at your side - camera pulled in to %.0f", cur)) end
             end
             T.side = cur
         end)

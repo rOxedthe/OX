@@ -93,10 +93,18 @@ local function PickStat(stats, words)
     return best
 end
 
+-- 2026-12-19 (kup's logs: the backup snapshot took 10-14 ms every 30 s, scores and placements under 8): PickStat compared every
+-- stat name with word lists, 3 times for each of 24 players. A player's stats table is only replaced when it is read again
+-- (one player per tick), so the answer is kept per table.
+KDAMemo = setmetatable({}, { __mode = "k" })
 local function KDA(stats)
-    return PickStat(stats, { "kills", "kill", "eliminations", "elims" }) or 0,
-           PickStat(stats, { "deaths", "death" }) or 0,
-           PickStat(stats, { "assists", "assist" }) or 0
+    local m = KDAMemo[stats]
+    if m then return m[1], m[2], m[3] end
+    m = { PickStat(stats, { "kills", "kill", "eliminations", "elims" }) or 0,
+          PickStat(stats, { "deaths", "death" }) or 0,
+          PickStat(stats, { "assists", "assist" }) or 0 }
+    KDAMemo[stats] = m
+    return m[1], m[2], m[3]
 end
 
 --------------------------------------------------------------------------------

@@ -38,16 +38,17 @@ namespace OXLauncher
                     {
                         int pid;
                         try { if (int.TryParse(oldPid, out pid)) using (var p = Process.GetProcessById(pid)) p.WaitForExit(30000); } catch { }      // already gone
-                        return CopyOver(src, dst, 10);
+                        return CopyOver(src, dst, 30);   // 2026-12-19 (kup): 10 s was not enough once; antivirus / WebView2 closing
                     });
                     f.Close();
                 };
                 System.Windows.Forms.Application.Run(f);
             }
-            Process.Start(new ProcessStartInfo(exe, ok ? "--updated" : "--update-failed") { UseShellExecute = false, WorkingDirectory = dst });
+            Process.Start(new ProcessStartInfo(exe, ok ? "--updated" : "--update-failed \"" + (LastStuck ?? "").Replace("\"", "'") + "\"") { UseShellExecute = false, WorkingDirectory = dst });
             return ok ? 0 : 1;
         }
 
+        public static string LastStuck;    // the file that couldn't be replaced and why (shown in the failure message)
         // Copies every file; one that is still in use is tried again once a second. Files only the old version had stay.
         public static bool CopyOver(string src, string dst, int tries)
         {
@@ -57,7 +58,7 @@ namespace OXLauncher
                 for (int i = 1; ; i++)
                 {
                     try { Directory.CreateDirectory(Path.GetDirectoryName(to)); File.Copy(f, to, true); break; }
-                    catch (Exception) { if (i >= tries) return false; System.Threading.Thread.Sleep(1000); }
+                    catch (Exception e) { if (i >= tries) { LastStuck = f.Substring(src.Length + 1) + ": " + e.Message; return false; } System.Threading.Thread.Sleep(1000); }
                 }
             }
             return true;
