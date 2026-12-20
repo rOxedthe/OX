@@ -38,6 +38,22 @@ namespace OXLauncher
             }
         }
 
+        // 2026-12-20 (Dubl's log: 2749 "[OXCrumb]" crash markers in 10 s filled the whole 150 KB, no match left in it): read a
+        // bigger piece, drop the markers except the last one (it names the mod a crash happened in), then keep the newest 150 KB.
+        static string QuietTail(string path, int max)
+        {
+            string t = Tail(path, max * 10);
+            var lines = t.Split('\n');
+            int lastCrumb = -1;
+            for (int i = lines.Length - 1; i >= 0; i--) if (lines[i].Contains("[OXCrumb]")) { lastCrumb = i; break; }
+            var sb = new StringBuilder();
+            for (int i = 0; i < lines.Length; i++)
+                if (i == lastCrumb || !lines[i].Contains("[OXCrumb]")) { sb.Append(lines[i]); if (i < lines.Length - 1) sb.Append('\n'); }
+            string q = sb.ToString();
+            if (q.Length > max) { q = q.Substring(q.Length - max); int nl = q.IndexOf('\n'); if (nl >= 0) q = q.Substring(nl + 1); }
+            return q;
+        }
+
         // the game's own newest log: only the lines around a crash, if there was one
         static string CrashLines()
         {
@@ -105,7 +121,7 @@ namespace OXLauncher
                     string head = "OX Launcher " + Version + " | mods " + ModsBuild(mods) + " | log written " + fi.LastWriteTime.ToString("yyyy-MM-dd HH:mm:ss") +
                                   " | sent " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " | game running: " +
                                   GameRunning() + "\n";
-                    string text = Clean(head + Tail(path, LogTail) + CrashLines());
+                    string text = Clean(head + QuietTail(path, LogTail) + CrashLines());
                     string body = json.Serialize(new Dictionary<string, object> {
                         { "version", Version }, { "from", from }, { "note", (note ?? "").Trim() }, { "text", text } });
                     ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | (SecurityProtocolType)12288;

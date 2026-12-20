@@ -721,6 +721,10 @@ local function DirectChatPoller(handler)
         if first then return end
         if msg:sub(1, 1) == "/" then msg = "!" .. msg:sub(2) end
         if msg:find("The zone will close on this map", 1, true) then msg = "!oxzone ring" end      -- the host's wall is up
+        do  -- 2026-12-20: the host's Big Shield card as a chat line (HostTools BRX.Share): "[OX] <name> carries N Big Shield ... #<y>"
+            local who, y = msg:match("^%[OX%] (.-) carries %d+ Big Shield.-#(%d+)$")
+            if who and y then msg = "!oxbig " .. y .. " " .. who end
+        end
         if msg:sub(1, 1) == "!" then
             msg = msg:gsub("^!%W+", "!")          -- "!@start", "!!start", "! start" (2026-12-16)
             print("[OXCommon] chat command seen: " .. msg .. string.char(10))
@@ -1013,7 +1017,11 @@ do
                 if okw and w ~= OX._crumbWorld then OX._crumbWorld, OX._crumbTill = w, cnow + 20 end
                 OX._crumbOn = okm and inm == false and cnow < (OX._crumbTill or 0)
             end
-            if OX._crumbOn then print("[OXCrumb] " .. mod .. string.char(10)) end
+            -- 2026-12-20 (Dubl's Send log: 2749 of these in 10 s pushed the whole match out of the log): at most 4 a second per mod
+            if OX._crumbOn and os.clock() - (OX._crumbPrinted or -1) >= 0.25 then
+                OX._crumbPrinted = os.clock()
+                print("[OXCrumb] " .. mod .. string.char(10))
+            end
         end
         local t0 = os.clock()
         local ok, err = pcall(fn, ...)

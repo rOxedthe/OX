@@ -1284,6 +1284,9 @@ end
 -- when nothing is being read and the mod holds over 150 MB, drop the copy; a later build reads the files again in slices.
 OX.GameLoop(5000, function()
     if OxmCacheN == 0 or next(OXM.jobs) ~= nil then return end
+    -- 2026-12-20 (Dubl's log: in a match the copy was dropped at 150 MB, and the next respawn read all 68 Valk/other pieces
+    -- again - two 1-2 minute bursts of 8 ms+ freezes, 3 a second): keep it for the whole match, let go in menus only
+    if OX.InMatch() then return end
     local kb = collectgarbage("count")
     if kb < 150 * 1024 then return end
     local n = OxmCacheN
@@ -1418,6 +1421,8 @@ ModelGen, FPGen = nil, nil
 -- on in the frame the old body goes. A cancelled build just leaves the normal body. Flames stay with the jet pack loop.
 OXFlame = {}
 BUILD_BUDGET = 0.006       -- seconds of building per frame (was one piece per ~30 ms: 0.8 s of work took 3-4 s)
+-- 2026-12-20 (Dubl: frame drops while other players' models were read mid-match): half of that in a match, full in menus
+OX.GameLoop(2000, function() BUILD_BUDGET = OX.InMatch() and 0.003 or 0.006 end)
 -- 2026-12-16 (owner's screenshot: a grey dummy through the Valk): the masked "clear" material isn't built for skeletal
 -- meshes, so the engine draws its grey default instead. ShowMaterialSection stops the drawing itself; bones keep animating.
 function HideSections(c)

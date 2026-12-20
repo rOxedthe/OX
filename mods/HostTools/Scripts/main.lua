@@ -377,10 +377,51 @@ local NotHostIn = nil
 -- 2026-12-16: a banned BOT (Ace 10, Ace 17 on the owner's list) respawns, so it was killed or searched for every 5 s all match,
 -- with a chat line each time. Bots are now removed once per match.
 local BotDone = { world = 0 }
+-- 2026-12-20 (owner: "loop the SGL / Reborn commands into ours"): lobby gates, after Splitgate Reborn's LobbyHost
+-- moderation (/lock /unlock /whitelist /trust /limit; Splitgate-Architects/Splitgate-Mods, MIT). They reuse the ban kick.
+-- Gate.locked: only players already here when it was locked may stay. Gate.wl: only trusted names (trusted.txt).
+-- Gate.limit: at most N real players; the newest ones over the limit are removed.
+Gate = { locked = false, seen = {}, wl = false, limit = 0, first = {}, trusted = {} }
+do
+    local f = io.open(MOD_DIR .. "trusted.txt", "r")
+    if f then for l in f:lines() do l = OX.Lower(OX.Trim(l)); if l ~= "" and l:sub(1, 1) ~= "#" then Gate.trusted[l] = true end end f:close() end
+end
+function Gate.Save()
+    local f = io.open(MOD_DIR .. "trusted.txt", "w")
+    if not f then return end
+    f:write("# names allowed in when !whitelist on (one per line); add with !trust <name>\n")
+    for n in pairs(Gate.trusted) do f:write(n .. "\n") end
+    f:close()
+end
+function Gate.On() return Gate.locked or Gate.wl or (Gate.limit or 0) > 0 end
+function Gate.Check(players)
+    local now, humans = os.clock(), {}
+    for _, p in ipairs(players) do
+        if not p.bot then
+            local k = OX.Lower(p.name)
+            Gate.first[k] = Gate.first[k] or now
+            if not p.is_local then humans[#humans + 1] = p end
+        end
+    end
+    for _, p in ipairs(humans) do
+        local k = OX.Lower(p.name)
+        if Gate.wl and not Gate.trusted[k] then Kick(p, "this lobby is whitelist only")
+        elseif Gate.locked and not Gate.seen[k] and not Gate.trusted[k] then Kick(p, "the lobby is locked")
+        end
+    end
+    if (Gate.limit or 0) > 0 and #humans + 1 > Gate.limit then
+        table.sort(humans, function(a, b) return (Gate.first[OX.Lower(a.name)] or 0) < (Gate.first[OX.Lower(b.name)] or 0) end)
+        for i = Gate.limit, #humans do
+            local p = humans[i]
+            if p and not Gate.trusted[OX.Lower(p.name)] then Kick(p, "the lobby is full (limit " .. Gate.limit .. ")") end
+        end
+    end
+end
+
 local function Enforce(where, authority)
     if where ~= "match" then Pending = {} end
     if where ~= NotHostIn then NotHostIn = nil end
-    if not next(Pending) and #Bans == 0 then return end
+    if not next(Pending) and #Bans == 0 and not Gate.On() then return end
     if where and where == NotHostIn then return end
     local _, players
     _, players, authority = Context()
@@ -391,6 +432,7 @@ local function Enforce(where, authority)
             if r and p.bot then Kick(p, r, true) end
         end
     end
+    if where and authority and Gate.On() then pcall(Gate.Check, players) end
     if #Bans == 0 then return end
     if not where or not authority then return end
     for _, p in ipairs(players) do
@@ -418,7 +460,8 @@ end
 local Commands = { players = true, kick = true, ban = true, unban = true, banlist = true, start = true,
                    restart = true, endmatch = true, timeleft = true, zonelook = true, effects = true, zonespeed = true, time = true,
                    pause = true, unpause = true, team = true, swap = true,
-                   addbot = true, removebot = true, shuffle = true, mute = true, unmute = true, help = true }
+                   addbot = true, removebot = true, shuffle = true, mute = true, unmute = true, help = true,
+                   lock = true, unlock = true, whitelist = true, trust = true, untrust = true, limit = true }
 
 -- Match timers store their end as SERVER time. The BR timer's GetCurrentTime() returns the time LEFT, not "now" (live test
 -- 2026-12-15: end 188, GetCurrentTime 68-120), so "now" must come from the game state.
@@ -1147,8 +1190,19 @@ function BRX.MeasureRing(a)
     BRX.ringMeasured = true
     local unit = e.X / math.abs(sc.X)
     local off = math.sqrt((c.X - l.X) ^ 2 + (c.Y - l.Y) ^ 2)
-    Log(string.format("zone: ring model radius %.1f (was taken as %.0f), centre %.0f units off the actor", unit, RING_UNIT, off))
-    if unit > 5 and unit < 5000 and math.abs(unit - RING_UNIT) / RING_UNIT > 0.02 then RING_UNIT = unit end
+    -- 2026-12-20 (owner: outside the wall he could see, no damage; logs measured 50.4, 55.2, 68.5, 70.3): the actor's bounds
+    -- also hold the other parts on it, so the wall was drawn up to 29 % smaller than the damage circle. Measure the wall model
+    -- alone (its mesh's own box); without that, keep 50.
+    local own = nil
+    pcall(function()
+        local comp = a.StaticMeshComponent
+        local mn, mx = {}, {}
+        comp:GetLocalBounds(mn, mx)
+        if mx.X and mn.X then own = (mx.X - mn.X) / 2 end
+    end)
+    Log(string.format("zone: ring model radius %s alone, %.1f with everything on it (was taken as %.0f), centre %.0f units off the actor",
+        own and string.format("%.1f", own) or "?", unit, RING_UNIT, off))
+    if own and own > 5 and own < 5000 and math.abs(own - RING_UNIT) / RING_UNIT > 0.02 then RING_UNIT = own end
 end
 -- 2026-12-16: the game runs 4 rounds on these maps (every log: 120, 105, 120, 60 s). The old list had 6 steps, so the circle
 -- stopped at 18% and never closed. FAST (owner: "make it fast paced") = about 3:40 from landing to closed instead of 6:45.
@@ -1235,7 +1289,29 @@ local function ZoneColor()
     local function part(i) return (tonumber(hex:sub(i, i + 1), 16) / 255) ^ 2.2 end      -- screen colour -> the engine's linear colour
     return part(1), part(3), part(5)
 end
+function BRX.InnerWall(comp, pm)
+    if OX.Valid(Look.inner) then pcall(function() Look.inner:K2_DestroyComponent(Look.inner) end) end
+    Look.inner = nil
+    local owner, mesh = OX.Call(comp, "GetOwner"), OX.Prop(comp, "StaticMesh")
+    local cls = StaticFindObject("/Script/Engine.StaticMeshComponent")
+    if not OX.Valid(owner) or not OX.Valid(mesh) or not OX.Valid(cls) then Log("zone: inside wall skipped (no owner/mesh)") return end
+    local rel = { Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Translation = { X = 0, Y = 0, Z = 0 }, Scale3D = { X = -1, Y = 1, Z = 1 } }
+    local c = OX.Call(owner, "AddComponentByClass", cls, false, rel, false)
+    if not OX.Valid(c) then Log("zone: inside wall FAILED (component)") return end
+    pcall(function() c:SetCollisionEnabled(0) end)
+    pcall(function() c:SetCollisionResponseToAllChannels(0) end)
+    pcall(function() c:SetCanEverAffectNavigation(false) end)
+    pcall(function() c:SetStaticMesh(mesh) end)
+    pcall(function() c:K2_AttachToComponent(comp, FName("None"), 0, 0, 0, false) end)
+    pcall(function() c:SetRelativeScale3D({ X = -1, Y = 1, Z = 1 }) end)
+    pcall(function() c:SetMaterial(0, pm) end)
+    pcall(function() c:SetCastShadow(false) end)
+    Look.inner = c
+    Log("zone: inside wall added (mirrored, no collision)")
+end
 local function StyleRing(comp)
+    if OX.Valid(Look.inner) then pcall(function() Look.inner:K2_DestroyComponent(Look.inner) end) end
+    Look.inner = nil
     Look.comp = comp
     local zr, zg, zb = ZoneColor()
     local base, old = LoadObj(RING_MAT), LoadObj(RING_MAT2)
@@ -1265,7 +1341,15 @@ local function StyleRing(comp)
             pm:SetScalarParameterValue(FName("OpacityFromTexture"), 1.0)
             pm:SetVectorParameterValue(FName("TintColorAndOpacity"), { R = zr, G = zg, B = zb, A = 0.02 + 0.05 * Look.s })
         end)
-        Log("zone: see-through wall strength " .. Look.s .. " " .. (ok and "ON" or ("FAILED (material " .. tostring(wm ~= nil) .. ", white " .. tostring(white ~= nil) .. ")")))
+        -- 2026-12-20 (owner, hosting a BR: "inside the zone we can't see the outside", strength 3 = 17 %): only slot 0 was
+        -- see-through; the wall model's other slots kept the game's solid storm. Every slot gets the same glass now.
+        local nmat = OX.Call(comp, "GetNumMaterials")
+        local slots = tonumber(nmat) or 1
+        if ok and slots > 1 then for i = 1, slots - 1 do pcall(function() comp:SetMaterial(i, pm) end) end end
+        -- 2026-12-20 (owner, in a BR: "there's no zone there, I'm inside the zone"): the glass is one-sided and the ring's faces
+        -- point outward, so from inside nothing is drawn. A mirrored copy (scale X -1 turns the faces inward) shows the inside.
+        if ok then pcall(BRX.InnerWall, comp, pm) end
+        Log("zone: see-through wall strength " .. Look.s .. " on " .. slots .. " material slot(s) " .. (ok and "ON" or ("FAILED (material " .. tostring(wm ~= nil) .. ", white " .. tostring(white ~= nil) .. ")")))
         if not ok and old then pcall(function() comp:SetMaterial(0, old) end) end
         pcall(function() comp:SetOverlayMaterial(nil) end)
         Look.mid = nil
@@ -1522,6 +1606,8 @@ local function ZoneTick(gs, comp)
                     if had then StormOn(ps, false, level) end
                     local ok, err = StormOn(ps, true, level)
                     Zone.hurt[key] = { level = level, pawn = OX.Addr(pawn), at = os.clock(), hp = HealthOf(ps) }
+                    -- 2026-12-20 (owner: HP ticking while the game's HUD said SAFE - that label only knows the game's own zone)
+                    if not had and BRX.Mine(ps) then pcall(BRX.Screen, "OUTSIDE THE ZONE - get back inside the wall!", 3) end   -- own screen only, never chat
                     if not ok and not Zone.err then Zone.err = true; Log("zone: damage FAILED: " .. tostring(err)) end
                 elseif not out and had then
                     StormOn(ps, false, level)
@@ -1547,7 +1633,7 @@ function BRX.ActorsOf(path)                                -- the engine's own l
     OX.EachObj(got, function(a) out[#out + 1] = a end)
     return out
 end
-function BRX.FindWall(all)
+function BRX.FindWall(all, tail)
     local ring, rcomp, mark = nil, nil, nil
     local t0 = os.clock()
     local list = BRX.ActorsOf("/Script/Engine.StaticMeshActor")
@@ -1563,8 +1649,9 @@ function BRX.FindWall(all)
     -- what the host sends is spawned after the map loads, so it sits at the END of the engine's actor list. Look at the last
     -- 1500 only (newest first); the whole list at most once per match, as a fallback.
     local first, total = 1, #list
-    local whole = all and BRMap.wallWhole ~= BRMap.world
-    if whole then BRMap.wallWhole = BRMap.world elseif total > 1500 then first = total - 1499 end
+    local whole = all and BRMap.wallWhole ~= BRMap.world and (tail or 1500) >= 1500
+    tail = tail or 1500
+    if whole and tail >= 1500 then BRMap.wallWhole = BRMap.world elseif total > tail then first = total - tail + 1 end
     for i = total, first, -1 do
         local a = list[i]
         if OX.Valid(a) and (all or tonumber(OX.Prop(a, "Role")) ~= 0) then                -- 0 = part of the map, not sent by the host
@@ -1619,7 +1706,9 @@ function BRX.GuestRing(comp)
         G.n = G.n + 1
         G.at = now + (BRX.LOOKS[G.n] or 15)
         if G.ring then G.more = (G.more or 0) + 1 end
-        local ring, rcomp, mark = BRX.FindWall(G.n % 2 == 0)
+        -- 2026-12-20 (Dubl's log: 90 ms per look every round after the wall was found): with the wall known, only the event
+        -- marker is missing, and the host spawns it last - the newest 200 are enough
+        local ring, rcomp, mark = BRX.FindWall(G.n % 2 == 0, G.ring and 200 or nil)
         G.mark = mark or G.mark
         if ring and not G.ring then
             G.ring = ring
@@ -2808,6 +2897,12 @@ function BRX.Share(gs, ps)
         return
     end
     bag.card, bag.cardN, bag.cardY, bag.cardZ = a, n, y, z
+    -- only once someone has one (no line per player at the start of every match)
+    if bag.saidY ~= y and (y % 10 > 0 or y >= 10000 or bag.saidY) then
+        bag.saidY = y
+        local using = y >= 10000
+        Say(string.format("[OX] %s carries %d Big Shield%s #%d", OX.PSName(ps), y % 10, using and " (using one)" or "", y))
+    end
     if OX.Valid(old) then pcall(function() old:K2_DestroyActor() end) end
     if not BRMap.cardSaid then BRMap.cardSaid = true; Log("items: telling the others what they carry: ok") end
 end
@@ -2839,6 +2934,13 @@ function BRX.ReadCard()                                    -- a friend's game, 4
         if y and not BRMap.cardHow then BRMap.cardHow = true; Log("items: found the host's card by its owner") end
     end
     if not y then return end
+    BRX.ApplyCard(n, y, z)
+end
+-- 2026-12-20 (Dubl on 0.3.20: the host sent cards, his game never found one - no "the host says I carry" in his log): the card
+-- also comes as a chat line from the host ("[OX] <name> carries ..."), which OXCommon turns into "!oxbig <y> <name>".
+function BRX.ApplyCard(n, y, z)
+    local me = OX.LocalPS()
+    if not OX.Valid(me) then return end
     y = math.floor(y + 0.5)
     local count, most, secs, using = y % 10, math.floor(y / 10) % 10, math.floor(y / 100) % 100, y >= 10000
     if not BRMap.card then
@@ -4211,6 +4313,31 @@ local function OnCommand(text, sender, isLocal)
         Say(ok and "Split Worlds scan written to HostTools\\splitworlds_scan.txt" or ("scan failed: " .. tostring(err)))
         return
     end
+    -- 2026-12-20 (owner: "I'm in the zone and take no damage", screenshot next to the purple wall): where am I against the
+    -- circle the damage uses? Typed, never polled.
+    if cmd == "oxbig" then
+        if isLocal or OX.IsHost() then return end
+        local y, who = (rest or ""):match("^(%d+)%s+(.+)$")
+        local me = OX.LocalPS()
+        if y and OX.Valid(me) and OX.Lower(OX.Trim(who)) == OX.Lower(OX.PSName(me)) then
+            if not BRMap.chatCard then BRMap.chatCard = true; Log("items: the host's card came by chat") end
+            BRMap.guest = true
+            pcall(BRX.ApplyCard, (BRMap.card or 0) + 1, tonumber(y), BRX.CARD + math.floor(BRMap.price or BRX.PRICE))
+        end
+        return
+    end
+    if cmd == "zonewhere" and isLocal then
+        local s, me = BRMap.safe, OX.LocalPS()
+        local pawn = OX.Valid(me) and OX.Prop(me, "PawnPrivate") or nil
+        local l = OX.Valid(pawn) and OX.Call(pawn, "K2_GetActorLocation") or nil
+        if not s or not l then Say("No zone circle right now.") return end
+        local d = math.sqrt((l.X - s.x) ^ 2 + (l.Y - s.y) ^ 2)
+        local h = Zone.hurt and Zone.hurt[OX.Addr(me)]
+        local msg = string.format("You are %.0f m %s the zone wall (circle %.0f m wide). Zone damage on you: %s%s", math.abs(s.r - d) / 100,
+            d > s.r and "OUTSIDE" or "inside", s.r / 50, h and ("ON, level " .. tostring(h.level)) or "off", Zone.off and " | zone is OFF" or "")
+        Say(msg); Log("zonewhere: " .. msg .. string.format(" | me %.0f,%.0f centre %.0f,%.0f r %.0f", l.X, l.Y, s.x, s.y, s.r))
+        return
+    end
     if cmd == "zone" and isLocal and OX.IsHost() then                                        -- 2026-12-18 owner: "an option to turn off the zone"
         local gs, w = OX.GetGameState(), OX.Lower(rest or "")
         if w == "off" then
@@ -4297,7 +4424,71 @@ local function OnCommand(text, sender, isLocal)
         for _, ps in ipairs(OX.PlayerStates(gs)) do if OX.PSName(ps) == sender then BRX.Kill(ps, false) return end end
         return
     end
+    -- 2026-12-20: !rtv (rock the vote), after Splitgate Reborn's LobbyHost /rtv (Splitgate-Architects/Splitgate-Mods, MIT).
+    -- Any player may type it; when 60% of the real players have, the match ends the way the host's !endmatch ends it.
+    -- (Reborn's vote then picks the next map from a playlist; OX goes back to the lobby and the host picks.)
+    if cmd == "rtv" or cmd == "rockthevote" then
+        local gs = OX.GetGameState()
+        if not OX.IsHost(gs) or not OX.InMatch(gs) then return end
+        if InPreGame() then Say("!rtv works once the match has started.") return end
+        RTV = (RTV and RTV.gs == OX.Addr(gs)) and RTV or { gs = OX.Addr(gs), who = {}, cool = 0 }
+        if os.clock() < RTV.cool then Say("!rtv is cooling down - try again in " .. math.ceil(RTV.cool - os.clock()) .. " s.") return end
+        local me = isLocal and OX.PSName(OX.LocalPS()) or sender
+        local humans = 0
+        for _, ps in ipairs(OX.PlayerStates(gs)) do if not OX.PSIsBot(ps) then humans = humans + 1 end end
+        local need = math.max(1, math.ceil(humans * 0.6))
+        local had = RTV.who[OX.Lower(me or "?")]
+        RTV.who[OX.Lower(me or "?")] = true
+        local n = 0
+        for _ in pairs(RTV.who) do n = n + 1 end
+        if had and n < need then Say(tostring(me) .. ", you already voted (" .. n .. "/" .. need .. ").") return end
+        Say(tostring(me) .. " wants to end this match - !rtv (" .. n .. "/" .. need .. ")")
+        if n >= need then
+            RTV.who, RTV.cool = {}, os.clock() + 60
+            Say("Vote passed - ending the match")
+            if not NextPhase() then Say("Couldn't end the match") end
+        end
+        return
+    end
     if not Commands[cmd] or not isLocal then return end
+
+    if cmd == "lock" or cmd == "unlock" then
+        Gate.locked = cmd == "lock"
+        Gate.seen = {}
+        if Gate.locked then
+            local _, ps = Context()
+            for _, p in ipairs(ps or {}) do Gate.seen[OX.Lower(p.name)] = true end
+            Say("Lobby LOCKED - new players are removed (trusted players can still join). !unlock to open it.")
+        else Say("Lobby UNLOCKED - anyone can join.") end
+        return
+    end
+    if cmd == "whitelist" then
+        local a = OX.Lower(OX.Trim(rest or ""))
+        if a == "on" or a == "off" then
+            Gate.wl = a == "on"
+            Say(Gate.wl and "Whitelist ON - only trusted players can join (!trust <name>)." or "Whitelist OFF.")
+        else
+            local n = {}
+            for k in pairs(Gate.trusted) do n[#n + 1] = k end
+            Say("Whitelist " .. (Gate.wl and "ON" or "OFF") .. " | trusted: " .. (#n > 0 and table.concat(n, ", ") or "nobody yet") .. " | !whitelist on|off, !trust / !untrust <name>")
+        end
+        return
+    end
+    if cmd == "trust" or cmd == "untrust" then
+        local n = OX.Lower(OX.Trim(rest or ""))
+        if n == "" then Say("Usage: !" .. cmd .. " <name>") return end
+        Gate.trusted[n] = (cmd == "trust") or nil
+        Gate.Save()
+        Say(cmd == "trust" and (n .. " is trusted (passes lock and whitelist)") or (n .. " is no longer trusted"))
+        return
+    end
+    if cmd == "limit" then
+        local v = tonumber(OX.Trim(rest or ""))
+        if not v then Say("Player limit: " .. ((Gate.limit or 0) > 0 and tostring(Gate.limit) or "off") .. " | !limit <number> or !limit 0 for off") return end
+        Gate.limit = math.max(0, math.floor(v))
+        Say(Gate.limit > 0 and ("Player limit " .. Gate.limit .. " - newest players over it are removed (trusted players are kept).") or "Player limit off.")
+        return
+    end
 
     if cmd == "banlist" then
         if #Bans == 0 then Say("Ban list is empty.") return end
@@ -4328,6 +4519,7 @@ local function OnCommand(text, sender, isLocal)
     if cmd == "help" then
         Say("Match: !start [force] !restart !endmatch !timeleft !time <set|add|remove> <m:ss> !zonelook <1-4> !zonespeed <fast|normal>")
         Say("!players !kick !ban !unban !banlist !addbot [n] !removebot [n] !shuffle !mute !unmute")
+        Say("Lobby: !lock !unlock !whitelist on|off !trust <name> !untrust <name> !limit <n> | anyone: !rtv (vote to end the match)")
         Say("!pause !unpause !spec <player> !unspec <player> !team <player> <number> !swap <player> <player> !kd [player] !use <item> !unstuck !kill [player] !effects")
         Say("Music: !play <song name or youtube link> !queue !skip | only for you: !play !mysong <name> !songs !stop !vol <0-100>")
         Say("Ranked: !top !rank !last | Pass: !pass !passtop !rewards | Perf: !perf !fps !perfbench")

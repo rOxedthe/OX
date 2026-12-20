@@ -1,5 +1,19 @@
 [
   {
+    "version": "0.3.21",
+    "date": "2026-12-20",
+    "title": "Zone fixes, Big Shield for everyone, smoother third person",
+    "items": [
+      "OX is in beta testing: expect bugs and crashes, and press Send log when something breaks. Join the OX Discord (discord.gg/u5ZtppYxDP) for updates and help.",
+      "Battle royale zone: the wall you see now matches where the zone hurts you (it was drawn up to 29% too small), and you can see the wall from inside the safe area too.",
+      "Battle royale zone: \"OUTSIDE THE ZONE\" shows on your screen when the zone starts hurting you. Type !zonewhere to see how far inside or outside you are.",
+      "Big Shield now reaches every player in a friend's match, not just some.",
+      "Fewer freezes for players in a friend's BR, and no more frame drops while other players' OX skins load mid-match.",
+      "New host commands: !lock / !unlock, !whitelist on|off, !trust / !untrust <name>, !limit <number>. Anyone can type !rtv to vote to end the match. Thanks to Splitgate Reborn for the ideas.",
+      "Send log now keeps the whole match in the log you send."
+    ]
+  },
+  {
     "version": "0.3.20",
     "date": "2026-12-20",
     "title": "Pick your third person shoulder, smoother BR and fixes from your logs",
