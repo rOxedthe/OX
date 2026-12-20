@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.3.22",
+    "date": "2026-12-20",
+    "title": "Big Shield fix for friends' matches",
+    "items": [
+      "OX is in beta testing: expect bugs and crashes, and press Send log when something breaks. Join the OX Discord (discord.gg/u5ZtppYxDP) for updates and help.",
+      "Big Shield: players in a friend's BR now really see their Big Shield (the host's message had the name written wrong).",
+      "Battle royale: in matches whose host doesn't run OX, your game stops searching for a zone wall that never comes (fewer freezes)."
+    ]
+  },
+  {
     "version": "0.3.21",
     "date": "2026-12-20",
     "title": "Zone fixes, Big Shield for everyone, smoother third person",

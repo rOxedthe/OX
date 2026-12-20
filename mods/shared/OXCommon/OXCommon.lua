@@ -722,7 +722,7 @@ local function DirectChatPoller(handler)
         if msg:sub(1, 1) == "/" then msg = "!" .. msg:sub(2) end
         if msg:find("The zone will close on this map", 1, true) then msg = "!oxzone ring" end      -- the host's wall is up
         do  -- 2026-12-20: the host's Big Shield card as a chat line (HostTools BRX.Share): "[OX] <name> carries N Big Shield ... #<y>"
-            local who, y = msg:match("^%[OX%] (.-) carries %d+ Big Shield.-#(%d+)$")
+            local who, y = msg:match("^(.-) carries %d+ Big Shield.-#(%d+)$")
             if who and y then msg = "!oxbig " .. y .. " " .. who end
         end
         if msg:sub(1, 1) == "!" then

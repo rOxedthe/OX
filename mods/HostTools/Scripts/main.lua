@@ -1702,13 +1702,16 @@ function BRX.GuestRing(comp)
     if idx ~= G.idx then G.idx = idx; if G.n >= #BRX.LOOKS then G.n = #BRX.LOOKS - 1; G.at = now + 2 end end       -- one more look each round
     if G.ring and not OX.Valid(G.ring) then G.ring, G.mark, G.r0, G.n, G.at, BRMap.safe, BRMap.nextRing, BRMap.event = nil, nil, nil, 0, now + 2, nil, nil, nil end
     -- 2026-12-17 (friends on 0.3.13 still saw a white wall): after the planned looks, keep looking every 15 s until the wall is here
+    -- 2026-12-20 (owner in a public BR: 8 looks of 45-146 ms, "0 sent by the host"): a host without OX never sends a wall.
+    -- Without the host's OX chat line: after 2 looks, one cheap look (newest 200) every 30 s.
+    local quiet = not BRMap.oxHost and G.n >= 2 and not G.ring
     if (idx >= 1 or BRMap.oxHost) and now >= G.at and (not G.ring or not G.mark and (G.more or 0) < 2 and G.n < #BRX.LOOKS) then
         G.n = G.n + 1
-        G.at = now + (BRX.LOOKS[G.n] or 15)
+        G.at = now + (quiet and 30 or (BRX.LOOKS[G.n] or 15))
         if G.ring then G.more = (G.more or 0) + 1 end
         -- 2026-12-20 (Dubl's log: 90 ms per look every round after the wall was found): with the wall known, only the event
         -- marker is missing, and the host spawns it last - the newest 200 are enough
-        local ring, rcomp, mark = BRX.FindWall(G.n % 2 == 0, G.ring and 200 or nil)
+        local ring, rcomp, mark = BRX.FindWall(G.n % 2 == 0 and not quiet, (G.ring or quiet) and 200 or nil)
         G.mark = mark or G.mark
         if ring and not G.ring then
             G.ring = ring
@@ -2901,7 +2904,7 @@ function BRX.Share(gs, ps)
     if bag.saidY ~= y and (y % 10 > 0 or y >= 10000 or bag.saidY) then
         bag.saidY = y
         local using = y >= 10000
-        Say(string.format("[OX] %s carries %d Big Shield%s #%d", OX.PSName(ps), y % 10, using and " (using one)" or "", y))
+        Say(string.format("%s carries %d Big Shield%s #%d", OX.PSName(ps), y % 10, using and " (using one)" or "", y))
     end
     if OX.Valid(old) then pcall(function() old:K2_DestroyActor() end) end
     if not BRMap.cardSaid then BRMap.cardSaid = true; Log("items: telling the others what they carry: ok") end
@@ -4318,6 +4321,8 @@ local function OnCommand(text, sender, isLocal)
     if cmd == "oxbig" then
         if isLocal or OX.IsHost() then return end
         local y, who = (rest or ""):match("^(%d+)%s+(.+)$")
+        -- 2026-12-20 (Plaiz's log: "!oxbig 322 [OX] Plaiz100VR"): Say already puts "[OX] " in front, so the name came with it
+        while who and who:find("^%[OX%]%s*") do who = who:gsub("^%[OX%]%s*", "", 1) end
         local me = OX.LocalPS()
         if y and OX.Valid(me) and OX.Lower(OX.Trim(who)) == OX.Lower(OX.PSName(me)) then
             if not BRMap.chatCard then BRMap.chatCard = true; Log("items: the host's card came by chat") end
