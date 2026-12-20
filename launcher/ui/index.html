@@ -175,6 +175,14 @@
         <div class="row-actions"><input type="range" id="tpFov" min="60" max="120" step="1" value="90" aria-label="Third person field of view"><span id="tpFovVal" class="muted" style="min-width:3ch;text-align:right">90</span></div>
       </div>
       <div class="row">
+        <div><div class="label">Third person camera shoulder</div><div class="muted small">Which shoulder the F6 camera sits over, and the key that swaps it in game (also <code>!tpside left</code> / <code>!tpside right</code> in chat). Applies from the next game start.</div></div>
+        <div class="row-actions"><select id="tpSide" aria-label="Camera shoulder"><option value="right">Right</option><option value="left">Left</option></select><input id="tpSideKey" maxlength="12" placeholder="N" spellcheck="false" style="width:7ch" aria-label="Swap key"><button class="btn" id="tpSideSave">Save</button></div>
+      </div>
+      <div class="row">
+        <div><div class="label">Third person camera dodges walls</div><div class="muted small">Pulls the F6 camera in when a wall is beside you. Off feels smoother around portals. Same as <code>!tpwall on</code> / <code>off</code>.</div></div>
+        <label class="switch"><input type="checkbox" id="tpWall"><span></span></label>
+      </div>
+      <div class="row">
         <div><div class="label">Game window name</div><div class="muted small">Shown in the taskbar and when you alt-tab.</div></div>
         <div class="row-actions"><input id="cuTitle" maxlength="60" placeholder="PortalWars2" spellcheck="false"><button class="btn" id="cuTitleSave">Save</button></div>
       </div>

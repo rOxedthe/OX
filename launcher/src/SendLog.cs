@@ -83,6 +83,14 @@ namespace OXLauncher
             return "?";
         }
 
+        // 2026-12-19: which OX mods build is installed, so a log shows when the launcher updated but the mods didn't
+        string ModsBuild(string mods)
+        {
+            string inst = ReadOr(Path.Combine(mods, @"shared\OXCommon\ox_version.txt"), "none");
+            string bund = ReadOr(Path.Combine(PayloadDir, "version.txt"), "none");
+            return inst + (inst == bund ? "" : " (launcher has " + bund + ")");
+        }
+
         void SendLog(object id, string note)
         {
             string mods = ModsDir;
@@ -94,7 +102,7 @@ namespace OXLauncher
                 try
                 {
                     var fi = new FileInfo(path);
-                    string head = "OX Launcher " + Version + " | log written " + fi.LastWriteTime.ToString("yyyy-MM-dd HH:mm:ss") +
+                    string head = "OX Launcher " + Version + " | mods " + ModsBuild(mods) + " | log written " + fi.LastWriteTime.ToString("yyyy-MM-dd HH:mm:ss") +
                                   " | sent " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " | game running: " +
                                   GameRunning() + "\n";
                     string text = Clean(head + Tail(path, LogTail) + CrashLines());

@@ -14,6 +14,8 @@
       !claim <name>         your squad claims a POI (one squad per POI)
       !claims               who claimed what         !unclaim      drop your claim
       !compinfo             rules summary
+      !tpban on|off         host: no third person (F6) for anyone this match (2026-12-20, owner: "3rd person ban
+                            should be there as an option in comp"); told to everyone's OXSkins as !oxtp off|on
 
     POI enforcement: for POI_PROTECT_SECONDS after the match starts, a player from another
     squad inside a claimed POI gets a warning, and is eliminated if still inside 10s later.
@@ -234,6 +236,16 @@ local function OnCommand(text, sender, isLocal)
     if not host then return end
 
     if cmd == "compinfo" then Say(INFO) return end
+    if cmd == "tpban" then
+        if not isLocal then return end
+        local v = OX.Lower(rest or "")
+        if v ~= "on" and v ~= "off" then Say("Third person ban is " .. (Comp.tpban and "ON" or "OFF") .. " - !tpban on / !tpban off") return end
+        Comp.tpban = (v == "on")
+        Comp.tpSaidAt = os.clock()
+        pcall(OX.SayRaw, Comp.tpban and "!oxtp off" or "!oxtp on")
+        Say(Comp.tpban and "Third person (F6) is OFF for everyone this match." or "Third person (F6) is allowed again.")
+        return
+    end
     if cmd == "comp" then
         if not isLocal then return end
         if not inMatch then Say("Use !comp in the match's pre-game area (chat doesn't show in the lobby).") return end
@@ -343,6 +355,11 @@ OX.GameLoop(1000, function()
         local addr = OX.Addr(gs)
         if addr ~= Comp.matchAddr then ResetMatch(addr) end
         if not OX.IsHost(gs) then return end
+        -- third person ban: said again every 2 minutes so late joiners get it too
+        if Comp.tpban and os.clock() - (Comp.tpSaidAt or 0) > 120 then
+            Comp.tpSaidAt = os.clock()
+            pcall(OX.SayRaw, "!oxtp off")
+        end
         -- match start = BR sequence moved past the pre-game
         if not Comp.startedAt then
             local cls = StaticFindObject("/Script/PortalWarsHangman.PortalWarsHangmanSequenceComponent")

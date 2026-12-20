@@ -1559,7 +1559,14 @@ function BRX.FindWall(all)
         local ok, l2 = pcall(FindAllOf, "StaticMeshActor"); list = ok and l2 or nil
     end
     list = list or {}
-    for _, a in ipairs(list) do
+    -- 2026-12-20 (Kup's 0.3.19 BR logs as a guest: 11392 actors checked in 120-280 ms, up to 8 looks a match = the BR stutter):
+    -- what the host sends is spawned after the map loads, so it sits at the END of the engine's actor list. Look at the last
+    -- 1500 only (newest first); the whole list at most once per match, as a fallback.
+    local first, total = 1, #list
+    local whole = all and BRMap.wallWhole ~= BRMap.world
+    if whole then BRMap.wallWhole = BRMap.world elseif total > 1500 then first = total - 1499 end
+    for i = total, first, -1 do
+        local a = list[i]
         if OX.Valid(a) and (all or tonumber(OX.Prop(a, "Role")) ~= 0) then                -- 0 = part of the map, not sent by the host
             local c = OX.Prop(a, "StaticMeshComponent")
             local m = OX.Valid(c) and OX.Prop(c, "StaticMesh") or nil
@@ -1576,8 +1583,8 @@ function BRX.FindWall(all)
         end
     end
     BRMap.wallSaid = (BRMap.wallSaid or 0) + 1
-    if BRMap.wallSaid <= 6 then Log(string.format("zone: wall look checked %d actors (%s) in %.0f ms, found wall %s, events %s",
-        #list, all and "all" or "sent only", (os.clock() - t0) * 1000, tostring(ring ~= nil), tostring(mark ~= nil))) end
+    if BRMap.wallSaid <= 6 then Log(string.format("zone: wall look checked %d of %d actors (%s) in %.0f ms, found wall %s, events %s",
+        total - first + 1, total, whole and "all" or (all and "newest" or "sent only"), (os.clock() - t0) * 1000, tostring(ring ~= nil), tostring(mark ~= nil))) end
     return ring, rcomp, mark
 end
 -- 2026-12-18 (friends saw no wall; the host's damage ran): what of the host's world is here? Counts the map's own StaticMeshActors
@@ -3862,9 +3869,227 @@ end)
 -- right. "!swportal off" takes them away. A test: it logs every step so the next build knows which parts work.
 SW.BIG = "/MOD_Hangman/GiantPortals/BP_Hangman_BigPortal.BP_Hangman_BigPortal_C"
 SW.pair = SW.pair or {}
+-- 2026-12-20 (owner: "the portal is just a 3D thing and it isn't a portal"): BP_Hangman_BigPortal is only the frame, the
+-- lights and a pre-drawn see-through picture (TC_* cube textures); the old map's zone portals did the teleporting and that
+-- map is gone. So the host does it: 30 times a second each player is checked against both rings; whoever passes through
+-- one comes out of the other at the matching spot, facing out, with their speed turned the same way. 1 s cooldown.
+SW.walk = SW.walk or { prev = {}, cool = {} }
+local function V3(x, y, z) return { X = x, Y = y, Z = z } end
+local function Dot(a, b) return a.X * b.X + a.Y * b.Y + a.Z * b.Z end
+function SW.RingOf(a)
+    local ring = nil
+    pcall(function() ring = a.SM_Hangman_GiantPortal_FXring end)
+    local c = nil
+    pcall(function() local l = (OX.Valid(ring) and ring or a.RootComponent):K2_GetComponentLocation(); c = V3(l.X, l.Y, l.Z) end)
+    if not c then return nil end
+    local f, r = nil, nil
+    pcall(function() local v = a:GetActorForwardVector(); f = V3(v.X, v.Y, 0) end)
+    pcall(function() local v = a:GetActorRightVector(); r = V3(v.X, v.Y, 0) end)
+    if not f or not r then return nil end
+    -- which flat axis is the ring's thin side (its normal): from the ring's own size, once
+    local nrm, rad = f, 4000
+    pcall(function()
+        local mn, mx = {}, {}
+        ring:GetLocalBounds(mn, mx)
+        if mx.X and mn.X then
+            local ex, ey, ez = (mx.X - mn.X) / 2, (mx.Y - mn.Y) / 2, (mx.Z - mn.Z) / 2
+            local sc = a:GetActorScale3D()
+            if ex <= ey then nrm = f; rad = math.min(ey * sc.Y, ez * sc.Z) else nrm = r; rad = math.min(ex * sc.X, ez * sc.Z) end
+            rad = rad * 0.92
+        end
+    end)
+    local l = math.sqrt(nrm.X ^ 2 + nrm.Y ^ 2); nrm = V3(nrm.X / l, nrm.Y / l, 0)
+    return { c = c, n = nrm, s = V3(-nrm.Y, nrm.X, 0), rad = rad, yaw = math.deg(math.atan(nrm.Y / (nrm.X ~= 0 and nrm.X or 1e-9))) + (nrm.X < 0 and 180 or 0) }
+end
+function SW.WalkStart()
+    SW.walk.rings = {}
+    for i, a in ipairs(SW.pair) do SW.walk.rings[i] = SW.RingOf(a) end
+    local A, B = SW.walk.rings[1], SW.walk.rings[2]
+    if not A or not B then Log("swportal walk: can't read the rings") SW.walk.on = false return end
+    SW.walk.on, SW.walk.prev, SW.walk.cool = true, {}, {}
+    Log(string.format("swportal walk: on - ring 1 at %.0f %.0f %.0f facing %.0f, ring 2 at %.0f %.0f %.0f facing %.0f, radius %.0f cm",
+        A.c.X, A.c.Y, A.c.Z, A.yaw, B.c.X, B.c.Y, B.c.Z, B.yaw, math.min(A.rad, B.rad)))
+end
+function SW.Through(pawn, A, B, f, sd, up)
+    local fo = -f + (f > 0 and -90 or 90)                         -- the other side of B, 90 cm out
+    local to = V3(B.c.X + B.n.X * fo - B.s.X * sd, B.c.Y + B.n.Y * fo - B.s.Y * sd, B.c.Z + up)
+    local turn = B.yaw - A.yaw + 180
+    local rad = math.rad(turn)
+    local cs, sn = math.cos(rad), math.sin(rad)
+    local vel = nil
+    pcall(function() local v = pawn:GetVelocity(); vel = V3(v.X * cs - v.Y * sn, v.X * sn + v.Y * cs, v.Z) end)
+    pawn:K2_SetActorLocation(to, false, {}, true)
+    pcall(function() if vel then pawn.CharacterMovement.Velocity = vel end end)
+    local pc = nil
+    pcall(function() pc = pawn.Controller end)
+    if OX.Valid(pc) then
+        pcall(function()
+            local cr = pc:GetControlRotation()
+            local nr = { Pitch = cr.Pitch, Yaw = cr.Yaw + turn, Roll = 0 }
+            pc:SetControlRotation(nr)
+            pcall(function() pc:ClientSetRotation(nr, false) end)
+        end)
+    end
+    return to
+end
+OX.GameLoop(33, function()
+    if not SW.walk.on then return end
+    local A, B = SW.walk.rings and SW.walk.rings[1], SW.walk.rings and SW.walk.rings[2]
+    if not A or not B or not OX.Valid(SW.pair[1]) or not OX.Valid(SW.pair[2]) then SW.walk.on = false return end
+    local now = os.clock()
+    for _, ps in ipairs(OX.PlayerStates()) do
+        local pawn = OX.Prop(ps, "PawnPrivate")
+        if OX.Valid(pawn) and not OX.Bool(OX.Prop(pawn, "bTearOff")) then
+            local key = OX.Addr(pawn)
+            local okl, l = pcall(function() return pawn:K2_GetActorLocation() end)
+            if okl and l then
+                local pos = V3(l.X, l.Y, l.Z)
+                for i, R in ipairs({ A, B }) do
+                    local v = V3(pos.X - R.c.X, pos.Y - R.c.Y, pos.Z - R.c.Z)
+                    local f, sd, up = Dot(v, R.n), Dot(v, R.s), v.Z
+                    local pk = key .. ":" .. i
+                    local was = SW.walk.prev[pk]
+                    SW.walk.prev[pk] = f
+                    if was and (was > 0) ~= (f > 0) and math.abs(was - f) < 400 and math.sqrt(sd * sd + up * up) < R.rad
+                        and now >= (SW.walk.cool[key] or 0) then
+                        local okt, to = pcall(SW.Through, pawn, R, (i == 1) and B or A, f, sd, up)
+                        SW.walk.cool[key] = now + 1.0
+                        SW.walk.prev = {}
+                        SW.walk.n = (SW.walk.n or 0) + 1
+                        if SW.walk.n <= 20 then
+                            Log(string.format("swportal walk: %s went through ring %d%s", OX.PSName(ps), i, okt and string.format(" -> %.0f %.0f %.0f", to.X, to.Y, to.Z) or (" FAILED: " .. tostring(to))))
+                        end
+                        break
+                    end
+                end
+            end
+        end
+    end
+end)
 function SW.PortalsOff()
+    SW.walk.on = false
     for _, a in ipairs(SW.pair) do pcall(function() a:K2_DestroyActor() end) end
     SW.pair = {}
+end
+-- 2026-12-19 (owner's first try: bus "size ?" and nothing seen; portals spawned with bIsActive empty): write what a spawned
+-- actor is made of (every component: class, model asset, visible/hidden, where) and, once per class, the functions it has
+-- whose names hint at opening / switching on. One-off per command, never polled.
+SW.FnSaid = SW.FnSaid or {}
+function SW.Dump(a, tag)
+    if not OX.Valid(a) then return end
+    pcall(function()
+        local l = a:K2_GetActorLocation()
+        Log(string.format("%s: actor %s at %.0f %.0f %.0f hidden=%s", tag, OX.ClassName(a), l.X, l.Y, l.Z, SW.V(OX.Prop(a, "bHidden"))))
+    end)
+    local acls = StaticFindObject("/Script/Engine.ActorComponent")
+    local comps = {}
+    pcall(function() comps = a:K2_GetComponentsByClass(acls) end)
+    local n = 0
+    local list = {}
+    if type(comps) == "table" then
+        for _, c in ipairs(comps) do                                                -- UE4SS hands a returned array back as a Lua table
+            if not OX.Valid(c) then pcall(function() c = c:get() end) end           -- entries can still be wrapped (18:24 run: 14 entries, none printed)
+            list[#list + 1] = c
+        end
+    else
+        pcall(function() comps:ForEach(function(_, e) list[#list + 1] = e:get() end) end)
+    end
+    Log(tag .. ": component list is a " .. type(comps) .. " with " .. #list .. " entr" .. (#list == 1 and "y" or "ies"))
+    pcall(function()
+        for _, c in ipairs(list) do
+            n = n + 1
+            if n > 40 then break end
+            if not OX.Valid(c) then goto nextc end
+            local asset = ""
+            pcall(function() local m = c.StaticMesh; if OX.Valid(m) then asset = " mesh=" .. m:GetFullName() end end)
+            pcall(function() local m = c.SkeletalMesh or c.SkinnedAsset; if OX.Valid(m) then asset = asset .. " skel=" .. m:GetFullName() end end)
+            local where = ""
+            pcall(function() local w = c:K2_GetComponentLocation(); where = string.format(" at %.0f %.0f %.0f", w.X, w.Y, w.Z) end)
+            Log(string.format("%s:   %s %s visible=%s hiddenInGame=%s%s%s", tag, OX.ClassName(c), OX.Str(c:GetFName()),
+                SW.V(OX.Prop(c, "bVisible")), SW.V(OX.Prop(c, "bHiddenInGame")), asset, where))
+            ::nextc::
+        end
+    end)
+    Log(tag .. ": " .. n .. " component(s)")
+    local cls = nil
+    pcall(function() cls = a:GetClass() end)
+    local key = OX.Valid(cls) and OX.ClassName(a) or nil
+    if not key or SW.FnSaid[key] then return end
+    SW.FnSaid[key] = true
+    local names, guard = {}, 0
+    while OX.Valid(cls) and guard < 12 do
+        guard = guard + 1
+        pcall(function()
+            cls:ForEachFunction(function(fn)
+                local nm = OX.Str(fn:GetFName())
+                local low = OX.Lower(nm)
+                if low:find("open") or low:find("activ") or low:find("gate") or low:find("enable") or low:find("portal") or low:find("start") or low:find("visib") then
+                    names[#names + 1] = nm
+                end
+            end)
+        end)
+        local sup = nil
+        pcall(function() sup = cls:GetSuperStruct() end)
+        cls = sup
+    end
+    Log(tag .. ": functions of " .. key .. " and its parents: " .. (#names > 0 and table.concat(names, ", ") or "(none found)"))
+end
+-- 2026-12-19 (first !swportal: spawned, linked, never opened). The giant portal class has PortalOpen,
+-- "On Zone Portal Gate Opened" and UpdatePortalWithDestination. Write what each takes; call the ones that take
+-- nothing (a call with missing inputs is not risked), gate event first, then PortalOpen.
+SW.OPEN_FNS = { "UpdatePortalWithDestination", "On Zone Portal Gate Opened", "PortalOpen" }
+function SW.OpenPortal(a, i)
+    if not OX.Valid(a) then return end
+    local cls = nil
+    pcall(function() cls = a:GetClass() end)
+    if not OX.Valid(cls) then return end
+    local found = {}
+    pcall(function()
+        cls:ForEachFunction(function(fn)
+            local nm = OX.Str(fn:GetFName())
+            for _, want in ipairs(SW.OPEN_FNS) do
+                if nm == want then
+                    -- 18:24 run: a Blueprint function lists its own working values (CallFunc_*, Temp_*, K2Node_*) next to
+                    -- its inputs, so PortalOpen looked like it needed 16 inputs. Only real inputs count now.
+                    local params = {}
+                    pcall(function()
+                        fn:ForEachProperty(function(pr)
+                            local pn = OX.Str(pr:GetFName())
+                            local isParm = nil
+                            pcall(function() isParm = pr:HasAnyPropertyFlags(0x80) end)        -- CPF_Parm
+                            if isParm == nil then
+                                isParm = not (pn:find("^CallFunc_") or pn:find("^Temp_") or pn:find("^K2Node_") or pn:find("^Local"))
+                            end
+                            if isParm then
+                                local cn = "?"
+                                pcall(function() cn = OX.Str(pr:GetClass():GetFName()) end)
+                                params[#params + 1] = pn .. ":" .. cn
+                            end
+                        end)
+                    end)
+                    found[want] = params
+                end
+            end
+        end)
+    end)
+    for _, want in ipairs(SW.OPEN_FNS) do
+        local params = found[want]
+        if not params then
+            Log("swportal " .. i .. ": " .. want .. " not on this class")
+        elseif want == "On Zone Portal Gate Opened" and #params == 3 then
+            local ok, e = pcall(function()
+                local gps = StaticFindObject("/Script/Engine.Default__GameplayStatics")
+                local t = gps:GetTimeSeconds(a)
+                a[want](a, a.Portal, t, t + 2.0)
+            end)
+            Log("swportal " .. i .. ": called " .. want .. " (its portal, now, now+2 s) -> " .. (ok and "ok" or ("failed: " .. tostring(e))))
+        elseif #params > 0 then
+            Log("swportal " .. i .. ": " .. want .. " takes " .. table.concat(params, ", ") .. " - not called")
+        else
+            local ok, e = pcall(function() a[want](a) end)
+            Log("swportal " .. i .. ": called " .. want .. " -> " .. (ok and "ok" or ("failed: " .. tostring(e))))
+        end
+    end
 end
 function SW.PortalTest()
     SW.PortalsOff()
@@ -3909,6 +4134,9 @@ function SW.PortalTest()
         pcall(function() local o, e = {}, {}; a:GetActorBounds(false, o, e); ext = SW.V(e) end)
         Log("swportal: portal " .. i .. " " .. table.concat(bits, " ") .. " size " .. ext)
     end
+    for i, a in ipairs(SW.pair) do pcall(SW.Dump, a, "swportal " .. i) end
+    for i, a in ipairs(SW.pair) do pcall(SW.OpenPortal, a, i) end
+    pcall(SW.WalkStart)
     OX.Later(3000, function()
         for i, a in ipairs(SW.pair) do
             if OX.Valid(a) then Log("swportal: 3 s later portal " .. i .. " active=" .. SW.V(OX.Prop(a, "bIsActive")) .. " Portal=" .. SW.V(OX.Prop(a, "Portal"))) end
@@ -3945,6 +4173,7 @@ function SW.BusTest()
     local ext = "?"
     pcall(function() local o, e = {}, {}; a:GetActorBounds(false, o, e); ext = SW.V(e) end)
     Log("swbus: bus spawned, size " .. ext .. " flying " .. len .. " units in " .. secs .. " s")
+    pcall(SW.Dump, a, "swbus")
     local t0 = os.clock()
     local function step()
         if not OX.Valid(SW.bus) or SW.bus ~= a then return end
@@ -3999,6 +4228,33 @@ local function OnCommand(text, sender, isLocal)
         if OX.Lower(rest or "") == "off" then SW.BusOff(); Say("bus removed") return end
         local ok, msg = pcall(SW.BusTest)
         Say(ok and tostring(msg) or ("swbus failed: " .. tostring(msg)))
+        return
+    end
+    -- 2026-12-20 (owner: "the portal is just a 3D thing, it isn't a portal" - BP_Hangman_BigPortal is only the frame and
+    -- the see-through surface): one-off scan (typed, never polled) of the real portals and level portals in the map, to find
+    -- the classes that actually teleport.
+    if cmd == "swscan" and isLocal then
+        local n = 0
+        for _, cn in ipairs({ "GF1047LevelPortal", "GF1047Portal", "GF1047PortalWall" }) do
+            local all = {}
+            pcall(function() all = FindAllOf(cn) or {} end)
+            Log("swscan: " .. #all .. " x " .. cn)
+            for i, a in ipairs(all) do
+                if i > 12 then break end
+                if OX.Valid(a) then
+                    n = n + 1
+                    local cls, full, sc, lk, tgt, pc = "?", "?", "?", "?", "?", "?"
+                    pcall(function() cls = a:GetClass():GetFullName() end)
+                    pcall(function() full = a:GetFullName() end)
+                    pcall(function() local v = a:GetActorScale3D(); sc = string.format("%.2f %.2f %.2f", v.X, v.Y, v.Z) end)
+                    pcall(function() local v = a.LinkedPortal; lk = OX.Valid(v) and v:GetFullName() or "none" end)
+                    pcall(function() tgt = tostring(a.TargetPortal) end)
+                    pcall(function() local v = a.PortalClass; pc = OX.Valid(v) and v:GetFullName() or "none" end)
+                    Log(string.format("swscan:   %s | class %s | scale %s | linked %s | target %s | portal class %s", full, cls, sc, lk, tgt, pc))
+                end
+            end
+        end
+        Say("scan written to the log (" .. n .. " actors)")
         return
     end
     if cmd == "swportal" and isLocal then

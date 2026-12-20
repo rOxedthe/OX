@@ -278,7 +278,7 @@ end
 -- Key: B (or drop slam.now). Settings: OXFactions\abilities.txt (re-read every use, no restart).
 local AB = { slam_key = "B", slam_radius = 600, slam_damage = 60, slam_hop = 950, slam_down = 3200,
              slam_knock = 650, slam_cooldown = 10, slam_friendly = 0,
-             rush_key = "Z", rush_time = 6, rush_cooldown = 20, rush_speed = 1.6, rush_accel = 2.2,
+             rush_key = "Z", rush_screen_effect = 0, rush_time = 6, rush_cooldown = 20, rush_speed = 1.6, rush_accel = 2.2,
              rush_thruster = 2.5, rush_jump = 1.25, rush_reload = 1.5, rush_regen_delay = 0.5, abilities_pregame = 0,
              wall_key = "Q", wall_style = "smart", smart_scale = 1, smart_zscale = 2.4, smart_material = "/Game/VFX/Materials/MasterMaterials/M_Sabrask_Energy_Wall_Broken", smart_yaw = 0, smart_z = 0, wall_actor = "/Game/Creative/Asset_Library/SSL/Walls/Blueprints/BP_SMSSLCreativeWallA4x4", wall_mesh = "/Engine/BasicShapes/Cube", wall_mesh_size = 100, wall_material = "",
              wall_width = 450, wall_height = 300, wall_thick = 25, wall_distance = 250, wall_feet = 90,
@@ -426,7 +426,8 @@ local Caster = nil      -- { name, pawn, pc } while the host runs an ability for
 local function MyPawn()
     if Caster then return Caster.pawn, Caster.pc end
     local pcs = { OX.LocalPC() }
-    pcall(function() table.insert(pcs, FindFirstOf("PlayerController")) end)
+    -- 2026-12-20: FindFirstOf walks objects; only when the cheap local controller lookup found nothing
+    if not OX.Valid(pcs[1]) then pcall(function() table.insert(pcs, FindFirstOf("PlayerController")) end) end
     for _, pc in ipairs(pcs) do
         if OX.Valid(pc) then
             local p = OX.Prop(pc, "Pawn")
@@ -986,7 +987,10 @@ local function AdrenalineRush()
     if lib and tag then
         pcall(function() lib:AddGameplayCueOnActor(me, { TagName = FName(tag) }, { Instigator = me, EffectCauser = me }) end)
     end
-    local cls = LoadClass(RUSH_CAM)
+    -- 2026-12-20 (kup's logs: the game crashed 11 ms after "rush: go" twice, 12-19 07:02 and 23:44, same crash site both
+    -- times, an engine call reading address -1 through UE4SS): the Aeros screen effect is a camera modifier the game runs
+    -- every frame, and here it runs outside the ability it belongs to. Off unless rush_screen_effect = 1 in the settings.
+    local cls = (AB.rush_screen_effect == 1) and LoadClass(RUSH_CAM) or nil
     local pcm = OX.Prop(pc, "PlayerCameraManager")
     if cls and OX.Valid(pcm) then
         pcall(function() r.cam = pcm:AddNewCameraModifier(cls) end)
@@ -3737,10 +3741,20 @@ OX.GameLoop(2000, function()
     if OX.InMatch() or MyPawn() then return end
     -- 2026-12-19 (kup's logs: 29-30 ms here every 2 s in menus): the search below walked every object whatever screen was up.
     -- Ask the game's screen manager first whether the Change Loadout screen is open (one cheap call); search only then.
-    if not RP.LoadoutOpen() then return end
+    if not RP.LoadoutOpen() then RP.fdList = nil return end
+    -- 2026-12-20 (Kup's 0.3.19 logs: 13-15 ms here every 2 s for minutes in menus): the screen manager keeps the loadout
+    -- screen listed, so this widget search ran every 2 s. Search once per opening (and at most every 20 s), reuse the list.
+    local fresh = RP.fdList and #RP.fdList > 0
+    if fresh then for _, fd in ipairs(RP.fdList) do if not OX.Valid(fd) then fresh = false break end end end
+    if not fresh then
+        if os.clock() < (RP.fdAt or 0) then return end
+        RP.fdAt = os.clock() + 20
+        RP.fdList = {}
+        pcall(function() for _, fd in ipairs(FindAllOf("WBP_Loadout_FactionDescription_C") or {}) do table.insert(RP.fdList, fd) end end)
+    end
     local any = false
     pcall(function()
-        for _, fd in ipairs(FindAllOf("WBP_Loadout_FactionDescription_C") or {}) do
+        for _, fd in ipairs(RP.fdList) do
             if OX.Valid(fd) and not OX.IsCDO(fd) then
                 -- only while its screen is actually up
                 local p = OX.Call(fd, "GetParent")
@@ -3926,6 +3940,12 @@ OX.GameLoop(200, function()
         if bd and RA.dropWorld ~= bd then RA.dropWorld = bd; RA.fails, RA.installs, RA.next = 0, 0, os.clock() + 8 end
         if os.clock() < RA.next then return end
         if not MyPawn() then RA.next = os.clock() + 2 return end
+        -- 2026-12-20 (Kup's 0.3.19 logs: 52 tries of 68-190 ms, always "no equipment slot", 2 per match): a map whose HUD
+        -- had no slot twice won't grow one next match either. Remember it per map for this game session.
+        local mapKey = ""
+        pcall(function() mapKey = OX.GetGameState():GetFullName():match("%s(/[^%.]+)") or "" end)
+        RA.noSlotMap = RA.noSlotMap or {}
+        if mapKey ~= "" and RA.noSlotMap[mapKey] then RA.next = os.clock() + 1e9 return end
         -- 2026-12-09 STUTTER: Install() scans three widget classes (20-30 ms). Every 10 s with no equipment slot
         -- (Training Grounds) that was a hitch every 10 s. Back off: 10, 20, 40 ... up to 5 min, reset per match.
         RA.fails = RA.fails or 0
@@ -3938,7 +3958,10 @@ OX.GameLoop(200, function()
         -- 2026-12-10: modes with no equipment slot never get one; 2 misses -> stop trying until the next match
         -- (each try is a 20-50 ms hitch). RA.next resets to 0 when the match ends.
         -- 2026-12-12: the give-up never fired - Install's message is "no equipment slot in this HUD", not "slot not found"
-        if not ok and RA.fails >= 2 and (tostring(why):find("slot not found", 1, true) or tostring(why):find("no equipment slot", 1, true)) then RA.next = os.clock() + 1e9 end
+        if not ok and RA.fails >= 2 and (tostring(why):find("slot not found", 1, true) or tostring(why):find("no equipment slot", 1, true)) then
+            RA.next = os.clock() + 1e9
+            if mapKey ~= "" and not RA.noSlotMap[mapKey] then RA.noSlotMap[mapKey] = true; Log("realability: no Q slot on " .. mapKey .. " - not searching there again this session") end
+        end
         -- 2026-12-11 BR test: the tile was placed, vanished, and was searched for again about once a minute
         -- (35-60 ms each). After 5 searches in one match, stop until the next menu.
         if RA.installs >= 5 then RA.next = os.clock() + 1e9 end

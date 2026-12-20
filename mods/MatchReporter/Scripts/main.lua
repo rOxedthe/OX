@@ -254,6 +254,7 @@ local M = nil   -- current match record (forward-declared for Snapshot)
 -- useCache: per-player stats come from M.statCache (refreshed a few players per tick)
 -- instead of reading all 24 in one frame. The end-of-match snapshot always reads fresh.
 local SnapProfAt = -100
+SnapProfAt2 = -100
 local function Snapshot(gs, useCache)
     local t0 = os.clock()
     -- PERF (2026-11-30): scores + placements cost 11-19 ms (TMap walks). A backup snapshot
@@ -313,12 +314,19 @@ local function Snapshot(gs, useCache)
             score = pscores[name], stats = stats,
         })
     end
+    local t3 = os.clock()
     local map = (M and M.cMap) or MapName(gs)
     if M and map ~= "" then M.cMap = map end
+    local isHost, isBR = OX.IsHost(gs), IsBR(world, map)
+    -- 2026-12-20 (Kup's 0.3.19 logs: snapshot 9-21 ms, scores+placements under 8): name the rest too, once a minute at most
+    if useCache and (os.clock() - t0) > 0.008 and os.clock() - (SnapProfAt2 or -100) > 60 then
+        SnapProfAt2 = os.clock()
+        Log(string.format("snapshot parts: scores+places %.1f ms, %d players %.1f ms, map/host %.1f ms", (t2 - t0) * 1000, #players, (t3 - t2) * 1000, (os.clock() - t3) * 1000))
+    end
     local lastAlive = {}
     if M and M.team_last_alive then for t, v in pairs(M.team_last_alive) do lastAlive[t] = v end end
     return {
-        map = map, world = world, br = IsBR(world, map), zbr = M ~= nil and M.zbr == true, experience = tag, match_state = ms, host = OX.IsHost(gs),
+        map = map, world = world, br = isBR, zbr = M ~= nil and M.zbr == true, experience = tag, match_state = ms, host = isHost,
         players = players, team_scores = teams, player_scores = pscores,
         place_by_team = placeTeam, place_by_player = placePlayer, team_last_alive = lastAlive,
     }
@@ -1245,7 +1253,8 @@ local function Tick()
         end
         local tS = os.clock()
         -- backup snapshot every 30 s (was 10 s: 11-16 ms each, log 04:16-04:19); match end reads fresh
-        if M.snapshot == nil or M.ticks % 15 == 0 then M.snapshot = Snapshot(gs, true) end
+        -- 2026-12-20: every 60 s (was 30 s); it is only the fallback when a match ends without its normal end
+        if M.snapshot == nil or M.ticks % 30 == 0 then M.snapshot = Snapshot(gs, true) end
         local tL = os.clock()
         local okl, errl = pcall(LiveTick, gs)
         local tE = os.clock()
@@ -1713,6 +1722,38 @@ local function UpdateNewsCardWidgets()
     local changed = 0
     for _, c in ipairs(cards) do
         Log("LB: card widget " .. c.class)
+        -- 2026-12-19 (owner: "the discord link inside splitgate doesn't work"): the card still opens the game's own link.
+        -- Once per game: write every setting on the card that looks like a link, so the OX invite can go there.
+        if not LB_CARD_SAID then
+            LB_CARD_SAID = true
+            pcall(function()
+                local cls, guard, out = c.obj:GetClass(), 0, {}
+                while OX.Valid(cls) and guard < 8 do
+                    guard = guard + 1
+                    pcall(function()
+                        cls:ForEachProperty(function(pr)
+                            local pn = OX.Str(pr:GetFName())
+                            local low = OX.Lower(pn)
+                            if low:find("url") or low:find("link") or low:find("data") or low:find("entry") or low:find("news")
+                                or low:find("item") or low:find("action") or low:find("button") or low:find("click") then
+                                local v = "?"
+                                pcall(function()
+                                    local x = c.obj[pn]
+                                    if type(x) == "userdata" and x.ToString then v = x:ToString()
+                                    elseif OX.Valid(x) then v = OX.ClassName(x) .. " " .. x:GetFullName()
+                                    else v = tostring(x) end
+                                end)
+                                out[#out + 1] = pn .. "=" .. string.sub(tostring(v), 1, 120)
+                            end
+                        end)
+                    end)
+                    local sup = nil
+                    pcall(function() sup = cls:GetSuperStruct() end)
+                    cls = sup
+                end
+                Log("LB: card settings: " .. (#out > 0 and table.concat(out, " | ") or "(none matched)"))
+            end)
+        end
         local titledHere = false
         local passHere = false
         WalkWidgets(c.obj, function(w, depth)

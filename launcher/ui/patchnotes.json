@@ -1,5 +1,21 @@
 [
   {
+    "version": "0.3.20",
+    "date": "2026-12-20",
+    "title": "Pick your third person shoulder, smoother BR and fixes from your logs",
+    "items": [
+      "OX is in beta testing: expect bugs and crashes, and press Send log when something breaks. Join the OX Discord (discord.gg/u5ZtppYxDP) for updates and help.",
+      "Third person (F6): choose the left or right shoulder in Customize > Look, or type !tpside left / !tpside right. Press N in game to swap sides (you can change the key in the same place).",
+      "Third person: no more rubber banding or shaking next to portals. The camera's wall dodging is now off by default; switch it back on in Customize > Look or with !tpwall on.",
+      "Third person: zooming in now zooms the camera too, far away portals land on your crosshair, and your character no longer jerks while you aim.",
+      "Hosts: !tpban on turns third person off for everyone in a competitive match.",
+      "Battle royale: removed a 120-360 ms freeze that hit players who weren't hosting, up to 8 times a match.",
+      "Factions: removed a freeze every 2 seconds in menus, and two freezes per match on maps without a Q ability slot.",
+      "Fixed a crash when Aeros used Adrenaline Rush.",
+      "Send log now also tells us which mods version you have installed."
+    ]
+  },
+  {
     "version": "0.3.19",
     "date": "2026-12-19",
     "title": "Discord status, smarter third person camera and smoother menus",

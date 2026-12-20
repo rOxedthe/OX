@@ -966,6 +966,19 @@ end
 function BAKE.Key(name, s)
     return string.format("%s|%s|%s|%s|%s|%s", name, s.offset[1], s.offset[2], s.offset[3], s.scale, tostring(s.winding))
 end
+-- 2026-12-19 (owner: "fix the valk skin asap", spawns froze 213-342 ms): the marker used to stay from the first piece until
+-- 20 s after the last one, so quitting the game from the menu while pieces were still being made counted as a crash.
+-- It read 2 on 12-17 11:46 and real models stayed off ever since: the Valk was rebuilt from 77 text files on every
+-- spawn. Now the marker only covers the two engine calls that could really crash (self-test, each piece's build)
+-- and is removed the moment each returns.
+function BAKE.Risky(fn)
+    local f = io.open(BAKE.marker, "w")
+    if f then f:write(tostring((BAKE.tries or 0) + 1)); f:close() end
+    local a, b = fn()
+    os.remove(BAKE.marker)
+    BAKE.tries = 0
+    return a, b
+end
 function BAKE.Stop(why)
     BAKE.off, BAKE.job, BAKE.q = why, nil, {}
     os.remove(BAKE.marker)
@@ -1100,7 +1113,7 @@ function BAKE.Finish(j)
         return "the count is off"
     end
     local tb = os.clock()
-    sm:BuildFromStaticMeshDescriptions({ d }, false, true)      -- the last one MUST be true: the shipped game only has the fast build
+    BAKE.Risky(function() sm:BuildFromStaticMeshDescriptions({ d }, false, true) end)   -- the last one MUST be true: the shipped game only has the fast build
     tb = os.clock() - tb
     -- 2026-12-18 (Dubl's menu log: 74-87 ms frames at this loop): one engine call per piece, can't be split. Say which piece
     -- and how big, to see if cutting big pieces into smaller ones is worth it.
@@ -1122,16 +1135,13 @@ function BAKE.Tick(budget)
             Log(string.format("models: %d pieces are real models now (%.0f s in the background, longest step %.0f ms)", BAKE.n, os.clock() - BAKE.t0, (BAKE.worst or 0) * 1000))
             BAKE.t0 = nil
         end
-        if BAKE.proven and BAKE.at and os.clock() - BAKE.at > 20 then BAKE.at = nil; os.remove(BAKE.marker) end
         return
     end
     local t = os.clock()
     local ok, err = pcall(function()
         if not BAKE.proven then
             if not BAKE.List() then return end                  -- too early, no player yet
-            local f = io.open(BAKE.marker, "w")
-            if f then f:write(tostring((BAKE.tries or 0) + 1)); f:close() end
-            local good, why = BAKE.Probe()
+            local good, why = BAKE.Risky(BAKE.Probe)
             if not good then BAKE.Stop("the self-test failed: " .. tostring(why)) return end
             BAKE.proven, BAKE.at = true, os.clock()
             Log("models: self-test ok, making real models in the background")
@@ -1268,6 +1278,21 @@ LoadOxmRaw = function(name, s)
     return geo
 end
 
+-- 2026-12-19 (owner's Training Grounds log: OXSkins at 160-505 MB, 70-106 ms freezes in the per-frame third person loop
+-- every ~20 s, felt as rubber banding): the parsed .oxm numbers are kept per (file, offset, scale, winding), and the Lua GC
+-- walks every array slot of them on its big passes. Built pieces live in the engine and don't need this copy. Every 5 s,
+-- when nothing is being read and the mod holds over 150 MB, drop the copy; a later build reads the files again in slices.
+OX.GameLoop(5000, function()
+    if OxmCacheN == 0 or next(OXM.jobs) ~= nil then return end
+    local kb = collectgarbage("count")
+    if kb < 150 * 1024 then return end
+    local n = OxmCacheN
+    OxmCache, OxmCacheN = {}, 0
+    OXM.dropN = (OXM.dropN or 0) + 1
+    if OXM.dropN <= 5 or OXM.dropN % 50 == 0 then
+        Log(string.format("memory: %.0f MB - let go of %d read model files (built pieces stay; the next build reads them again) (%d)", kb / 1024, n, OXM.dropN))
+    end
+end)
 -- OxmWarm (2026-12-10: the first spawn of a session froze 378 ms parsing vb_head.oxm mid-match). In menus,
 -- read + parse + split every piece of the worn model file, one file per tick, so match spawns hit the cache.
 local OxmWarmChunk                  -- = GeoChunks, set once that is defined
@@ -2144,9 +2169,12 @@ end
 -- built-in follow camera (camera style FreeCam). The engine then no longer swaps the arms for the body, so that is done here,
 -- on this PC only. The front view and spectating keep the separate camera.
 TPPlay = nil                              -- { pawn, pc, fov, dist, off, up, seen = { [addr] = { comp, noSee } } }
+TP_MESHCLS = nil
 function TPPlayMeshes()
     local T = TPPlay
-    local cls = StaticFindObject("/Script/Engine.MeshComponent")
+    -- 2026-12-20 (kup's logs: 94 OXSkins hitches at this loop): StaticFindObject costs 6-40 ms even when found; once per game now
+    if not OX.Valid(TP_MESHCLS) then TP_MESHCLS = StaticFindObject("/Script/Engine.MeshComponent") end
+    local cls = TP_MESHCLS
     local actors, got = { T.pawn }, {}
     pcall(function() T.pawn:GetAttachedActors(got, true, true) end)
     for _, a in ipairs(List(got)) do table.insert(actors, a) end
@@ -2364,6 +2392,32 @@ OX.GameLoop(1, function()
     if T.dying then return end
     local okc, cur = pcall(function() return T.pc.Pawn end)
     if not okc or not OX.Valid(cur) or OX.Addr(cur) ~= OX.Addr(T.pawn) then return end
+    -- 2026-12-19 FIX (owner: "rubber banding going side to side through portals", only in third person; fine in first person,
+    -- still there with !tplevel off): crossing a portal makes the game push a fresh camera mode, and fresh modes decide portal
+    -- crossings by the CAMERA again. TPPortals put the body rule back only once a second, so for up to 1 s the camera, 2.9 m
+    -- behind you and still on the old side, crossed the portal and sent you back. Every frame now: any mode that uses the
+    -- camera for teleports is switched to the body at once (1-3 modes, a flag read each).
+    if not T.cc and not T.noPortalFrame then
+        T.cc = OX.Prop(T.pawn, "CameraComponent")
+        if not OX.Valid(T.cc) then T.cc = nil; T.noPortalFrame = true; Log("third person: no camera component - portal check stays once a second") end
+    end
+    if T.cc and not T.noPortalFrame then
+        local okp = pcall(function()
+            T.cc.CameraModeStack.CameraModeStack:ForEach(function(_, e)
+                local m = e:get()
+                if OX.Valid(m) and m.bUseCameraForTeleports == true then
+                    m.bUseCameraForTeleports = false
+                    T.portalModes = T.portalModes or {}
+                    T.portalModes[OX.Addr(m)] = m
+                    T.portalFixN = (T.portalFixN or 0) + 1
+                    if T.portalFixN <= 5 or T.portalFixN % 100 == 0 then
+                        Log("third person: a new camera mode after a portal used the camera - switched to your body (" .. T.portalFixN .. ")")
+                    end
+                end
+            end)
+        end)
+        if not okp then T.noPortalFrame = true; Log("third person: can't check camera modes every frame") end
+    end
     if T.offset then
         -- 2026-12-17 (owner: "when I jump or glide down it breaks"): jumping / gliding / sliding push the game's falling / slide
         -- camera modes. Move a new one behind you in the same frame it appears (only the top of the stack is looked at).
@@ -2385,7 +2439,9 @@ OX.GameLoop(1, function()
     -- 2026-12-17 18:12 (owner: works, then breaks after a portal / flying): in FreeCam the engine aims along the BODY
     -- (APawn::GetBaseAimRotation) and only uses RemoteViewPitch while the body's pitch is 0. After a portal the game tips the
     -- body to the exit and stands it up slowly, so the aim is wrong until then. Keep the body upright in F6 (yaw kept).
-    if not T.noLevel then
+    -- 2026-12-19 test switch (owner: "rubber banding going side to side in portals"): !tplevel off stops the stand-up, to see
+    -- whether it fights the game's own turn after a portal. TPLevelOff is a global so it outlives F6 on/off.
+    if not T.noLevel and not TPLevelOff then
         -- 2026-12-18 15:43: K2_SetActorRotation failed in the game (error not logged). Now three ways, the first that works is kept;
         -- each failure is logged with its message, and only when all three fail does this switch off.
         local ar, ap, aroll
@@ -2436,7 +2492,10 @@ OX.GameLoop(1, function()
         end)
         if not okc then T.noCheck = true; Log("aim check off: " .. tostring(ec)) end
     end
-    if not T.noWall and os.clock() >= (T.wallAt or 0) then
+    -- 2026-12-20 (owner: "the camera is a right hand camera... moving left through a portal the camera thinks we're on a
+    -- wall"): right after a crossing the side and back traces hit the wall the portal sits in, the camera snapped in and
+    -- slid back out. Wall and shoulder checks wait 0.6 s after every crossing (T.recAt, set by the crossing recorder).
+    if not T.noWall and not TPWallOff and os.clock() >= (T.wallAt or 0) and os.clock() - (T.recAt or -9) > 0.6 then
         T.wallAt = os.clock() + 0.033
         local okw, ew = pcall(function()
             if os.clock() >= (T.eyeAt or 0) then T.eyeAt = os.clock() + 1; T.eyeUp = TPEyeUp(T.pawn) end
@@ -2460,14 +2519,14 @@ OX.GameLoop(1, function()
                 if back then dist = math.sqrt((back.X - from.X) ^ 2 + (back.Y - from.Y) ^ 2 + (back.Z - from.Z) ^ 2) end
                 return side, dist
             end
-            T.shoulder = T.shoulder or 1
+            T.shoulder = T.shoulder or TPSide
             local sideA, backA = Side(T.shoulder)
             local want = sideA * T.shoulder
             if backA < 200 then
                 local sideB, backB = Side(-T.shoulder)
                 if backB > backA + 60 then
                     T.swapN = (T.swapN or 0) + 1
-                    if T.swapN >= 3 then                     -- 0.1 s of the other side being clearly better
+                    if T.swapN >= 6 then                     -- 0.2 s of the other side being clearly better (was 0.1 s; 2026-12-20 flicker by portals)
                         T.shoulder, T.swapN, want = -T.shoulder, 0, sideB * -T.shoulder
                         T.swaps = (T.swaps or 0) + 1
                         if T.swaps <= 5 or T.swaps % 100 == 0 then
@@ -2476,13 +2535,29 @@ OX.GameLoop(1, function()
                     end
                 else T.swapN = 0 end
             else T.swapN = 0 end
-            local cur = T.side or TP_SHOULDER
-            if math.abs(want) < math.abs(cur) and (want >= 0) == (cur >= 0) then cur = want       -- a wall: in at once
+            -- 2026-12-20 (owner strafing right next to a portal: "a lot of rubberbanding and vibrations"): beside a portal the
+            -- traces sometimes go through the opening and sometimes hit the wall around it, so "wall / no wall" flipped every
+            -- check and the camera shook. The wall reading is averaged now (a single odd reading moves it only a quarter).
+            T.wantS = (T.wantS or want) + (want - (T.wantS or want)) * 0.25
+            if (want >= 0) ~= (T.wantS >= 0) then T.wantS = want end          -- a shoulder switch takes effect as before
+            want = T.wantS
+            local cur = T.side or TP_SHOULDER * TPSide
+            if math.abs(want) < math.abs(cur) and (want >= 0) == (cur >= 0) then cur = cur + (want - cur) * 0.5   -- a wall: in fast but smooth (was at once)
             elseif want > cur then cur = math.min(want, cur + 15) else cur = math.max(want, cur - 15) end   -- out / across: ~0.2 s
             if math.abs(cur - (T.sideSet or TP_SHOULDER)) >= 0.5 then
                 T.pc.PlayerCameraManager.FreeCamOffset = { X = 0, Y = cur, Z = 0 }
                 T.sideSet = cur
                 if math.abs(cur) < TP_SHOULDER - 10 and not T.wallSaid then T.wallSaid = true; Log(string.format("third person: wall at your side - camera pulled in to %.0f", cur)) end
+            end
+            -- flicker meter: direction changes of the camera's side position per second
+            local dir = (cur > (T.side or cur) + 0.5) and 1 or ((cur < (T.side or cur) - 0.5) and -1 or 0)
+            if dir ~= 0 and dir ~= (T.lastDir or 0) then T.flips = (T.flips or 0) + 1; T.lastDir = dir end
+            if os.clock() - (T.flipAt or 0) >= 1 then
+                if (T.flips or 0) > 4 and (T.flipSaid or 0) < 20 then
+                    T.flipSaid = (T.flipSaid or 0) + 1
+                    Log(string.format("third person: camera shook sideways %d times in 1 s (side %.0f)", T.flips, cur))
+                end
+                T.flips, T.flipAt = 0, os.clock()
             end
             T.side = cur
         end)
@@ -2502,9 +2577,103 @@ OX.GameLoop(1, function()
         end)
         if not okr then T.noRoll = true; Log("aim: can't straighten the tilt") end
     end
+    -- 2026-12-20 (kup, 6 logs: "in 3rd person portals don't register from far away", "not in line with the crosshair",
+    -- "camera angle is overriding crosshair placement", portal aim assist kicking in): shots leave from the eyes along the
+    -- body, the crosshair is on a camera 2.9 m behind and 0.5 m to the side, so the two lines never meet and far shots land
+    -- beside what the crosshair is on. Now: what the crosshair is on is found (one trace every 33 ms), and the shot's pitch
+    -- (RemoteViewPitch) plus a small turn of the body (at most 12 degrees) point the eyes at exactly that spot.
+    -- !tpaim off = the old parallel aim, for comparison.
+    -- 2026-12-20 (kup: "aiming in 3rd person is the same fov", "ads is the same sens as the regular sens"): F6 locks the
+    -- camera's field of view, so the game's zoom never shows. While the character zooms (IsZooming, read 20 times a second)
+    -- the locked view eases to TP_ZOOM (70%) of the F6 value and back. The game's zoom sensitivity follows the camera's
+    -- zoom, so it should slow down with it.
+    if not T.noZoom then
+        local okz, ez = pcall(function()
+            if os.clock() >= (T.zoomAt or 0) then
+                T.zoomAt = os.clock() + 0.05
+                T.zooming = T.pawn:IsZooming() == true
+            end
+            local base = T.fovSet or TPFovValue()
+            local goal = T.zooming and base * TP_ZOOM or base
+            local cur = T.fovNow or base
+            if math.abs(goal - cur) > 0.05 then
+                cur = cur + (goal - cur) * 0.35
+                if math.abs(goal - cur) < 0.3 then cur = goal end
+                local cm = T.pc.PlayerCameraManager
+                cm.DefaultFOV = cur; cm.LockedFOV = cur
+                if T.zooming and not T.zoomSaid then T.zoomSaid = true; Log(string.format("third person: zoom works (%.0f -> %.0f)", base, goal)) end
+            end
+            T.fovNow = cur
+        end)
+        if not okz then T.noZoom = true; Log("third person: can't follow the zoom - " .. tostring(ez)) end
+    end
+    -- 2026-12-20 crossing recorder (owner: rubber band still there, only through the left-click portal, only in F6; the
+    -- camera-mode fix saw nothing at those crossings). A body jump of 2.5 m+ in one frame = a portal crossing: write body,
+    -- camera, view and body yaw for the next 30 frames, and say loudly if a second jump comes within a second (sent back).
+    if not T.noRec then
+        local okq, eq = pcall(function()
+            local l = T.pawn:K2_GetActorLocation()
+            local p = T.recLast
+            T.recLast = { X = l.X, Y = l.Y, Z = l.Z }
+            if not p then return end
+            local jump = math.sqrt((l.X - p.X) ^ 2 + (l.Y - p.Y) ^ 2 + (l.Z - p.Z) ^ 2)
+            if jump > 250 then
+                T.recN = (T.recN or 0) + 1
+                T.recAt = os.clock()
+                if not TPRecOn then return end              -- 2026-12-20 owner: "no rubberbanding" - quiet unless !tprec on
+                local back = T.recPrev and os.clock() - T.recPrev < 1.0
+                Log(string.format("crossing %d: body jumped %.0f cm (%.0f %.0f %.0f -> %.0f %.0f %.0f)%s", T.recN, jump, p.X, p.Y, p.Z, l.X, l.Y, l.Z,
+                    back and string.format("  (%.2f s after the last crossing)", os.clock() - T.recPrev) or ""))
+                T.recPrev = T.recAt
+                T.recLeft = (T.recN <= 40) and 30 or 0
+            end
+            if TPRecOn and (T.recLeft or 0) > 0 then
+                T.recLeft = T.recLeft - 1
+                local cm = T.pc.PlayerCameraManager
+                local c, cr, ar = cm:GetCameraLocation(), T.pc:GetControlRotation(), T.pawn:K2_GetActorRotation()
+                local v = T.pawn:GetVelocity()
+                Log(string.format("  rec: body %.0f %.0f %.0f | cam %.0f %.0f %.0f (side %.0f, %.0f cm from body) | view yaw %.1f pitch %.1f | body yaw %.1f pitch %.1f | speed %.0f %.0f %.0f",
+                    l.X, l.Y, l.Z, c.X, c.Y, c.Z, T.side or 0, math.sqrt((c.X - l.X) ^ 2 + (c.Y - l.Y) ^ 2 + (c.Z - l.Z) ^ 2), cr.Yaw, cr.Pitch, ar.Yaw, ar.Pitch, v.X, v.Y, v.Z))
+            end
+        end)
+        if not okq then T.noRec = true; Log("crossing recorder off: " .. tostring(eq)) end
+    end
+    local aimPitch = nil
+    if not T.noAim2 and not TPAimOff then
+        local oka, ea = pcall(function()
+            if not T.cc then T.cc = OX.Prop(T.pawn, "CameraComponent") end
+            if not OX.Valid(T.cc) then error("no camera component") end
+            local cr = T.pc:GetControlRotation()
+            if os.clock() >= (T.aimAt or 0) then
+                T.aimAt = os.clock() + 0.033
+                T.aimPY = AIM.Converge(T, cr)
+            end
+            local want = T.aimPY
+            if not want then return end
+            local dy = ((want.Yaw - cr.Yaw + 180) % 360) - 180
+            if math.abs(dy) > 12 then return end                              -- something odd (very close / behind): plain aim
+            -- 2026-12-20 (owner beside a portal: "I can see my character freaking out"): the crosshair spot jumps between the
+            -- near wall and the far side seen through the portal, so the aim pitch (and the body's aim pose) jumped with it.
+            -- The pitch eases toward the new value (about 0.1 s), and never more than 8 degrees from the camera's.
+            local wp = ((want.Pitch + 180) % 360) - 180
+            local cp = ((cr.Pitch + 180) % 360) - 180
+            wp = math.max(cp - 8, math.min(cp + 8, wp))
+            T.aimSm = T.aimSm and (T.aimSm + (wp - T.aimSm) * 0.3) or wp
+            aimPitch = T.aimSm
+            -- 2026-12-20 08:38 live: the body turn never reached the shots (aim check: "body yaw +0.00 off the camera") because
+            -- the game puts the body back to the view every frame, and turning it again each frame can shake it (owner:
+            -- "vibrations"). Only the pitch is used; sideways the camera's shoulder offset stays.
+            T.aimN = (T.aimN or 0) + 1
+            if T.aimN == 1 or T.aimN % 3000 == 0 then
+                Log(string.format("third person aim: shots now go to what the crosshair is on (turn %.1f, pitch %.1f vs camera %.1f)", dy,
+                    ((want.Pitch + 180) % 360) - 180, ((cr.Pitch + 180) % 360) - 180))
+            end
+        end)
+        if not oka then T.noAim2 = true; aimPitch = nil; Log("third person aim: crosshair aim off - " .. tostring(ea)) end
+    end
     if not T.noPitch then
         local okp = pcall(function()
-            local pitch = T.pc:GetControlRotation().Pitch % 360
+            local pitch = (aimPitch or T.pc:GetControlRotation().Pitch) % 360
             T.pawn.RemoteViewPitch = math.floor(pitch * 255 / 360 + 0.5) % 256
         end)
         if not okp then T.noPitch = true; Log("aim: can't set RemoteViewPitch") end
@@ -2610,7 +2779,20 @@ function TPOffsets(T, on)
     if n > 0 and (T.offSaid or 0) < 6 then T.offSaid = (T.offSaid or 0) + 1; Log("third person: moved " .. n .. " of the game's camera mode(s) behind you") end
     return next(T.offs) ~= nil
 end
-TP_SHOULDER = 50                          -- cm to the right of the eyes
+TP_SHOULDER = 50                          -- cm to the side of the eyes
+-- 2026-12-20 owner: "an option for left hand or right hand camera" (!tpside left|right, kept in tpside.txt), and the
+-- wall/shoulder camera off by default (owner: "perfect" with it off - it reacted to the wall around portals; !tpwall on).
+TPSide, TPWallOff, TPSideKey = 1, true, nil
+do
+    local f = io.open(MOD_DIR .. "tpside.txt", "r")
+    if f then
+        if (f:read("*l") or ""):lower():find("left") then TPSide = -1 end
+        local k = (f:read("*l") or ""):upper():gsub("%s+", "")
+        if k ~= "" then TPSideKey = k end
+        f:close()
+    end
+    f = io.open(MOD_DIR .. "tpwall.txt", "r"); if f then if (f:read("*l") or ""):lower():find("on") then TPWallOff = false end f:close() end
+end
 AIM_OVER = 32                             -- cm above the eyes: the crosshair clears the head, portals land this much under it
 function TPEyeUp(pawn)                    -- eye height over the actor's centre (lower when crouching), plus AIM_OVER
     local up = 64
@@ -2631,6 +2813,8 @@ function TPFovValue()
     if f then v = tonumber((f:read("*l") or ""):match("%d+%.?%d*")); f:close() end
     return math.max(50, math.min(130, v or 90))
 end
+TP_ZOOM = 0.7
+do local f = io.open(MOD_DIR .. "tpzoom.txt", "r"); if f then local z = tonumber(f:read("*l") or ""); f:close(); if z and z >= 0.3 and z <= 1 then TP_ZOOM = z end end end
 function TPFovApply(T, force)
     if not T or not OX.Valid(T.pc) then return end
     if not force and os.clock() < TPFOV.at then return end
@@ -2640,8 +2824,10 @@ function TPFovApply(T, force)
     local cm = OX.Prop(T.pc, "PlayerCameraManager")
     if not OX.Valid(cm) then return end
     if T.locked == nil then pcall(function() T.locked = cm.LockedFOV end) end
+    if T.zooming then return end
     local ok = pcall(function() cm.DefaultFOV = v; cm.LockedFOV = v end)
     if ok then
+        T.fovNow = v
         if T.fovSet ~= v then Log("third person: field of view " .. v) end
         T.fovSet = v
     end
@@ -2668,7 +2854,7 @@ function TPPlayOn(pawn, pc)
         elseif TP_OFFSET and TPOffsets(TPPlay, true) then
             TPPlay.offset = true
         else
-            cm.FreeCamOffset = { X = 0, Y = TP_SHOULDER, Z = 0 }
+            cm.FreeCamOffset = { X = 0, Y = TP_SHOULDER * TPSide, Z = 0 }
             cm.ViewTargetOffset = { X = 0, Y = 0, Z = TPEyeUp(pawn) }
             pc:ClientSetCameraMode(FName("FreeCam"))
         end
@@ -2852,7 +3038,7 @@ function TPPlayTick()
             T.offset = false
             pcall(function()
                 local cm = T.pc.PlayerCameraManager
-                cm.FreeCamOffset = { X = 0, Y = TP_SHOULDER, Z = 0 }
+                cm.FreeCamOffset = { X = 0, Y = TP_SHOULDER * TPSide, Z = 0 }
                 cm.ViewTargetOffset = { X = 0, Y = 0, Z = TPEyeUp(T.pawn) }
                 T.pc:ClientSetCameraMode(FName("FreeCam"))
             end)
@@ -2873,6 +3059,11 @@ local function ThirdPersonOff(why)
 end
 local function ToggleThirdPerson(mode)
     mode = mode or "behind"
+    if TPBan and not TPPlay and not OX.Valid(TPCam) then
+        local gs = OX.GetGameState()
+        if gs and OX.Addr(gs) ~= TPBan then TPBan = nil                   -- a new match: the old rule is over
+        else OX.Say("Third person is off in this comp match (host rule).", Log) return end
+    end
     if TPPlay then
         TPPlayOff()
         if mode == "behind" then return end
@@ -2951,6 +3142,16 @@ end)
 -- third person for everyone (2026-12-08 user): F6 behind, F7 face. Factions on/off moved to F9.
 RegisterKeyBind(Key.F6, function() Run("third person", ToggleThirdPerson, "behind") end)
 RegisterKeyBind(Key.F7, function() Run("third person", ToggleThirdPerson, "front") end)
+-- shoulder swap key (2026-12-20): tpside.txt line 2, set from the launcher (Customize > Look); default N
+do
+    local k = TPSideKey or "N"
+    if Key[k] then
+        RegisterKeyBind(Key[k], function() Run("shoulder", function() TPSetSide(-(TPSide or 1), false) end) end)
+        Log("third person: " .. k .. " swaps the camera shoulder")
+    else
+        Log("third person: unknown shoulder key '" .. tostring(k) .. "' in tpside.txt")
+    end
+end
 
 --------------------------------------------------------------------------------
 -- Valk's locker slot (2026-12-04). User: "it needs its own selector where I go to the locker and select the
@@ -3143,7 +3344,29 @@ function PICK.HasModel(preset)
     if f then f:close() end
     return f ~= nil
 end
+-- 2026-12-20 owner: "set that option to change the 3rd person angle... in the settings, and the bind for it". One place
+-- that moves the camera to a shoulder; used by !tpside, the swap key (tpside.txt line 2, default N) and the launcher.
+function TPSetSide(side, say)
+    TPSide = side
+    local key = TPSideKey or "N"
+    local f = io.open(MOD_DIR .. "tpside.txt", "w"); if f then f:write((side < 0 and "left" or "right") .. "\n" .. key .. "\n"); f:close() end
+    if TPPlay then
+        pcall(function() TPPlay.pc.PlayerCameraManager.FreeCamOffset = { X = 0, Y = TP_SHOULDER * TPSide, Z = 0 } end)
+        TPPlay.side, TPPlay.sideSet, TPPlay.shoulder, TPPlay.wantS = TP_SHOULDER * TPSide, TP_SHOULDER * TPSide, TPSide, nil
+    end
+    local msg = "Third person camera: " .. (side < 0 and "left" or "right") .. " shoulder"
+    if say then OX.Say(msg, Log) else Log(msg) end
+end
 function PICK.Hear(msg, sender, isLocal)
+    -- 2026-12-20 comp rule from the host (OXComp !tpban): "!oxtp off" = no F6 for this match, "!oxtp on" = allowed
+    local tpr = OX.Lower(msg):match("^!oxtp%s+(%a+)")
+    if tpr == "off" or tpr == "on" then
+        local gs = OX.GetGameState()
+        TPBan = (tpr == "off") and (gs and OX.Addr(gs) or 1) or nil
+        if TPBan and TPPlay then TPPlayOff("comp rule"); OX.Say("Third person is off in this comp match (host rule).", Log)
+        elseif TPBan then Log("comp rule: third person is off for this match") else Log("comp rule: third person allowed again") end
+        return
+    end
     local fv = isLocal and OX.Lower(msg):match("^!fov%s+(%d+)")
     if fv then
         fv = math.max(50, math.min(130, tonumber(fv)))
@@ -3151,6 +3374,37 @@ function PICK.Hear(msg, sender, isLocal)
         if f then f:write(fv .. "\n"); f:close() end
         if TPPlay then pcall(TPFovApply, TPPlay, true) end
         OX.Say("Third-person field of view: " .. fv, Log)
+        return
+    end
+    local tw = isLocal and OX.Lower(msg):match("^!tpwall%s+(%a+)")
+    if tw == "off" or tw == "on" then
+        TPWallOff = (tw == "off")
+        local f = io.open(MOD_DIR .. "tpwall.txt", "w"); if f then f:write(tw .. "\n"); f:close() end
+        if TPWallOff and TPPlay then
+            pcall(function() TPPlay.pc.PlayerCameraManager.FreeCamOffset = { X = 0, Y = TP_SHOULDER * TPSide, Z = 0 } end)
+            TPPlay.side, TPPlay.sideSet, TPPlay.shoulder, TPPlay.wantS = TP_SHOULDER * TPSide, TP_SHOULDER * TPSide, TPSide, nil
+        end
+        OX.Say("Third person wall camera: " .. (TPWallOff and "OFF (camera stays on your shoulder)" or "ON (camera dodges walls)"), Log)
+        return
+    end
+    local sd = isLocal and OX.Lower(msg):match("^!tpside%s+(%a+)")
+    if sd == "left" or sd == "right" then TPSetSide((sd == "left") and -1 or 1, true) return end
+    local rc = isLocal and OX.Lower(msg):match("^!tprec%s+(%a+)")
+    if rc == "off" or rc == "on" then
+        TPRecOn = (rc == "on")
+        OX.Say("Portal crossing recorder: " .. (TPRecOn and "ON (writes to the log)" or "OFF"), Log)
+        return
+    end
+    local ta = isLocal and OX.Lower(msg):match("^!tpaim%s+(%a+)")
+    if ta == "off" or ta == "on" then
+        TPAimOff = (ta == "off")
+        OX.Say("Third person crosshair aim: " .. (TPAimOff and "OFF (old aim, test)" or "ON"), Log)
+        return
+    end
+    local lv = isLocal and OX.Lower(msg):match("^!tplevel%s+(%a+)")
+    if lv == "off" or lv == "on" then
+        TPLevelOff = (lv == "off")
+        OX.Say("Third person stand-up after portals: " .. (TPLevelOff and "OFF (test)" or "ON"), Log)
         return
     end
     if OX.SkinName then sender = OX.SkinName(sender) end

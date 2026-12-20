@@ -294,7 +294,9 @@ const clampNum = (v, min, max, def) => { const n = Math.round(+v); return v === 
 // own effects (HostTools\\effects.txt): name | effect, ability or code | path or function | times or seconds
 // Other players' OX looks: OXSkins reads this file (no file or "on" = shown). Your own skin is never affected.
 const OTHERS_FILE = "OXSkins\\others.txt";
-const TPFOV_FILE = "OXSkins\\tpfov.txt";
+const TPFOV_FILE = "OXSkins\\tpfov.txt", TPSIDE_FILE = "OXSkins\\tpside.txt", TPWALL_FILE = "OXSkins\\tpwall.txt";
+// keys the shoulder swap may use: a letter, a digit word or F1-F12 (names as UE4SS Key.* knows them)
+const TP_KEY_OK = /^([A-Z]|F([1-9]|1[0-2])|ZERO|ONE|TWO|THREE|FOUR|FIVE|SIX|SEVEN|EIGHT|NINE|MIDDLE_MOUSE_BUTTON|THUMB_MOUSE_BUTTON|THUMB_MOUSE_BUTTON2|TAB|CAPS_LOCK)$/;
 const FX_FILE = "HostTools\\effects.txt", ZONE_FILE = "HostTools\\zonecolor.txt", ZONE_DEFAULT = "#b340ff";
 const FX_BUILTIN = { shield: ITEM_FX.shield, heal: ITEM_FX.heal, speed: ITEM_FX.speed, damage: ["Extra damage", "Seconds of extra damage", 30] };
 ITEM_FX.damage = FX_BUILTIN.damage;
@@ -430,6 +432,11 @@ async function refresh() {
     $("#othersSkins").checked = !(others && others.trim().toLowerCase() === "off");
     const fov = parseInt(await host.call("readMod", { path: TPFOV_FILE }).catch(() => null), 10);
     $("#tpFov").value = fov >= 60 && fov <= 120 ? fov : 90; $("#tpFovVal").textContent = $("#tpFov").value;
+    const side = ((await host.call("readMod", { path: TPSIDE_FILE }).catch(() => null)) || "").split(/\r?\n/);
+    $("#tpSide").value = /left/i.test(side[0] || "") ? "left" : "right";
+    $("#tpSideKey").value = (side[1] || "").trim().toUpperCase() || "N";
+    const wall = (await host.call("readMod", { path: TPWALL_FILE }).catch(() => null)) || "";
+    $("#tpWall").checked = /^\s*on/i.test(wall);
     const br = (await host.call("readMod", { path: BR_FILE }).catch(() => null)) || "";
     document.querySelectorAll(".br-set").forEach((x) => { x.checked = !new RegExp("^\\s*" + x.dataset.br + "\\s*=\\s*off", "mi").test(br); });
     if (!pickingKey) { bigKey = readBigKey(br); renderBigKey(); }
@@ -547,7 +554,22 @@ $("#install").addEventListener("click", async () => {
   await refresh();
 });
 host.on("log", (line) => { const log = $("#log"); log.hidden = false; log.textContent += line + "\n"; log.scrollTop = log.scrollHeight; });
-host.on("game", () => refresh());
+// the new launcher carries new OX mods: install them if the host already uses the launcher's OX.
+// 2026-12-19: also when the game closes, so an update that arrived while Splitgate was open isn't skipped.
+let autoOxBusy = false;
+async function autoUpdateOx() {
+  const s = data.state;
+  if (autoOxBusy || !s) return;
+  const autoOx = !(s.settings && s.settings.autoUpdateOx === false);
+  if (!(autoOx && s.oxInstalled && s.oxBundled && s.oxInstalled < s.oxBundled && s.ue4ss)) return;
+  if (s.running) { toast("New OX mods (" + s.oxBundled + ") will install when you close Splitgate."); return; }
+  autoOxBusy = true;
+  $("#log").hidden = false; $("#log").textContent = "Updating OX mods to " + s.oxBundled + "…\n";
+  try { await host.call("install"); toast("OX mods updated to " + s.oxBundled + "."); } catch (e) { toast("OX mod update failed: " + e.message, true); }
+  finally { autoOxBusy = false; }
+  await refresh();
+}
+host.on("game", async (g) => { await refresh(); if (g && g.running === false) await autoUpdateOx(); });
 
 $("#oxMods").parentElement.addEventListener("change", async (e) => {
   const i = e.target.closest("input[data-mod]");
@@ -595,6 +617,16 @@ $("#tpFov").addEventListener("input", (e) => { $("#tpFovVal").textContent = e.ta
 $("#tpFov").addEventListener("change", async (e) => {
   try { await call("writeMod", { path: TPFOV_FILE, text: e.target.value + "\n" }); toast("Third person field of view: " + e.target.value); }
   catch (err) {}
+});
+$("#tpSideSave").addEventListener("click", async () => {
+  const key = $("#tpSideKey").value.trim().toUpperCase() || "N";
+  if (!TP_KEY_OK.test(key)) { toast("Use a letter, F1-F12, a number word (ONE) or MIDDLE_MOUSE_BUTTON.", true); return; }
+  try { await call("writeMod", { path: TPSIDE_FILE, text: $("#tpSide").value + "\n" + key + "\n" }); toast("Camera: " + $("#tpSide").value + " shoulder, " + key + " swaps. From the next game start."); }
+  catch (err) {}
+});
+$("#tpWall").addEventListener("change", async (e) => {
+  try { await call("writeMod", { path: TPWALL_FILE, text: e.target.checked ? "on\n" : "off\n" }); toast("Camera dodges walls: " + (e.target.checked ? "on" : "off") + ". From the next game start."); }
+  catch (err) { e.target.checked = !e.target.checked; }
 });
 $("#testMode").addEventListener("change", async (e) => {
   try { await call("writeMod", { path: "MatchReporter\\testmode.txt", text: e.target.checked ? "on" : "off" }); toast("Test mode " + (e.target.checked ? "on" : "off") + ". Applies next game start."); }
@@ -721,13 +753,7 @@ async function startup() {
     if (notes.length) openModal("whatsnew", s.lastSeenVersion ? "Updated" : "Welcome", `What's new in ${s.version}`, notes);
     else host.call("update.seen").catch(() => {});
   }
-  // the new launcher carries new OX mods: install them if the host already uses the launcher's OX
-  const autoOx = !(s.settings && s.settings.autoUpdateOx === false);
-  if (autoOx && s.oxInstalled && s.oxBundled && s.oxInstalled < s.oxBundled && s.ue4ss && !s.running) {
-    $("#log").hidden = false; $("#log").textContent = "Updating OX mods to " + s.oxBundled + "…\n";
-    try { await host.call("install"); toast("OX mods updated to " + s.oxBundled + "."); } catch (e) { toast("OX mod update failed: " + e.message, true); }
-    await refresh();
-  }
+  await autoUpdateOx();
   if (modal.el.hidden) checkUpdates(false); else setTimeout(() => checkUpdates(false), 4000);
 }
 startup();
