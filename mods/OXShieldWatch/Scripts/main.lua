@@ -93,7 +93,7 @@ local function HudVMs(gs)
 end
 
 -- my own bar: PlayerState -> GF1047ViewModelControllerComponent -> health controller -> PlayerHealthVM
-local VMC_CLASS, Mine, MinePS, MineAt = nil, nil, 0, -10
+local VMC_CLASS, Mine, MinePS, MineAt, MineSaid = nil, nil, 0, -10, nil
 local function MyVM(ps)
     local a = OX.Addr(ps)
     if a == MinePS and OX.Valid(Mine) then return Mine end
@@ -109,7 +109,8 @@ local function MyVM(ps)
             if OX.Valid(vm) then Mine = vm end
         end
     end)
-    Log(Mine and "my own bar found through my player state" or "my own bar not found yet")
+    local said = a .. (Mine and "+" or "-")                 -- once per player state, not every 2 s
+    if said ~= MineSaid then MineSaid = said; Log(Mine and "my own bar found through my player state" or "my own bar not found yet") end
     return Mine
 end
 
@@ -136,6 +137,9 @@ local function Tick()
     if not OX.InMatch(gs) then Last.real, Last.hud, Last.mismatchSince = nil, nil, nil return end
     local real, maxReal, health = Real()
     if real == nil then return end
+    -- 2026-12-25 (Plaiz's log: real=0/0 for whole matches, 30 ms searches and 489 "not found" lines): a mode without shields has no
+    -- bar to compare. Read again every tick, so it starts as soon as there is a shield.
+    if real <= 0 and (maxReal or 0) <= 0 then Last.real, Last.hud, Last.mismatchSince, Last.reported = nil, nil, nil, false return end
     -- 2026-12-12: the bar that belongs to MY PlayerState (owner chain). The old "closest value" guess raised
     -- false alarms (16 s when max shield went to 75) and missed real ones (real 51, bar 18). Guess only if no owner.
     local myPS = OX.LocalPS()

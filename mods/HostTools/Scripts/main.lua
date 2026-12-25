@@ -458,8 +458,8 @@ end
 -- Commands
 --------------------------------------------------------------------------------
 local Commands = { players = true, kick = true, ban = true, unban = true, banlist = true, start = true,
-                   restart = true, endmatch = true, timeleft = true, zonelook = true, effects = true, zonespeed = true, time = true,
-                   pause = true, unpause = true, team = true, swap = true,
+                   restart = true, endmatch = true, timeleft = true, zonelook = true, effects = true, giveitem = true, itemtest = true, zonespeed = true, time = true,
+                   pause = true, unpause = true, team = true, swap = true, spec = true, unspec = true,       -- spec: missing here until 2026-12-25, so it never ran
                    addbot = true, removebot = true, shuffle = true, mute = true, unmute = true, help = true,
                    lock = true, unlock = true, whitelist = true, trust = true, untrust = true, limit = true }
 
@@ -1428,6 +1428,44 @@ function BRX.Mark(ev)                                      -- host: show this ev
         a:ForceNetUpdate()
     end)
 end
+-- 2026-12-25 (guests' logs of 12-20: every look for the wall costs 83-143 ms, because the engine first lists all 11,396 placed
+-- models): the host hangs a hidden point on the wall and one on the event marker. There are only a few TargetPoints in a match, so
+-- a guest finds those at once and reads the wall as the point's owner. X = 1 wall, 2 event marker. Older guests ignore them.
+BRX.POINT = 970000
+BRX.points = {}
+function BRX.PointAt(gs, target, what, more)               -- more: one number for the friends (!addzone: size of the next circle)
+    if OX.Valid(BRX.points[what]) then pcall(function() BRX.points[what]:K2_DestroyActor() end) end
+    BRX.points[what] = nil
+    if not OX.Valid(target) then return end
+    local ok, err = pcall(function()
+        local gps, cls = StaticFindObject("/Script/Engine.Default__GameplayStatics"), StaticFindObject("/Script/Engine.TargetPoint")
+        local at = { Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Translation = { X = what, Y = math.floor(more or 0), Z = BRX.POINT }, Scale3D = { X = 1, Y = 1, Z = 1 } }
+        local p = gps:BeginDeferredActorSpawnFromClass(gs, cls, at, 1, target, 0)
+        if not OX.Valid(p) then error("the game made none") end
+        p.bAlwaysRelevant = true
+        p:SetReplicates(true)
+        gps:FinishSpawningActor(p, at, 0)
+        BRX.points[what] = p
+    end)
+    if not ok then Log("zone: no pointer for the others: " .. tostring(err)) end
+end
+function BRX.FindPointed()                                 -- guest: wall, its model part, event marker (nil = not here yet), true = an !addzone wall
+    local ring, rcomp, mark, custom, more, last = nil, nil, nil, false, nil, nil
+    for _, p in ipairs(BRX.ActorsOf("/Script/Engine.TargetPoint") or {}) do
+        local what, num = nil, 0
+        pcall(function() local l = p:K2_GetActorLocation(); if math.abs(l.Z - BRX.POINT) < 1 then what, num = math.floor(l.X + 0.5), l.Y end end)
+        if what then
+            local o = nil
+            pcall(function() o = p:GetOwner() end)
+            if not OX.Valid(o) then o = OX.Prop(p, "Owner") end
+            local c = OX.Valid(o) and OX.Prop(o, "StaticMeshComponent") or nil
+            if what == 2 and OX.Valid(o) then mark = o
+            elseif what == 4 and OX.Valid(o) then last = o
+            elseif (what == 1 or what == 3 or what == 5 or what == 6) and OX.Valid(c) and OX.Valid(OX.Prop(c, "StaticMesh")) then ring, rcomp, custom, more = o, c, what == 5 and "fence" or what == 6 and "br" or what == 3, num end
+        end
+    end
+    return ring, rcomp, mark, custom, more, last
+end
 function BRX.MarkSpawn(gs)
     if OX.Valid(BRX.marker) then pcall(function() BRX.marker:K2_DestroyActor() end) end
     BRX.marker = nil
@@ -1445,6 +1483,7 @@ function BRX.MarkSpawn(gs)
     pcall(function() a:SetActorHiddenInGame(true) end)
     pcall(function() gps:FinishSpawningActor(a, at, 0) end)
     BRX.marker = a
+    BRX.PointAt(gs, a, 2)
 end
 
 local function SpawnRing(gs, z)
@@ -1474,6 +1513,7 @@ local function SpawnRing(gs, z)
     local was = RING_UNIT
     BRX.MeasureRing(a)
     if RING_UNIT ~= was then pcall(function() a:SetActorScale3D({ X = z.r0 / RING_UNIT, Y = z.r0 / RING_UNIT, Z = z.tall }) end) end
+    BRX.PointAt(gs, a, z.custom and 3 or 1)               -- 3 = !addzone: its sizes aren't the BR rounds'
     return a, comp
 end
 
@@ -1498,11 +1538,140 @@ local function HealthOf(ps)
     return tonumber(h)
 end
 
+-- A WALL EVERYBODY SEES (2026-12-25, owner: "make the zone appear for everyone, not only for the users in the client"). The game never
+-- sends a wall's paint or its "no collision" to the other players: the BR ring model came out as a solid grey-white grid without OX.
+-- So the added zone is built from a model that has both in its own file: the glowing side wall of the tutorial's zones (blue,
+-- see-through, seen from both sides, collision off). It is in the base game, so every player has it in every mode. It is square, so
+-- 20 flat pieces stand in a circle. The pieces hang on each other (owner = the one before) and a pointer (code 4) names the last one:
+-- OX players find them that way, hide them on their own screen and see their own purple wall instead. !zoneview shows the plain one.
+-- Not used, checked in the files: SM_FTUESideBounds (round) and SM_UnitCylinder (creator) are solid blocks for players without OX.
+BRX.FENCE = { mesh = "/Game/VFX/Meshes/CaptureHill/SM_CaptureHillSideBoundsRectv2.SM_CaptureHillSideBoundsRectv2", n = 20, half = 100.69, high = 30, unit = 100, fit = 0.994 }
+function BRX.FENCE.At(i, r)                                -- pure: piece i of a circle with radius r: x, y from the middle, its yaw, its length scale
+    local n = BRX.FENCE.n
+    local a = (i - 1) * 2 * math.pi / n
+    r = r * BRX.FENCE.fit                                  -- flat pieces on a round circle: half a percent in here, half a percent out there
+    return math.cos(a) * r, math.sin(a) * r, math.deg(a) + 90, r * math.tan(math.pi / n) / BRX.FENCE.half
+end
+function BRX.FENCE.Piece(gs, mesh, x, y, z, yaw, sc, owner)
+    local gps, cls = StaticFindObject("/Script/Engine.Default__GameplayStatics"), StaticFindObject("/Script/Engine.StaticMeshActor")
+    local h = math.rad(yaw) / 2
+    local at = { Rotation = { X = 0, Y = 0, Z = math.sin(h), W = math.cos(h) }, Translation = { X = x, Y = y, Z = z }, Scale3D = sc }
+    local a = gps:BeginDeferredActorSpawnFromClass(gs, cls, at, 1, owner, 0)
+    if not OX.Valid(a) then error("the game made no wall piece") end
+    local c = OX.Prop(a, "StaticMeshComponent")
+    a:SetReplicates(true)
+    a.bAlwaysRelevant = true
+    a.NetUpdateFrequency = 5.0
+    c:SetIsReplicated(true)
+    c:SetMobility(2)
+    c:SetStaticMesh(mesh)
+    pcall(function() c:SetCollisionEnabled(0) end)
+    pcall(function() c:SetCastShadow(false) end)
+    gps:FinishSpawningActor(a, at, 0)
+    return a, c
+end
+function BRX.FENCE.Drop()
+    local F = BRX.FENCE
+    for _, a in ipairs(F.list or {}) do if OX.Valid(a) then pcall(function() a:K2_DestroyActor() end) end end
+    F.list = nil
+    BRX.PointAt(nil, nil, 4)
+end
+function BRX.FENCE.Up(gs, z)                               -- host: the centre piece (invisible, carries place and size for OX) and the 20 visible ones
+    local F = BRX.FENCE
+    local mesh = LoadObj(F.mesh)
+    if not mesh then return nil, "zone wall model not in this version" end
+    F.Drop()
+    F.list = {}
+    local qz, _, share = BRX.Aim(z.fx - z.cx, z.fy - z.cy, z.r0)
+    z.unit, z.tall = F.unit, 1 + share                     -- the height scale carries the way to the last circle (see BRX.GuestRing)
+    z.down, z.high = 1500, math.max(5000, math.min(20000, z.r0))
+    if not z.custom then z.down, z.high = 3500, 20000 end  -- the big Onslaught maps have hills and valleys
+    local root, comp
+    local ok, err = pcall(function()
+        root, comp = F.Piece(gs, mesh, z.cx, z.cy, z.cz, math.deg(2 * math.asin(math.max(-1, math.min(1, qz)))), { X = z.r0 / F.unit, Y = z.r0 / F.unit, Z = z.tall }, nil)
+        F.list[1] = root
+        comp:SetVisibility(false, false)                     -- this one is sent to everybody: nobody sees the centre piece
+        local before = root
+        for i = 1, F.n do
+            local x, y, yaw, len = F.At(i, z.r0)
+            before = F.Piece(gs, mesh, z.cx + x, z.cy + y, z.cz - z.down, yaw, { X = len, Y = 0.1, Z = z.high / F.high }, before)
+            F.list[i + 1] = before
+        end
+        BRX.PointAt(gs, before, 4)
+    end)
+    if not ok then F.Drop(); return nil, tostring(err) end
+    F.moved = z.r0
+    F.Dress(root, z.tall)
+    BRX.PointAt(gs, root, z.custom and 5 or 6)
+    return root, comp
+end
+function BRX.FENCE.Move(z, cx, cy, r, now)                 -- host: the 20 pieces follow, twice a second while it closes
+    local F = BRX.FENCE
+    if not F.list or F.moved == r or not now and os.clock() - (F.at or 0) < (z.custom and 0.5 or 1) then return end
+    F.at, F.moved = os.clock(), r
+    for i = 1, F.n do
+        local a = F.list[i + 1]
+        if OX.Valid(a) then
+            local x, y, _, len = F.At(i, r)
+            pcall(function() a:K2_SetActorLocation({ X = cx + x, Y = cy + y, Z = z.cz - z.down }, false, {}, true) end)
+            pcall(function() a:SetActorScale3D({ X = len, Y = 0.1, Z = z.high / F.high }) end)
+        end
+    end
+end
+function BRX.FENCE.Dress(root, tall)                       -- any OX player: the purple wall as an extra part on this PC only
+    local F = BRX.FENCE
+    F.own = nil
+    local ok, err = pcall(function()
+        local mesh, cls = LoadObj(RING_MESH), StaticFindObject("/Script/Engine.StaticMeshComponent")
+        if not mesh then error("ring model not in this mode") end
+        local t = { Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Translation = { X = 0, Y = 0, Z = 0 }, Scale3D = { X = 1, Y = 1, Z = 1 } }
+        local c = root:AddComponentByClass(cls, false, t, false)
+        if not OX.Valid(c) then error("no part made") end
+        c:SetCollisionEnabled(0)
+        c:SetStaticMesh(mesh)
+        c:SetCollisionEnabled(0)                           -- a new model can bring its own setting
+        local unit, mn, mx = 50, {}, {}
+        pcall(function() c:GetLocalBounds(mn, mx); if mx.X and mx.X - mn.X > 10 then unit = (mx.X - mn.X) / 2 end end)
+        c:SetRelativeScale3D({ X = F.unit / unit, Y = F.unit / unit, Z = RING_TALL / tall })
+        pcall(function() c:SetCastShadow(false) end)
+        StyleRing(c)
+        F.own = c
+    end)
+    Log("zone: own wall: " .. (ok and "ok" or "FAILED, the plain blue one stays (" .. tostring(err) .. ")"))
+    F.View()
+end
+function BRX.FENCE.View()                                  -- on this screen only: the purple wall, or what players without OX see
+    local F, seen = BRX.FENCE, 0
+    local plain = F.plain or not OX.Valid(F.own)
+    for i, a in ipairs(F.list or {}) do
+        local c = i > 1 and OX.Valid(a) and OX.Prop(a, "StaticMeshComponent") or nil
+        if OX.Valid(c) then seen = seen + 1; pcall(function() c:SetHiddenInGame(not plain, false) end) end
+    end
+    for _, c in ipairs({ F.own or false, Look.inner or false }) do
+        if c and OX.Valid(c) then pcall(function() c:SetHiddenInGame(plain, false) end) end
+    end
+    return seen
+end
+function BRX.FENCE.Collect(last, root)                     -- friend with OX: from the last piece back to the centre piece; true = all here
+    local F, list, a = BRX.FENCE, {}, last
+    for _ = 1, F.n do
+        if not OX.Valid(a) or OX.Addr(a) == OX.Addr(root) then break end
+        table.insert(list, 1, a)
+        local o = nil
+        pcall(function() o = a:GetOwner() end)
+        a = OX.Valid(o) and o or OX.Prop(a, "Owner")
+    end
+    table.insert(list, 1, root)
+    F.list = list
+    return F.View() == F.n
+end
 local function ZoneEnd(gs)
     if Zone.hurt then for _, ps in ipairs(OX.PlayerStates(gs)) do if Zone.hurt[OX.Addr(ps)] then pcall(StormOn, ps, false, 1) end end end
     if Zone.ring and OX.Valid(Zone.ring) then pcall(function() Zone.ring:K2_DestroyActor() end) end
     if OX.Valid(BRX.marker) then pcall(function() BRX.marker:K2_DestroyActor() end) end
     Zone.ring, Zone.hurt, BRX.marker = nil, {}, nil
+    BRX.PointAt(nil, nil, 1); BRX.PointAt(nil, nil, 2); BRX.PointAt(nil, nil, 3); BRX.PointAt(nil, nil, 5); BRX.PointAt(nil, nil, 6)
+    BRX.FENCE.Drop()
 end
 
 -- 2026-12-18 (a friend's SEND LOG only holds the last ~2 minutes, and the zone's start was cut off): once a minute the host
@@ -1517,6 +1686,38 @@ function BRX.ZoneStatus()
     Log(string.format("zone now: %s, wall %s%s, radius %.0f, round %s, %d outside | phase %s", Zone.off and ("OFF (" .. tostring(Zone.offWhy or "?") .. ")") or "on",
         OX.Valid(Zone.ring) and "up" or "MISSING", Zone.why and (" (" .. Zone.why .. ")") or "", r, tostring(Zone.idx), (function()
             local n = 0 for _ in pairs(Zone.hurt or {}) do n = n + 1 end return n end)(), tostring(PhaseTag())))
+end
+function BRX.HurtOutside(gs, cx, cy, r, level)            -- the storm on everyone outside the circle, off again inside
+    for _, ps in ipairs(OX.PlayerStates(gs)) do
+        local key = OX.Addr(ps)
+        local pawn = OX.Prop(ps, "PawnPrivate")
+        if not OX.Valid(pawn) then Zone.hurt[key] = nil
+        elseif not OX.Bool(OX.Prop(pawn, "bTearOff")) then
+            local b = Zone.custom and Zone.born[key]       -- modes with respawns: 5 s before it hurts (BRX.AZ.Bodies moves them inside)
+            local fresh = b and os.clock() - b.at < 5
+            local l, px, py = OX.Call(pawn, "K2_GetActorLocation"), nil, nil
+            pcall(function() px, py = l.X, l.Y end)
+            if px and py then
+                local out = level > 0 and not fresh and not BRX.StormSafe(ps) and (px - cx) ^ 2 + (py - cy) ^ 2 > r * r
+                local had = Zone.hurt[key]
+                if out and (not had or had.level ~= level or had.pawn ~= OX.Addr(pawn)) then
+                    if had then StormOn(ps, false, level) end
+                    local ok, err = StormOn(ps, true, level)
+                    Zone.hurt[key] = { level = level, pawn = OX.Addr(pawn), at = os.clock(), hp = HealthOf(ps) }
+                    -- 2026-12-20 (owner: HP ticking while the game's HUD said SAFE - that label only knows the game's own zone)
+                    if not had and BRX.Mine(ps) then pcall(BRX.Screen, "OUTSIDE THE ZONE - get back inside the wall!", 3) end   -- own screen only, never chat
+                    if not ok and not Zone.err then Zone.err = true; Log("zone: damage FAILED: " .. tostring(err)) end
+                elseif not out and had then
+                    StormOn(ps, false, level)
+                    Zone.hurt[key] = nil
+                elseif had and not had.checked and os.clock() - had.at > 3 then
+                    had.checked = true
+                    Log(string.format("zone: %s outside for 3 s, health %s -> %s (level %.2f = %s a second)", OX.PSName(ps), tostring(had.hp), tostring(HealthOf(ps)),
+                        had.level, BRX.AZ.Num(BRX.AZ.Dps(had.level))))
+                end
+            end
+        end
+    end
 end
 local function ZoneTick(gs, comp)
     local a = OX.Addr(gs)
@@ -1548,12 +1749,18 @@ local function ZoneTick(gs, comp)
         local last = st[math.random(1, #st)]
         Zone.cx, Zone.cy, Zone.cz, Zone.r0, Zone.fx, Zone.fy = x, y, zz, r * 1.2 + 1500, last.x, last.y
         BRX.MarkSpawn(gs)                                    -- before the wall: whoever has the wall has this too
-        local ring, c = SpawnRing(gs, Zone)
+        local ring, c = BRX.FENCE.Up(gs, Zone)               -- 2026-12-25: the blue wall everybody sees, also without OX
+        if not ring then
+            Log("zone: wall for everybody FAILED (" .. tostring(c) .. "), using the BR ring")
+            Zone.unit, Zone.tall = nil, nil
+            ring, c = SpawnRing(gs, Zone)
+        end
         if ring then Zone.ring, Zone.comp = ring, c else Zone.why = tostring(c); Log("zone: no wall (" .. tostring(c) .. "), damage still works") end
         Log(string.format("zone: centre %.0f,%.0f radius %.0f, ends near %.0f,%.0f", x, y, Zone.r0, last.x, last.y))
         -- OX players give the wall its look when they read this line (OXCommon turns it into "!oxzone"). Until 2026-12-16 a visible
         -- "!oxzone ring" went out under the host's name ("were u typing commands in my chat").
-        Say("The zone will close on this map - stay inside the wall!")
+        -- 2026-12-25: other words than before, on purpose: OX 0.3.22 and older would search for the old wall for a long time
+        Say(BRX.FENCE.list and "A closing zone is on this map - stay inside the wall!" or "The zone will close on this map - stay inside the wall!")
     end
     if idx ~= Zone.idx then
         local game, want = endT - now, ZoneFast and FAST_LEN[idx] or nil
@@ -1585,99 +1792,577 @@ local function ZoneTick(gs, comp)
     local nr, nx, ny = ZoneSize(Zone, Zone.to)
     BRMap.nextRing = { x = nx, y = ny, r = math.max(nr, 600) }
     if Zone.ring and OX.Valid(Zone.ring) then
-        local k = math.max(r, 1) / RING_UNIT
+        local k = math.max(r, 1) / (Zone.unit or RING_UNIT)
         pcall(function() Zone.ring:K2_SetActorLocation({ X = cx, Y = cy, Z = Zone.cz }, false, {}, true) end)
         pcall(function() Zone.ring:SetActorScale3D({ X = k, Y = k, Z = Zone.tall or RING_TALL }) end)
         RingParams(cx, cy, Zone.cz, r)
     end
     BRMap.safe = { x = cx, y = cy, r = r, z = Zone.cz, fx = Zone.fx, fy = Zone.fy }                    -- respawns use this
     local level = math.max(1, math.min(6, ZoneFast and idx + 1 or idx))
+    BRX.FENCE.Move(Zone, cx, cy, math.max(r, 1), false)
+    local own = BRX.BRDMG and BRX.BRDMG[math.min(idx, #BRX.BRDMG)]                    -- !zone damage
+    BRX.HurtOutside(gs, cx, cy, r, own and own.dmg and BRX.AZ.Level(own.dmg) or level)
+end
+
+--------------------------------------------------------------------------------
+-- !help <command> (2026-12-25, owner: "clear instructions how to use the commands so that they understand how it works"): what it does,
+-- how to type it, one example. Everyone may ask; the host's game answers in chat.
+--------------------------------------------------------------------------------
+BRX.HELP = {
+    addzone = { "Adds a closing zone to any mode (host, in a match). Battle Royale already has one.",
+        "1) Type !addzone  2) Type how many circles, 1 to 4  3) For each circle type how long until it closes, how long the closing takes, and the damage.",
+        "Times: 30s = 30 seconds, 1m = 1 minute, 1:30 = a minute and a half. A plain number is seconds. Type cancel to stop.",
+        "Damage = health you lose per second outside the wall: 3 to 30, 0 = none, normal = a bit more every circle. You have 100 health.",
+        "All at once: !addzone 2 1m 1m 5 30s 10s 20 = 2 circles: the first waits 1m, closes in 1m, 5 damage; the second waits 30s, closes in 10s, 20 damage.",
+        "Without damage: !addzone 2 1m 1m 30s 10s. Change it while the zone runs: !addzone damage 10, or per circle !addzone damage 5 20.",
+        "Press M for the map: green dot = you, coloured circle = the zone now, white circle = where it closes to. M again closes it (needs OX).",
+        "!addzone again = same zone once more. !addzone off = remove it. Outside the wall you lose health; whoever respawns comes back inside." },
+    zone = { "!zone off removes the zone of this match, !zone on brings it back at full size (host).",
+        "Damage per second outside the wall: !zone damage 10 for every circle, !zone damage 5 10 15 30 for circle 1 to 4, !zone damage normal = as before." },
+    zonespeed = { "!zonespeed fast or !zonespeed normal: how quickly the Battle Royale zone closes (host)." },
+    zonelook = { "!zonelook 1 to 5: how the wall looks. 1 storm, 2 taller storm, 3 see-through, 4 both, 5 old purple. Example: !zonelook 3 (host)." },
+    zoneview = { "!zoneview shows you the zone's wall the way players without OX see it (blue). Again = your own wall. Only on your screen." },
+    zonewhere = { "!zonewhere: tells the host how far they are inside or outside the wall." },
+    start = { "!start skips the wait before the match (host). Stuck with no countdown? Type !start force" },
+    restart = { "!restart starts the match again for everyone (host). Type it twice within 15 seconds." },
+    endmatch = { "!endmatch ends the match for everyone (host). Type it twice within 15 seconds." },
+    time = { "Changes the match clock (host). !time set 10:00  |  !time add 2:00  |  !time remove 1:00" },
+    timeleft = { "!timeleft shows how long the match still runs (host)." },
+    pause = { "!pause freezes the match for everyone, !unpause goes on (host)." },
+    kick = { "!kick <player> removes a player (host). Part of the name is enough. Example: !kick bob" },
+    ban = { "!ban <player> <reason> removes a player for good (host). Example: !ban bob cheating. Undo: !unban bob. List: !banlist" },
+    mute = { "!mute <player> and !unmute <player> (host). Example: !mute bob" },
+    players = { "!players lists everybody in the lobby or match (host)." },
+    addbot = { "!addbot 3 adds 3 bots, !removebot 3 takes 3 away. 1 to 10 at a time, in a match (host)." },
+    team = { "!team <player> <number> puts a player on that team, in the lobby (host). Example: !team bob 2" },
+    swap = { "!swap <player> <player> trades their teams, in the lobby (host). Example: !swap bob amy" },
+    shuffle = { "!shuffle mixes the teams, in the lobby (host)." },
+    spec = { "!spec <player> makes a player a spectator, !unspec <player> brings them back, in the lobby (host). Example: !spec bob" },
+    lock = { "!lock: nobody new can join. !unlock: open again (host)." },
+    whitelist = { "!whitelist on: only trusted players can join. !trust bob adds bob, !untrust bob removes bob, !whitelist off ends it (host)." },
+    limit = { "!limit 8 allows at most 8 players, !limit 0 = no limit (host)." },
+    rtv = { "Anyone: !rtv votes to end the match. It ends when 60% of the players have typed it." },
+    kill = { "Anyone: !kill kills your own character, for when you're stuck. Host: !kill <player> for somebody else." },
+    unstuck = { "Anyone, in Battle Royale on Onslaught maps: !unstuck frees you. Stand still for 3 seconds. Once a minute." },
+    giveitem = { "!giveitem <item> <number> puts an item in your own bag to try it (host, Battle Royale). Example: !giveitem big shield 2",
+        "!itemtest checks whether every item of yours exists in this game version." },
+    use = { "Anyone, in Battle Royale: !use <item> uses an item you carry. !big uses your Big Shield. Example: !use big shield" },
+}
+do
+    local same = { again = "addzone", unpause = "pause", unban = "ban", banlist = "ban", unmute = "mute", removebot = "addbot", unspec = "spec", unlock = "lock",
+        trust = "whitelist", untrust = "whitelist", big = "use", itemtest = "giveitem", dropbig = "use", stuck = "unstuck", rockthevote = "rtv" }
+    for k, v in pairs(same) do BRX.HELP[k] = BRX.HELP[v] end
+end
+function BRX.Help(name)
+    name = OX.Lower(OX.Trim(name or "")):gsub("^!", "")
+    local h = BRX.HELP[name]
+    if not h then Say("No help for '" .. name .. "'. Type !help for the list, or for example !help addzone") return false end
+    Say("HOW TO: !" .. name)
+    for _, line in ipairs(h) do Say(line) end
+    return true
+end
+
+--------------------------------------------------------------------------------
+-- !addzone (2026-12-25, owner: "an option to add zones into different gamemodes"): a closing zone in any mode that has none.
+-- The host types !addzone and answers in chat: how many circles (1-4), then for each one how long until it closes and how long
+-- closing takes. Same wall and same storm damage as the BR zone, so friends with and without OX get it. The last circle stays
+-- open (small): in modes with respawns a fully closed one would kill everybody over and over.
+--------------------------------------------------------------------------------
+BRX.AZ = { MAX = 4, LAST = { 0.35, 0.2, 0.15, 0.12 }, SMALL = 700, WAIT = 60 }
+function BRX.AZ.Times(text)                                -- pure: "1m 30s" -> { 60, 30 }; a plain number is seconds; nil = not a time
+    local out = {}
+    local t = OX.Lower(text or ""):gsub("[,/;|]", " "):gsub("(%d)%s+([ms])", "%1%2")
+    for w in t:gmatch("%S+") do
+        if w:find("%d") then
+            local v = nil
+            local a, b = w:match("^(%d+):(%d%d)$")
+            if not a then a, b = w:match("^(%d+)m%a*(%d+)s?%a*$") end
+            if a then v = tonumber(a) * 60 + tonumber(b)
+            elseif w:match("^[%d%.]+m%a*$") then v = (tonumber(w:match("^[%d%.]+")) or -1) * 60
+            elseif w:match("^[%d%.]+s?%a*$") then v = tonumber(w:match("^[%d%.]+")) end
+            if not v or v < 0 then return nil end
+            out[#out + 1] = math.floor(v + 0.5)
+        end
+    end
+    return out
+end
+-- DAMAGE PER CIRCLE (2026-12-25, owner: "able to set a zone damage per zone"). The game's own storm has a table: level 1 to 6 = 2.5, 5, 7.5,
+-- 10, 15 a second and 15 every half second (read from CT_ZoneHazardEffects; level 3 measured in the owner's match: 22.5 in 3 s). It is
+-- a straight line between the levels, so any number from 2.5 to 30 is some level. Less than 2.5 doesn't exist, except none at all.
+function BRX.AZ.Level(d)                                   -- pure: health per second -> the storm's level; 0 = no damage
+    if d <= 0 then return 0 end
+    if d <= 10 then return math.max(1, d / 2.5) end
+    if d <= 15 then return 4 + (d - 10) / 5 end
+    return math.min(6, 7 - 30 / d)
+end
+function BRX.AZ.Dps(level)                                 -- pure: the way back
+    if level <= 0 then return 0 end
+    if level <= 4 then return 2.5 * math.max(1, level) end
+    if level <= 5 then return 10 + (level - 4) * 5 end
+    return 30 / (7 - math.min(6, level))
+end
+function BRX.AZ.Dmg(c, i) return c.dmg or BRX.AZ.Dps(math.min(6, i)) end        -- nothing chosen: every circle hurts a bit more, like in BR
+function BRX.AZ.Num(d) return (string.format("%.1f", d):gsub("%.0$", "")) end
+function BRX.AZ.BadDmg(d)
+    if not d or d ~= 0 and (d < 2.5 or d > 30) then return "Damage is a number from 3 to 30, or 0 for none" end
+end
+function BRX.AZ.Words(text)                                -- pure: the answer in pieces: { v = seconds, raw = the plain number } or { d = damage }; nil = not understood
+    local out = {}
+    local t = OX.Lower(text or ""):gsub("[,/;|]", " "):gsub("(%d)%s+([msdh]%a*)", "%1%2")
+    for w in t:gmatch("%S+") do
+        local d = w:match("^([%d%.]+)[dh]%a*$")
+        if d then
+            if not tonumber(d) then return nil end
+            out[#out + 1] = { d = tonumber(d) }
+        elseif w == "normal" or w == "default" then out[#out + 1] = { normal = true }
+        elseif w:find("%d") then
+            local v = BRX.AZ.Times(w)
+            if not v or #v ~= 1 then return nil end
+            out[#out + 1] = { v = v[1], raw = tonumber(w) }
+        end
+    end
+    return out
+end
+function BRX.AZ.Share(i, n)                                -- pure: size of the circle after i of n closings (1 = full)
+    return 1 - (1 - BRX.AZ.LAST[n]) * i / n
+end
+function BRX.AZ.Bad(wait, close)                           -- pure: nil = fine, or what is wrong
+    if wait and wait > 1800 then return "At most 30 minutes until it closes" end
+    if close and (close < 5 or close > 1800) then return "Closing has to take 5 seconds to 30 minutes" end
+end
+function BRX.AZ.HasOwn(gs)                                 -- Battle Royale brings its own zone
+    local full, comp = "", nil
+    pcall(function() full = OX.Lower(gs:GetFullName()) end)
+    local cls = StaticFindObject("/Script/PortalWarsHangman.PortalWarsHangmanSequenceComponent")
+    if OX.Valid(cls) then pcall(function() comp = gs:GetComponentByClass(cls) end) end
+    return full:find("hangman", 1, true) ~= nil or OX.Valid(comp)
+end
+function BRX.AZ.Ask()                                      -- the question that is open now, on the host's own screen
+    local W = BRX.AZ.w
+    W.at = os.clock()
+    local q
+    if not W.n then q = "How many circles? Type a number from 1 to " .. BRX.AZ.MAX .. " in chat"
+    elseif W.close then q = string.format("Circle %d of %d: how much damage per second outside the wall? 3 to 30, 0 = none, or type normal (%s)", #W.list + 1, W.n,
+        BRX.AZ.Num(BRX.AZ.Dmg({}, #W.list + 1)))
+    elseif W.wait then q = string.format("Circle %d of %d: how long does the closing take? Type a time, like 10s or 1m", #W.list + 1, W.n)
+    else q = string.format("Circle %d of %d: how long until it starts closing? Type a time, like 30s or 1m", #W.list + 1, W.n) end
+    BRX.Tell(OX.LocalPS(), (W.bad and (W.bad .. ". ") or "") .. q, BRX.AZ.WAIT)
+    W.bad = nil
+end
+function BRX.AZ.Close(msg)                                 -- the questions are over
+    BRX.AZ.w, OX.Answer = nil, nil
+    if msg then BRX.Tell(OX.LocalPS(), msg, 4) end
+end
+function BRX.AZ.Take(p)                                    -- one piece of the answer (see Words); false = refused
+    local W = BRX.AZ.w
+    local function done(dmg) W.list[#W.list + 1] = { wait = W.wait, close = W.close, dmg = dmg }; W.wait, W.close = nil, nil end
+    if W.close then
+        if p.normal then done(nil) return true end
+        if W.short and not p.d then done(nil)              -- one line without damage numbers: this is the next circle's time already
+        else
+            local d = p.d or p.raw
+            W.bad = BRX.AZ.BadDmg(d)
+            if W.bad then return false end
+            done(d)
+            return true
+        end
+    end
+    if not p.v then W.bad = "That's not a " .. (W.n and "time" or "number of circles"); return false end
+    if not W.n then
+        if p.v < 1 or p.v > BRX.AZ.MAX then W.bad = "1 to " .. BRX.AZ.MAX .. " circles"; return false end
+        W.n = p.v
+    elseif not W.wait then
+        W.bad = BRX.AZ.Bad(p.v, nil)
+        if W.bad then return false end
+        W.wait = p.v
+    else
+        W.bad = BRX.AZ.Bad(nil, p.v)
+        if W.bad then return false end
+        W.close = p.v
+    end
+    return true
+end
+function BRX.AZ.Reply(text)                                -- a chat line of the host while a question is open
+    local W = BRX.AZ.w
+    if not W then OX.Answer = nil return end
+    local t = OX.Lower(OX.Trim(text))
+    if t == "cancel" or t == "stop" then BRX.AZ.Close("No zone added") return end
+    if not t:match("^%d") and not (W.close and (t == "normal" or t == "default")) then return end                  -- normal chat, not an answer
+    if OX.Addr(OX.GetGameState()) ~= W.world then BRX.AZ.Close() return end
+    local list = BRX.AZ.Words(t)
+    -- at most what is left of this circle: one number for the count, then wait, closing and damage
+    local most = not W.n and 1 or (W.close and 1 or W.wait and 2 or 3)
+    if not list or #list == 0 or #list > most and not W.all then W.bad = "Didn't get that"; BRX.AZ.Ask() return end
+    if W.all then                                          -- 2 numbers per circle = times only, 3 = with damage; "20dmg" always says it itself
+        local plain = 0
+        for _, p in ipairs(list) do if p.v then plain = plain + 1 end end
+        W.short = list[1].v ~= nil and plain == 1 + 2 * list[1].v
+    end
+    for _, p in ipairs(list) do
+        if W.n and #W.list == W.n then break end
+        if not BRX.AZ.Take(p) then break end
+    end
+    if W.short and W.close and not W.bad then BRX.AZ.Take({ normal = true }) end
+    W.short = nil
+    if W.n and #W.list == W.n then BRX.AZ.Close(); BRX.AZ.Go(W.list) else BRX.AZ.Ask() end
+end
+function BRX.AZ.Damage(text)                               -- !addzone damage 10  or one number per circle: 5 10 20; also while the zone runs
+    local A = BRX.AZ
+    local br = not A.plan and A.HasOwn(OX.GetGameState())
+    if not A.plan and not br then BRX.Tell(OX.LocalPS(), "There is no added zone - type !addzone first", 4) return end
+    local got, list, cmd = {}, A.plan, br and "!zone damage" or "!addzone damage"
+    if br then                                             -- Battle Royale: 4 rounds; stays until the game is closed
+        BRX.BRDMG = BRX.BRDMG or { {}, {}, {}, {} }
+        list = BRX.BRDMG
+    end
+    local function now()
+        local out = {}
+        for i, c in ipairs(list) do out[i] = A.Num(c.dmg or br and A.Dps(math.min(6, ZoneFast and i + 1 or i)) or A.Dmg(c, i)) end
+        return table.concat(out, ", ") .. (#out > 1 and " (circle 1 to " .. #out .. ")" or "")
+    end
+    for w in OX.Lower(text):gsub("[,/;|]", " "):gmatch("%S+") do
+        local d = tonumber((w:gsub("%a+$", "")))
+        local bad = w ~= "normal" and A.BadDmg(d)
+        if bad then BRX.Tell(OX.LocalPS(), bad .. ". Example: " .. cmd .. " 10", 5) return end
+        got[#got + 1] = d or false
+    end
+    if #got == 0 then BRX.Tell(OX.LocalPS(), "Damage per second now: " .. now() .. ". Change it: " .. cmd .. " 10, or one per circle: " .. cmd .. " 5 10 20", 8) return end
+    for i, c in ipairs(list) do c.dmg = got[math.min(i, #got)] or nil end
+    Log("zone: damage changed: " .. now())
+    Say("Zone damage per second is now " .. now())
+end
+function BRX.AZ.Text(list)
+    local out = {}
+    for i, c in ipairs(list) do out[i] = string.format("%d) after %s, closes in %s, %s dmg/s", i, Clock(c.wait), Clock(c.close), BRX.AZ.Num(BRX.AZ.Dmg(c, i))) end
+    return table.concat(out, "  ")
+end
+function BRX.AZ.Go(list)
+    local A = BRX.AZ
+    if Zone.custom and Zone.world == OX.Addr(OX.GetGameState()) then ZoneEnd(OX.GetGameState()) end
+    A.plan, A.last, A.run, A.world, A.err = list, list, nil, OX.Addr(OX.GetGameState()), nil
+    -- the wall and the storm are loaded one per step before the zone starts, not all in one frame
+    A.load = { BRX.FENCE.mesh, RING_MESH, RING_MAT, RING_MAT2, STORM_GE, "/Engine/EngineMaterials/Widget3DPassThrough_Translucent.Widget3DPassThrough_Translucent",
+        "/Engine/EngineResources/WhiteSquareTexture.WhiteSquareTexture" }
+    Log("addzone: " .. BRX.AZ.Text(list))
+    Say("Zone added - " .. BRX.AZ.Text(list) .. (tostring(PhaseTag()):find("PreGame", 1, true) and "  (starts with the match)" or ""))
+end
+function BRX.AZ.Off(gs)
+    if Zone.custom and Zone.world == OX.Addr(gs) then ZoneEnd(gs); Zone.off, Zone.offWhy = true, "!addzone off" end
+    BRMap.safe, BRMap.nextRing = nil, nil
+    BRX.AZ.plan, BRX.AZ.run = nil, nil
+end
+function BRX.AZ.Command(rest)
+    local gs, w = OX.GetGameState(), OX.Lower(OX.Trim(rest or ""))
+    if w == "help" then BRX.Help("addzone") return end
+    if not OX.InMatch(gs) then BRX.Tell(OX.LocalPS(), "Start a match first, then type !addzone", 4) return end
+    if not OX.IsHost(gs) then BRX.Tell(OX.LocalPS(), "Only the host can add a zone", 4) return end
+    if w == "off" then
+        BRX.AZ.Close()
+        if BRX.AZ.plan then BRX.AZ.Off(gs); Say("Zone removed.") else BRX.Tell(OX.LocalPS(), "There is no added zone", 3) end
+        return
+    end
+    local dm = w:match("^damage%s*(.*)$") or w:match("^dmg%s*(.*)$")
+    if dm then BRX.AZ.Damage(dm) return end
+    if BRX.AZ.HasOwn(gs) then BRX.Tell(OX.LocalPS(), "Battle Royale already has its own zone (!zone, !zonespeed)", 5) return end
+    if w == "again" then
+        if BRX.AZ.last then BRX.AZ.Close(); BRX.AZ.Go(BRX.AZ.last) else BRX.Tell(OX.LocalPS(), "No zone to repeat yet - type !addzone", 4) end
+        return
+    end
+    BRX.AZ.w = { list = {}, world = OX.Addr(gs) }
+    OX.Answer = BRX.AZ.Reply
+    if w:match("^%d") then                                 -- all in one line: !addzone 2 1m 1m 30s 10s
+        BRX.AZ.w.all = true
+        BRX.AZ.Reply(w)
+        if BRX.AZ.w then BRX.AZ.w.all = nil end
+        return
+    end
+    Say("Adding a zone: the host answers the questions on screen by typing in chat (without !). Type cancel to stop.")
+    BRX.AZ.Ask()
+end
+function BRX.AZ.Place(st)                                  -- pure: middle, size and end of the zone from the map's start points
+    local function middle(l) local x, y, z = 0, 0, 0; for _, p in ipairs(l) do x, y, z = x + p.x / #l, y + p.y / #l, z + p.z / #l end return x, y, z end
+    local function far(p, x, y) return math.sqrt((p.x - x) ^ 2 + (p.y - y) ^ 2) end
+    local x, y, z = middle(st)
+    local d = {}
+    for i, p in ipairs(st) do d[i] = far(p, x, y) end
+    table.sort(d)
+    local mid, keep = d[math.ceil(#d / 2)], {}
+    for _, p in ipairs(st) do if far(p, x, y) <= math.max(mid * 3, 1500) then keep[#keep + 1] = p end end      -- a start point far off the map
+    x, y, z = middle(keep)
+    local r = 0
+    for _, p in ipairs(keep) do r = math.max(r, far(p, x, y)) end
+    -- it ends at a start point near the middle: solid ground, and no team's own base
+    table.sort(keep, function(a, b) return far(a, x, y) < far(b, x, y) end)
+    local e = keep[math.random(1, math.max(1, math.floor(#keep / 5)))]
+    return { cx = x, cy = y, cz = z, r0 = r * 1.2 + 1500, fx = e.x, fy = e.y, starts = keep, last = e }
+end
+-- SPAWN INSIDE (2026-12-25, owner: "whenever people spawn back they spawn inside the zone too"). The game picks its own start points,
+-- which are outside once the circle is smaller. The host moves such a new body at once to a safe place inside: a start point of the map,
+-- or a checked place around the one the zone ends on (same room, floor below, room for a body), so there is always one.
+function BRX.AZ.Warm(gs)                                   -- works those places out ahead, at most 4 ms per call
+    local e, t0 = Zone.last, os.clock()
+    Zone.near = Zone.near or { i = 0, list = {} }
+    local N = Zone.near
+    while N.i < 32 and os.clock() - t0 < 0.004 do
+        local a, d = math.rad((N.i % 8) * 45 + 20 * math.floor(N.i / 8)), ({ 220, 420, 650, 950 })[math.floor(N.i / 8) + 1]
+        N.i = N.i + 1
+        local x, y, z = e.x + math.cos(a) * d, e.y + math.sin(a) * d, e.z
+        if Blocked(gs, e.x, e.y, z + 40, x, y, z + 40) == false and Blocked(gs, x, y, z + 40, x, y, z - 250) == true
+            and BodyBlocked(gs, x, y, z + 15, z + 70) == false then N.list[#N.list + 1] = { x = x, y = y, z = z } end
+        if N.i == 32 then Log("addzone: " .. #N.list .. " of 32 places around the end point are safe to spawn on") end
+    end
+end
+function BRX.AZ.Pick(list, circle, others, used, team, now)             -- pure: the place inside the circle farthest from enemies
+    local best, bestS = nil, -math.huge
+    for _, p in ipairs(list) do
+        local d = math.sqrt((p.x - circle.x) ^ 2 + (p.y - circle.y) ^ 2)
+        if d <= circle.r * 0.85 then
+            local s = 6000
+            for _, o in ipairs(others) do
+                local gap = math.sqrt((p.x - o.x) ^ 2 + (p.y - o.y) ^ 2 + ((p.z or 0) - (o.z or 0)) ^ 2)
+                if gap < 150 then s = s - 1e6                              -- somebody stands there
+                elseif o.team ~= team or team == nil then s = math.min(s, gap) end
+            end
+            for _, u in ipairs(used) do if now - u.at < 4 and (p.x - u.x) ^ 2 + (p.y - u.y) ^ 2 < 150 ^ 2 then s = s - 1e5 end end
+            if s > bestS then best, bestS = p, s end
+        end
+    end
+    return best
+end
+function BRX.AZ.Circle()                                   -- where it is safe: while closing already the size it closes to
+    local R = BRX.AZ.run
+    local r, x, y = ZoneSize(Zone, R.part == "close" and R.to or Zone.f)
+    return { x = x, y = y, r = math.max(r, BRX.AZ.SMALL) }
+end
+function BRX.AZ.MoveIn(gs, ps, try)
+    local pawn = OX.Prop(ps, "PawnPrivate")
+    if not OX.Valid(pawn) or OX.Bool(OX.Prop(pawn, "bTearOff")) or Zone.off or not BRX.AZ.run then return end
+    local x, y = nil, nil
+    pcall(function() local l = pawn:K2_GetActorLocation(); x, y = l.X, l.Y end)
+    if not x then return end
+    local c = BRX.AZ.Circle()
+    if (x - c.x) ^ 2 + (y - c.y) ^ 2 <= (c.r * 0.95) ^ 2 then return end       -- already inside
+    local others = {}
+    for _, o in ipairs(OX.PlayerStates(gs)) do
+        local op = OX.Addr(o) ~= OX.Addr(ps) and OX.Prop(o, "PawnPrivate") or nil
+        if OX.Valid(op) and not OX.Bool(OX.Prop(op, "bTearOff")) then
+            pcall(function() local l = op:K2_GetActorLocation(); others[#others + 1] = { x = l.X, y = l.Y, z = l.Z, team = OX.PSTeam(o) } end)
+        end
+    end
+    local list = {}
+    for _, p in ipairs(Zone.starts) do list[#list + 1] = p end
+    for _, p in ipairs(Zone.near and Zone.near.list or {}) do list[#list + 1] = p end
+    Zone.used = Zone.used or {}
+    local now = os.clock()
+    for i = #Zone.used, 1, -1 do if now - Zone.used[i].at > 4 then table.remove(Zone.used, i) end end
+    local p = BRX.AZ.Pick(list, c, others, Zone.used, OX.PSTeam(ps), now)
+    if not p then Log("addzone: no safe place inside for " .. OX.PSName(ps)) return end
+    Zone.used[#Zone.used + 1] = { x = p.x, y = p.y, at = now }
+    local ok = pcall(function() return pawn:K2_SetActorLocation({ X = p.x, Y = p.y, Z = p.z + 20 }, false, {}, true) end)
+    Log(string.format("addzone: %s spawned outside, moved inside to %.0f,%.0f,%.0f (%s, try %d)", OX.PSName(ps), p.x, p.y, p.z, ok and "ok" or "FAILED", try))
+    -- the game may still be placing a brand-new body: look once more
+    if try < 3 then
+        local pa = OX.Addr(pawn)
+        OX.Later(400, function() if OX.Valid(ps) and OX.Addr(OX.Prop(ps, "PawnPrivate")) == pa and OX.Addr(OX.GetGameState()) == Zone.world then BRX.AZ.MoveIn(gs, ps, try + 1) end end)
+    end
+end
+function BRX.AZ.Bodies(gs)                                 -- 10 times a second: who has a new body?
+    local first = not Zone.bodies
+    Zone.bodies = true
     for _, ps in ipairs(OX.PlayerStates(gs)) do
-        local key = OX.Addr(ps)
-        local pawn = OX.Prop(ps, "PawnPrivate")
-        if not OX.Valid(pawn) then Zone.hurt[key] = nil
-        elseif not OX.Bool(OX.Prop(pawn, "bTearOff")) then
-            local l, px, py = OX.Call(pawn, "K2_GetActorLocation"), nil, nil
-            pcall(function() px, py = l.X, l.Y end)
-            if px and py then
-                local out = (px - cx) ^ 2 + (py - cy) ^ 2 > r * r
-                local had = Zone.hurt[key]
-                if out and (not had or had.level ~= level or had.pawn ~= OX.Addr(pawn)) then
-                    if had then StormOn(ps, false, level) end
-                    local ok, err = StormOn(ps, true, level)
-                    Zone.hurt[key] = { level = level, pawn = OX.Addr(pawn), at = os.clock(), hp = HealthOf(ps) }
-                    -- 2026-12-20 (owner: HP ticking while the game's HUD said SAFE - that label only knows the game's own zone)
-                    if not had and BRX.Mine(ps) then pcall(BRX.Screen, "OUTSIDE THE ZONE - get back inside the wall!", 3) end   -- own screen only, never chat
-                    if not ok and not Zone.err then Zone.err = true; Log("zone: damage FAILED: " .. tostring(err)) end
-                elseif not out and had then
-                    StormOn(ps, false, level)
-                    Zone.hurt[key] = nil
-                elseif had and not had.checked and os.clock() - had.at > 3 then
-                    had.checked = true
-                    Log(string.format("zone: %s outside for 3 s, health %s -> %s", OX.PSName(ps), tostring(had.hp), tostring(HealthOf(ps))))
-                end
+        local key, pawn = OX.Addr(ps), OX.Prop(ps, "PawnPrivate")
+        if OX.Valid(pawn) and not OX.Bool(OX.Prop(pawn, "bTearOff")) then
+            local b, pa = Zone.born[key], OX.Addr(pawn)
+            if not b or b.pawn ~= pa then
+                if b then StormOn(ps, false, 1); Zone.hurt[key] = nil end                       -- a new body starts clean
+                Zone.born[key] = { pawn = pa, at = os.clock(), n = b and b.n + 1 or (first and 1 or 2) }
+                if not first then BRX.SCAN.Body(ps, OX.PSName(ps)); BRX.AZ.MoveIn(gs, ps, 1) end
             end
         end
     end
+end
+function BRX.AZ.Begin(gs, now)
+    local A, st = BRX.AZ, {}
+    if A.startsOf ~= A.world then                          -- one search per match
+        for _, o in ipairs(OX.FindAll(START_CLASSES)) do
+            local l = OX.Call(o, "K2_GetActorLocation")
+            pcall(function() if l.X and l.Z then st[#st + 1] = { x = l.X, y = l.Y, z = l.Z } end end)
+        end
+        A.startsOf, A.starts = A.world, st
+    end
+    if #A.starts < 2 then A.plan = nil; Say("This map has no start points to build a zone from."); return end
+    Zone = BRX.AZ.Place(A.starts)
+    Zone.world, Zone.hurt, Zone.hp, Zone.off, Zone.custom, Zone.born, Zone.f, Zone.idx = A.world, {}, {}, false, true, {}, 1, 1
+    Zone.unit = RING_UNIT
+    local ring, c = BRX.FENCE.Up(gs, Zone)
+    if not ring then
+        Log("addzone: wall for everybody FAILED (" .. tostring(c) .. "), using the BR ring")
+        ring, c = SpawnRing(gs, Zone)
+        Zone.unit = RING_UNIT
+    end
+    if ring then Zone.ring, Zone.comp = ring, c else Zone.why = tostring(c); Log("addzone: no wall (" .. tostring(c) .. "), damage still works") end
+    local _, _, endT = MatchTimer()
+    A.run = { i = 1, part = "wait", t0 = now, endT = endT }
+    Log(string.format("addzone: on, centre %.0f,%.0f radius %.0f, ends near %.0f,%.0f, %d start points, wall %s", Zone.cx, Zone.cy, Zone.r0, Zone.fx, Zone.fy,
+        #A.starts, OX.Valid(ring) and "up" or "MISSING"))
+    -- OX players dress the wall when they read this line. Not the BR line: 0.3.22 and older would search for a BR ring that isn't there
+    Say("A closing zone is on this map - stay inside the wall!")
+    Say(string.format("Circle 1 of %d starts closing in %s", #A.plan, Clock(A.plan[1].wait)))
+end
+function BRX.AZ.NewRound(gs)                               -- everybody got a new body within 3 s and the match clock was set again
+    local n, now = 0, os.clock()
+    for _, ps in ipairs(OX.PlayerStates(gs)) do
+        local b = Zone.born[OX.Addr(ps)]
+        if not b or b.n < 2 or now - b.at > 3 then return false end
+        n = n + 1
+    end
+    if n < 2 then return false end
+    local _, _, endT = MatchTimer()
+    return endT ~= nil and endT ~= BRX.AZ.run.endT
+end
+function BRX.AZ.Tick()
+    local A = BRX.AZ
+    if A.w and os.clock() - A.w.at > A.WAIT then A.Close("No answer - no zone added") end
+    if not A.plan then return end
+    local gs = OX.GetGameState()
+    if not gs or OX.Addr(gs) ~= A.world or not OX.IsHost(gs) then A.plan, A.run = nil, nil return end       -- that match is gone
+    if #A.load > 0 then local o = LoadObj(table.remove(A.load, 1)); if o then BRX.Keep(o) end return end
+    local tag = tostring(PhaseTag())
+    if tag:find("PreGame", 1, true) then return end
+    if tag:find("PostGame", 1, true) then Log("addzone: match over"); A.Off(gs) return end
+    local now = ServerTime(gs)
+    if not now then return end
+    if not A.run then A.Begin(gs, now) return end
+    if Zone.off or not Zone.custom or Zone.world ~= A.world then return end
+    local R, n = A.run, #A.plan
+    local c = A.plan[R.i]
+    if R.part == "wait" and now - R.t0 >= c.wait then
+        R.part, R.t0, R.from, R.to = "close", now, Zone.f, A.Share(R.i, n)
+        Say(string.format("Circle %d of %d is closing - %s to get inside! Outside you lose %s health a second", R.i, n, Clock(c.close), A.Num(A.Dmg(c, R.i))))
+    end
+    if R.part == "close" then
+        local p = math.min(1, (now - R.t0) / c.close)
+        Zone.f = R.from + (R.to - R.from) * p
+        if p >= 1 then
+            if R.i < n then
+                R.i, R.part, R.t0 = R.i + 1, "wait", now
+                Zone.idx = R.i
+                Say(string.format("Circle %d of %d starts closing in %s", R.i, n, Clock(A.plan[R.i].wait)))
+            else R.part = "done"; Say("Last circle - it stays like this. Stay inside!") end
+        end
+    end
+    local r, cx, cy = ZoneSize(Zone, Zone.f)
+    r = math.max(r, A.SMALL)
+    if r ~= R.r then                                       -- only while it moves
+        R.r = r
+        BRMap.safe = { x = cx, y = cy, r = r, z = Zone.cz, fx = Zone.fx, fy = Zone.fy }
+        if Zone.ring and OX.Valid(Zone.ring) then
+            local k = r / Zone.unit
+            pcall(function() Zone.ring:K2_SetActorLocation({ X = cx, Y = cy, Z = Zone.cz }, false, {}, true) end)
+            pcall(function() Zone.ring:SetActorScale3D({ X = k, Y = k, Z = Zone.tall or RING_TALL }) end)
+            RingParams(cx, cy, Zone.cz, r)
+        end
+    end
+    BRX.FENCE.Move(Zone, cx, cy, r, R.part ~= "close")
+    local goal = R.part ~= "done" and R.i or 0              -- the circle it closes to next: on the map, and told to the friends
+    if goal ~= R.goal then
+        R.goal = goal
+        local nr, nx, ny = nil, nil, nil
+        if goal > 0 then nr, nx, ny = ZoneSize(Zone, A.Share(goal, n)); nr = math.max(nr, A.SMALL) end
+        BRMap.nextRing = nr and { x = nx, y = ny, r = nr } or nil
+        BRX.PointAt(gs, Zone.ring, BRX.FENCE.list and 5 or 3, nr)
+    end
+    if os.clock() - (R.hurtAt or 0) < 0.5 then return end
+    R.hurtAt = os.clock()
+    BRX.AZ.Warm(gs)
+    BRX.HurtOutside(gs, cx, cy, r, A.Level(A.Dmg(A.plan[R.i], R.i)))
+    if A.NewRound(gs) then Log("addzone: new round, the zone starts over"); ZoneEnd(gs); A.run = nil end
 end
 
 -- AN OX PLAYER WHO ISN'T THE HOST. The wall arrives as a plain white model. Until 2026-12-17 it was looked for once, 1.5 s after the
 -- host's chat line: if it wasn't there yet it stayed white ("a big white 3D wall coming in"), and nobody but the host had rings or
 -- events on the map. Now: a few looks from round 1 on, spread out (each one walks every placed model), until the wall is there.
 BRX.LOOKS = { 1, 3, 6, 12, 25, 60 }
-function BRX.ActorsOf(path)                                -- the engine's own list of actors in the level (not a walk over every object); nil = failed
+-- 2026-12-25 (Plaiz as a guest: 142-169 ms per look, 356 ms with the report): reading one entry costs far more than the engine's list itself.
+-- tail = read only the newest that many. Returns the list, how many there are in all, and the engine's raw list.
+function BRX.ActorsOf(path, tail)                          -- the engine's own list of actors in the level (not a walk over every object); nil = failed
     local gsl, cls, pc, got = StaticFindObject("/Script/Engine.Default__GameplayStatics"), StaticFindObject(path), OX.LocalPC(), {}
     if not OX.Valid(gsl) or not OX.Valid(cls) or not OX.Valid(pc) then return nil end
     if not pcall(function() gsl:GetAllActorsOfClass(pc, cls, got) end) then return nil end
-    local out = {}
-    OX.EachObj(got, function(a) out[#out + 1] = a end)
-    return out
+    local out, total = {}, #got
+    if tail and total > tail then OX.EachObj(table.move(got, total - tail + 1, total, 1, {}), function(a) out[#out + 1] = a end)
+    else OX.EachObj(got, function(a) out[#out + 1] = a end) end
+    return out, math.max(total, #out), got
+end
+-- is this actor the host's wall (1) or the event marker (2)?
+function BRX.WallKind(a, all)
+    if not OX.Valid(a) or not (all or tonumber(OX.Prop(a, "Role")) ~= 0) then return nil end      -- 0 = part of the map, not sent by the host
+    local c = OX.Prop(a, "StaticMeshComponent")
+    local m = OX.Valid(c) and OX.Prop(c, "StaticMesh") or nil
+    if OX.Valid(m) then
+        local n = ""
+        pcall(function() n = m:GetFullName() end)
+        if n:find("SM_Hangman_Ring_HP", 1, true) then return 1, c end
+    elseif OX.Valid(c) then
+        local sy = nil
+        pcall(function() sy = a:GetActorScale3D().Y end)
+        if tonumber(sy) and math.abs(sy - BRX.MARK) < 0.01 then return 2 end
+    end
+end
+-- the whole list, once a match, 400 at a time: what it finds is used by the next look
+function BRX.WalkWhole(got, last)
+    local world, i, f = BRMap.world, last, {}
+    local function step()
+        if BRMap.world ~= world or (f.ring and f.mark) then return end
+        local from = math.max(1, i - 399)
+        local ok = pcall(function() OX.EachObj(table.move(got, from, i, 1, {}), function(a)
+            local k, c = BRX.WallKind(a, true)
+            if k == 1 and not f.ring then f.ring, f.comp = a, c elseif k == 2 and not f.mark then f.mark = a end
+        end) end)
+        if f.ring or f.mark then BRMap.wallFound = f end
+        i = from - 1
+        if ok and i >= 1 then OX.Later(1, step) end
+    end
+    if last >= 1 then OX.Later(1, step) end
 end
 function BRX.FindWall(all, tail)
     local ring, rcomp, mark = nil, nil, nil
     local t0 = os.clock()
-    local list = BRX.ActorsOf("/Script/Engine.StaticMeshActor")
-    -- 2026-12-19: until today this list was always empty (OX.EachObj couldn't read the out table). Now it really has the map's
-    -- actors: say how many and how long a look takes, so the logs show whether it needs trimming.
-
+    local whole = all and BRMap.wallWhole ~= BRMap.world and (tail or 1500) >= 1500
+    tail = tail or 1500
+    -- 2026-12-20: what the host sends is spawned after the map loads, so it sits at the END of the engine's list: the last 1500, newest
+    -- first. The rest at most once per match, as a fallback, spread over many frames.
+    local list, total, got = BRX.ActorsOf("/Script/Engine.StaticMeshActor", tail)
     if not list and (BRMap.wallWalks or 0) < 5 then                -- the actor list failed: the slow walk, 5 times at most
         BRMap.wallWalks = (BRMap.wallWalks or 0) + 1
         local ok, l2 = pcall(FindAllOf, "StaticMeshActor"); list = ok and l2 or nil
     end
     list = list or {}
-    -- 2026-12-20 (Kup's 0.3.19 BR logs as a guest: 11392 actors checked in 120-280 ms, up to 8 looks a match = the BR stutter):
-    -- what the host sends is spawned after the map loads, so it sits at the END of the engine's actor list. Look at the last
-    -- 1500 only (newest first); the whole list at most once per match, as a fallback.
-    local first, total = 1, #list
-    local whole = all and BRMap.wallWhole ~= BRMap.world and (tail or 1500) >= 1500
-    tail = tail or 1500
-    if whole and tail >= 1500 then BRMap.wallWhole = BRMap.world elseif total > tail then first = total - tail + 1 end
-    for i = total, first, -1 do
-        local a = list[i]
-        if OX.Valid(a) and (all or tonumber(OX.Prop(a, "Role")) ~= 0) then                -- 0 = part of the map, not sent by the host
-            local c = OX.Prop(a, "StaticMeshComponent")
-            local m = OX.Valid(c) and OX.Prop(c, "StaticMesh") or nil
-            if OX.Valid(m) then
-                local n = ""
-                pcall(function() n = m:GetFullName() end)
-                if n:find("SM_Hangman_Ring_HP", 1, true) then ring, rcomp = a, c end
-            elseif OX.Valid(c) then
-                local sy = nil
-                pcall(function() sy = a:GetActorScale3D().Y end)
-                if tonumber(sy) and math.abs(sy - BRX.MARK) < 0.01 then mark = a end
-            end
-            if ring and mark then break end
-        end
+    total = total or #list
+    local f = BRMap.wallFound
+    if f and OX.Valid(f.ring) then ring, rcomp = f.ring, f.comp end
+    if f and OX.Valid(f.mark) then mark = f.mark end
+    local n = 0
+    for i = #list, math.max(1, #list - tail + 1), -1 do
+        if ring and mark then break end
+        n = n + 1
+        local k, c = BRX.WallKind(list[i], all)
+        if k == 1 and not ring then ring, rcomp = list[i], c elseif k == 2 and not mark then mark = list[i] end
+    end
+    if whole then
+        BRMap.wallWhole = BRMap.world
+        if got and total > tail and not ring then BRX.WalkWhole(got, total - tail) end
     end
     BRMap.wallSaid = (BRMap.wallSaid or 0) + 1
     if BRMap.wallSaid <= 6 then Log(string.format("zone: wall look checked %d of %d actors (%s) in %.0f ms, found wall %s, events %s",
-        total - first + 1, total, whole and "all" or (all and "newest" or "sent only"), (os.clock() - t0) * 1000, tostring(ring ~= nil), tostring(mark ~= nil))) end
+        n, total, whole and "newest, the rest follows" or (all and "newest" or "sent only"), (os.clock() - t0) * 1000, tostring(ring ~= nil), tostring(mark ~= nil))) end
     return ring, rcomp, mark
 end
 -- 2026-12-18 (friends saw no wall; the host's damage ran): what of the host's world is here? Counts the map's own StaticMeshActors
 -- against the ones the host sent, and names a few, so one friend's log says whether the host's wall is missing or not recognised.
 function BRX.WallReport()
-    local list = BRX.ActorsOf("/Script/Engine.StaticMeshActor") or {}
+    local list, total = BRX.ActorsOf("/Script/Engine.StaticMeshActor", 600)          -- the host's are the newest; the map's own are only counted
+    list = list or {}
     local sent, names, sizes = 0, {}, {}
     for _, a in ipairs(list) do
         if OX.Valid(a) and tonumber(OX.Prop(a, "Role")) ~= 0 then
@@ -1691,7 +2376,7 @@ function BRX.WallReport()
             end
         end
     end
-    Log(string.format("zone: here: %d map pieces, %d sent by the host%s", #list - sent, sent, #names > 0 and (": " .. table.concat(names, ", ")) or ""))
+    Log(string.format("zone: here: %d map pieces, %d sent by the host%s", (total or #list) - sent, sent, #names > 0 and (": " .. table.concat(names, ", ")) or ""))
 end
 function BRX.GuestRing(comp)
     local G = BRMap.gz
@@ -1705,39 +2390,63 @@ function BRX.GuestRing(comp)
     -- 2026-12-20 (owner in a public BR: 8 looks of 45-146 ms, "0 sent by the host"): a host without OX never sends a wall.
     -- Without the host's OX chat line: after 2 looks, one cheap look (newest 200) every 30 s.
     local quiet = not BRMap.oxHost and G.n >= 2 and not G.ring
-    if (idx >= 1 or BRMap.oxHost) and now >= G.at and (not G.ring or not G.mark and (G.more or 0) < 2 and G.n < #BRX.LOOKS) then
+    if (idx >= 1 or BRMap.oxHost) and now >= G.at and (not G.ring or not G.mark and not G.custom and (G.pointed or (G.more or 0) < 2 and G.n < #BRX.LOOKS)) then
         G.n = G.n + 1
         G.at = now + (quiet and 30 or (BRX.LOOKS[G.n] or 15))
         if G.ring then G.more = (G.more or 0) + 1 end
         -- 2026-12-20 (Dubl's log: 90 ms per look every round after the wall was found): with the wall known, only the event
         -- marker is missing, and the host spawns it last - the newest 200 are enough
-        local ring, rcomp, mark = BRX.FindWall(G.n % 2 == 0 and not quiet, (G.ring or quiet) and 200 or nil)
+        -- 2026-12-25: the host's pointers first (cheap). The first look is only that; the search is for hosts on an older version.
+        local ring, rcomp, mark, custom = BRX.FindPointed()
+        if ring then G.pointed, G.custom, G.fence = true, custom ~= false and custom ~= "br", custom == "fence" or custom == "br" end
+        if not G.pointed and G.n > 1 then ring, rcomp, mark = BRX.FindWall(G.n % 2 == 0 and not quiet, (G.ring or quiet) and 200 or nil) end
+        if G.pointed then G.at = now + 5 end
         G.mark = mark or G.mark
         if ring and not G.ring then
             G.ring = ring
             BRMap.oxHost = true
             Zone = { world = BRMap.world, hurt = {}, hp = {}, guest = true }
-            Log(string.format("zone: dressed the host's wall on look %d: %s, events from the host: %s", G.n, tostring(StyleRing(rcomp)), tostring(mark ~= nil)))
+            if G.fence then
+                BRX.FENCE.list, G.fenceAll = nil, false
+                BRX.FENCE.Dress(ring, tonumber((ring:GetActorScale3D() or {}).Z) or 1)
+            else Log(string.format("zone: dressed the host's wall on look %d: %s, events from the host: %s", G.n, tostring(StyleRing(rcomp)), tostring(mark ~= nil))) end
         elseif not G.ring and (G.n <= #BRX.LOOKS or G.n % 8 == 0) then
             Log("zone: the host's wall isn't here yet (look " .. G.n .. ")")
-            if G.n == 4 or G.n == #BRX.LOOKS then pcall(BRX.WallReport) end
+            if G.n == 4 or G.n == #BRX.LOOKS then OX.Later(500, function() pcall(BRX.WallReport) end) end      -- not in the same frame as the look
         end
     end
     if not G.ring then return end
-    BRX.MeasureRing(G.ring)
+    if not G.fence then BRX.MeasureRing(G.ring) end
     local x, y, z, r, tall, yaw = nil, nil, nil, nil, nil, 0
     pcall(function()
         local l, sc = G.ring:K2_GetActorLocation(), G.ring:GetActorScale3D()
-        x, y, z, r, tall, yaw = l.X, l.Y, l.Z, sc.X * RING_UNIT, sc.Z, G.ring:K2_GetActorRotation().Yaw
+        x, y, z, r, tall, yaw = l.X, l.Y, l.Z, sc.X * (G.fence and BRX.FENCE.unit or RING_UNIT), sc.Z, G.ring:K2_GetActorRotation().Yaw
     end)
     if not x or not r then return end
     if not G.r0 and idx >= 1 then G.r0 = r / math.max(ZONE_STEPS[math.min(idx, #ZONE_STEPS)], 0.1) end
     BRMap.safe = { x = x, y = y, r = r, z = z }
     RingParams(x, y, z, r)
-    local share = tall - RING_TALL
-    if G.r0 and idx >= 1 and share > 0.0005 and share < 5 then       -- an older host doesn't send it: then only the wall itself is drawn
+    local share = tall - (G.fence and 1 or RING_TALL)
+    if not G.custom and G.r0 and idx >= 1 and share > 0.0005 and share < 5 then       -- an older host doesn't send it: then only the wall itself is drawn
         local nx, ny, nr = BRX.NextRing(x, y, r, yaw, share, G.r0, ZONE_STEPS[math.min(idx + 1, #ZONE_STEPS)])
         BRMap.nextRing = { x = nx, y = ny, r = math.max(nr, 600) }
+    end
+    if G.custom or G.fence and not G.fenceAll then         -- !addzone: the host's pointer carries the size of the next circle, 0 = last one
+        if now >= (G.nextAt or 0) then
+            G.nextAt = now + 3
+            local p, _, _, _, more, last = BRX.FindPointed()
+            if p then G.nextR = more end
+            if G.fence and not G.fenceAll and last then      -- the pieces can arrive a moment later than the pointer
+                G.fenceAll = BRX.FENCE.Collect(last, G.ring)
+                if G.fenceAll then Log("zone: all " .. BRX.FENCE.n .. " wall pieces of the host are here") end
+            end
+        end
+        local to = tonumber(G.nextR) or 0
+        if not G.custom then                               -- Battle Royale: worked out above from its own rounds
+        elseif to > 1 and to < r then
+            local nx, ny, nr = BRX.NextRing(x, y, r, yaw, math.max(0, share), 1, to)
+            BRMap.nextRing = { x = nx, y = ny, r = nr }
+        else BRMap.nextRing = nil end
     end
     if not G.mark or not OX.Valid(G.mark) then return end
     local ex, ey, er, name, on = nil, nil, nil, nil, false
@@ -2187,7 +2896,7 @@ local function PlaceActor(gs, path, s)
     pcall(function() gps:FinishSpawningActor(a, at, 0) end)
     if not Front[path] then                                 -- first one: measure it, then turn it the right way
         MeasureFront(a, path)
-        if Front[path] ~= 0 then pcall(function() a:K2_SetActorRotation({ Pitch = 0, Yaw = want - Front[path], Roll = 0 }, true) end) end
+        if Front[path] ~= 0 then pcall(function() a.RootComponent:K2_SetWorldRotation({ Pitch = 0, Yaw = want - Front[path], Roll = 0 }, false, {}, false) end) end
     end
     pcall(function() a:Activate() end)
     if path == STATION and not BRMap.shopSaid then
@@ -2287,7 +2996,7 @@ LootTick = function(gs, t)
             if k == 2 then BRMap.shops = BRMap.shops or {}; table.insert(BRMap.shops, a) end
             if k == 1 then BRMap.boxes = BRMap.boxes or {}; table.insert(BRMap.boxes, { a = a, x = l.s.x, y = l.s.y, z = l.s.z }) end
             BRMap.placed[k] = BRMap.placed[k] + 1
-            if BRMap.placed[k] == 1 then Log("br loot: first " .. (k == 1 and "crate" or "station") .. " placed, active=" .. tostring(OX.Call(a, "IsActive"))) end
+            if BRMap.placed[k] == 1 then Log("br loot: first " .. (k == 1 and "crate" or "station") .. " placed, active=" .. tostring((OX.Call(a, "IsActive")))) end
         elseif l.moved or busy then                        -- waiting at the end of the list, or given up
         else BRMap.lootFail = BRMap.lootFail + 1; Log("br loot: could not place " .. l.path:match("([%w_]+)$") .. ": " .. tostring(why)) end
     end
@@ -2312,7 +3021,22 @@ BRX.EFFECT = {
 -- effect = a GameplayEffect (GE_...), ability = a GameplayAbility (GA_...), code = a function in custom_items.lua.
 -- times: the item's amount = how often it is applied; seconds: on for that long, then taken off again (effects only).
 -- The whole guide is in HOW_TO_MAKE_ITEMS.txt. Only the host needs these files.
-BRX.EFFECT.damage = { "/MOD_Hangman/Events/ExtraDamage/GE_ZoneEvent_ExtraDamage.GE_ZoneEvent_ExtraDamage_C", seconds = true }
+-- 2026-12-25, checked in the game's files: "damage" was the zone event's effect, which doubles the damage you TAKE. No effect in the game
+-- makes one player's shots stronger, so it is now the time event's effect: moves, shoots and reloads a third faster (= a third more damage).
+BRX.EFFECT.damage = { "/MOD_Hangman/Events/TimeBubble/GE_ZoneEvent_TimeBubble.GE_ZoneEvent_TimeBubble_C", seconds = true }
+-- Speed lasts 3 s in the game (x1.25) and was put on again every 0.9 s without taking the old one off: 3 to 4 of them at once.
+BRX.EFFECT.speed.seconds, BRX.EFFECT.speed.renew = true, 2.6
+BRX.EFFECT.ice = { "/Game/GameplayAbilities/GameplayEffects/Movement/GE_IceMovement_Base.GE_IceMovement_Base_C", seconds = true }      -- slides, twice as fast
+BRX.EFFECT.storm = { "storm", seconds = true, own = true }  -- the zone doesn't hurt you for some seconds (BRX.HurtOutside asks BRX.StormSafe)
+BRX.EFFECT.jump = { "jump", run = function(_, pawn, amount) pawn:LaunchCharacter({ X = 0, Y = 0, Z = 600 + 200 * amount }, false, true) end }
+BRX.LATER = { ice = true, storm = true, jump = true }      -- newer names: somebody's own effect with the same name goes first
+BRX.MADE = {}
+for k, e in pairs(BRX.EFFECT) do BRX.MADE[k] = e end
+function BRX.StormSafe(ps)
+    local b = BRMap.bags and BRMap.bags[OX.Addr(ps)]
+    local t = b and b.timed and b.timed.storm
+    return t ~= nil and os.clock() < t.till
+end
 BRX.OWN = {}
 function BRX.ParseEffect(line)                             -- pure: name and effect, or nil and what is wrong
     if line:match("^%s*#") or line:match("^%s*$") then return nil end
@@ -2336,7 +3060,7 @@ function BRX.ParseEffect(line)                             -- pure: name and eff
     return name, { path, ability = kind == "ability", seconds = kind == "effect" and how == "seconds" }
 end
 function BRX.LoadOwn()                                     -- once per match, before items.txt
-    for k in pairs(BRX.OWN) do BRX.EFFECT[k] = nil end
+    for k in pairs(BRX.OWN) do BRX.EFFECT[k] = BRX.MADE[k] end
     BRX.OWN, BRX.Code = {}, nil
     local f = io.open(MOD_DIR .. "effects.txt", "r")
     if not f then return end
@@ -2344,7 +3068,7 @@ function BRX.LoadOwn()                                     -- once per match, be
     for raw in f:lines() do
         n, line = n + 1, raw
         local name, e = BRX.ParseEffect(line)
-        if name and BRX.EFFECT[name] then Log("effects.txt line " .. n .. ": " .. name .. " is already taken")
+        if name and BRX.EFFECT[name] and not (BRX.LATER[name] and not BRX.OWN[name]) then Log("effects.txt line " .. n .. ": " .. name .. " is already taken")
         elseif name then BRX.EFFECT[name], BRX.OWN[name] = e, true; Log("effects.txt: " .. name .. " = " .. e[1])
         elseif e then Log("effects.txt line " .. n .. " ignored: " .. e) end
     end
@@ -2379,7 +3103,7 @@ function BRX.ParseItem(line)                               -- pure: one line of 
     local effect = OX.Lower(f[2] or "")
     if name == "" or line:match("^%s*#") or not BRX.EFFECT[effect] then return nil end
     local function num(i, lo, hi, d) return math.max(lo, math.min(hi, math.floor(tonumber(f[i]) or d))) end
-    return { name = name, effect = effect, amount = num(3, 1, (effect == "speed" or BRX.EFFECT[effect].seconds) and 30 or BRX.EFFECT[effect].code and 9999 or 8, 8), secs = num(4, 1, 20, 6), start = num(5, 0, 5, 1),
+    return { name = name, effect = effect, amount = num(3, 1, BRX.EFFECT[effect].seconds and 30 or BRX.EFFECT[effect].code and 9999 or 8, 8), secs = num(4, 1, 20, 6), start = num(5, 0, 5, 1),
              most = math.max(1, num(6, 1, 5, 2)), key = num(7, 5, 9, 5), where = BRX.Where(f[8]), floor = num(9, 1, 20, 6),
              chance = tonumber(f[10]) and num(10, 1, 100, 50) or nil, pack = num(11, 1, 100, 50),
              image = (f[12] or ""):match("^[%w_%-]+%.png$") }
@@ -2573,7 +3297,7 @@ function BRX.Arms(ps, on, secs)
     local pawn = OX.Prop(ps, "PawnPrivate")
     if not OX.Valid(pawn) or OX.Bool(OX.Prop(pawn, "bTearOff")) then return end
     local ok, err = pcall(function()
-        local move = StaticFindObject(ARMS_MOVE)
+        local move = Loaded[ARMS_MOVE]                      -- 2026-12-25: was a search by name (up to 32 ms) at every start and end
         if not OX.Valid(move) then if not on then return end; move = LoadObj(ARMS_MOVE) end
         local anim = pawn.FirstPersonMesh:GetAnimInstance()
         if not OX.Valid(move) or not OX.Valid(anim) then error("animation or arms not there") end
@@ -2652,6 +3376,24 @@ function BRX.Look(ps, it, on)                              -- everything the hos
         end
     end)
 end
+function BRX.Healthy(ps)                                  -- full health? Not known = no
+    local h, m = HealthOf(ps), nil
+    pcall(function() m = tonumber(ps.PawnPrivate.HealthComponent.HealthAttributeSet.MaxHealth.CurrentValue) end)
+    return h ~= nil and m ~= nil and m > 0 and h >= m - 0.5
+end
+function BRX.Timed(ps, me, fx, secs)                       -- an effect that lasts; a second one makes it longer, never stronger
+    local path, now, pa = fx[1], os.clock(), OX.Addr(ps.PawnPrivate)
+    me.timed = me.timed or {}
+    local t = me.timed[path]
+    local left = t and t.pawn == pa and math.max(0, t.till - now) or 0
+    if not fx.own then
+        if left > 0 then BRX.Effect(ps, path, false) end
+        local ok, err = BRX.Effect(ps, path, true)
+        if not ok then me.timed[path] = nil; return false, err end
+    end
+    me.timed[path] = { till = now + left + secs, pawn = pa, renew = fx.renew, again = fx.renew and now + fx.renew, own = fx.own }
+    return true
+end
 function BRX.Use(ps, i)
     if not BRMap.isCase or not BRMap.since or not BRX.On("items") then Say("Items are only in Battle Royale on Onslaught maps.") return end
     local it = i and BRX.Items()[i]
@@ -2662,6 +3404,7 @@ function BRX.Use(ps, i)
     local hp, armor, part = BRX.Shield(ps)
     if it.effect == "shield" and not part then Log("items: can't read the shield of " .. who) return end
     if it.effect == "shield" and part >= 0.999 then BRX.Tell(ps, it.name .. ": your shield is already full", 2) return end
+    if it.effect == "heal" and BRX.Healthy(ps) then BRX.Tell(ps, it.name .. ": your health is already full", 2) return end
     me.use = { i = i, at = os.clock(), pawn = OX.Addr(pawn), hp = hp or 0, armor = armor or 0 }
     if not (BRX.Mine(ps) and BRX.HudOn()) then BRX.Tell(ps, string.format("Using %s... %d", it.name, it.secs), 2, BRX.IsFull(it)) end
     BRX.Look(ps, it, true)
@@ -2672,19 +3415,12 @@ function BRX.Finish(ps, me, i)
     local path, ok, err, done = BRX.EFFECT[it.effect][1], true, nil, 0
     local fx = BRX.EFFECT[it.effect]
     if fx.code then ok, err = BRX.RunCode(ps, path, it.amount); done = ok and 1 or 0
-    elseif fx.seconds then
-        ok, err = BRX.Effect(ps, path, true)
-        if ok then
-            me.timed = me.timed or {}
-            me.timed[path] = { till = os.clock() + it.amount, pawn = OX.Addr(ps.PawnPrivate) }
-            done = 1
-        end
-    elseif it.effect == "speed" then
-        ok, err = BRX.Effect(ps, path, true)
-        if ok then me.speed = { till = os.clock() + it.amount, nextAt = os.clock() + 0.9, pawn = OX.Addr(ps.PawnPrivate) }; done = 1 end
+    elseif fx.run then ok, err = pcall(fx.run, ps, ps.PawnPrivate, it.amount); done = ok and 1 or 0
+    elseif fx.seconds then ok, err = BRX.Timed(ps, me, fx, it.amount); done = ok and 1 or 0
     else
         for _ = 1, it.amount do
             if it.effect == "shield" then local _, _, part = BRX.Shield(ps); if (part or 1) >= 0.999 then break end end
+            if it.effect == "heal" and BRX.Healthy(ps) then break end
             if fx.ability then ok, err = BRX.Ability(ps, path) else ok, err = BRX.Effect(ps, path, true) end
             if not ok then break end
             done = done + 1
@@ -2697,6 +3433,23 @@ function BRX.Finish(ps, me, i)
         if BRX.IsFull(it) and BRX.Mine(ps) then BRX.Pop() end
         BRX.Tell(ps, it.effect == "shield" and (part1 >= 0.999 and "Shield full!" or "Shield stronger!") or (it.name .. " used!"), 2.5, BRX.IsFull(it))
     else BRX.Tell(ps, it.name .. " didn't work - you keep it", 3) end
+end
+function BRX.ItemTest()                                    -- !itemtest: does everything the items need exist in this game version? One item per 0.3 s
+    local list, bad = BRX.Items(), {}
+    for i, it in ipairs(list) do
+        OX.Later(i * 300, function()
+            local fx, why = BRX.EFFECT[it.effect], nil
+            if not fx then why = "effect " .. it.effect .. " is gone"
+            elseif fx.code then
+                if not BRX.Code then local ok, t = pcall(dofile, MOD_DIR .. "custom_items.lua"); BRX.Code = ok and type(t) == "table" and t or nil; if not ok then why = tostring(t) end end
+                if not why and type((BRX.Code or {})[fx[1]]) ~= "function" then why = "custom_items.lua has no function " .. fx[1] end
+            elseif fx[1]:sub(1, 1) == "/" and not LoadObj(fx[1]) then why = "not in this game version: " .. fx[1] end
+            Log("itemtest: " .. it.name .. " (" .. it.effect .. "): " .. (why or "ok"))
+            if why then bad[#bad + 1] = it.name end
+            if i == #list then BRX.Tell(OX.LocalPS(), #bad == 0 and "All " .. #list .. " items are ready" or "Doesn't work: " .. table.concat(bad, ", ") .. " (reason in UE4SS.log)", 6) end
+        end)
+    end
+    if #list == 0 then BRX.Tell(OX.LocalPS(), "There are no items - add some in the launcher", 4) end
 end
 BRX.RESTOCK = 45                                           -- seconds until a buy station has a new one
 BRX.CRATE_CHANCE = { [0] = 0.2, 0.2, 0.3, 0.4, 0.5, 1 }    -- owner 2026-12-16: grey 20 %, green 30, blue 40, purple 50, gold always
@@ -2855,14 +3608,24 @@ function BRX.Ask(text)                                     -- in somebody else's
     if os.clock() - (BRX.askAt or -9) < 1 then return end
     BRX.askAt = os.clock()
     if not BRMap.card and not BRMap.oxHost then BRX.Screen("This host has no OX items", 2) return end
-    local best, top = nil, -1
-    for _, w in ipairs(OX.FindAll({ "WBP_TextChat_C" })) do
-        local score = (OX.Call(w, "IsVisible") == true and 2 or 0) + (OX.Call(w, "IsInViewport") == true and 1 or 0)
-        if score > top then best, top = w, score end
+    -- 2026-12-25 (friends' logs: 58 ms on every key press): finding the chat box walks over every object. It is kept while it is on screen.
+    local best, top = BRX.chatBox, -1
+    if not (OX.Valid(best) and OX.Call(best, "IsInViewport") == true) then
+        best = nil
+        for _, w in ipairs(OX.FindAll({ "WBP_TextChat_C" })) do
+            local score = (OX.Call(w, "IsVisible") == true and 2 or 0) + (OX.Call(w, "IsInViewport") == true and 1 or 0)
+            if score > top then best, top = w, score end
+        end
+        BRX.chatBox = best
     end
     local was, turns = BRX.Channel(), 0
     local ok = best ~= nil and pcall(function()
-        while turns < 6 and not BRX.Channel():find("Lobby", 1, true) do best:CycleChatChannel(); turns = turns + 1 end
+        -- 2026-12-20 (Plaiz's log: 16 key presses went out on Team chat, the host in another squad heard none; typed "!big"
+        -- worked): in a match there is no "Lobby" channel. Take the first channel that isn't team/squad/party chat.
+        local function shared(c) c = OX.Lower(c) return c ~= "" and not c:find("team", 1, true) and not c:find("squad", 1, true) and not c:find("party", 1, true) end
+        local seen = {}
+        while turns < 6 and not shared(BRX.Channel()) do seen[#seen + 1] = BRX.Channel(); best:CycleChatChannel(); turns = turns + 1 end
+        if not BRX.chanSaid then BRX.chanSaid = true; Log("items: chat channels tried: " .. table.concat(seen, ", ") .. " -> " .. BRX.Channel()) end
         best:SendMessage(FText(text))
     end)
     local used = BRX.Channel()
@@ -2901,7 +3664,9 @@ function BRX.Share(gs, ps)
     end
     bag.card, bag.cardN, bag.cardY, bag.cardZ = a, n, y, z
     -- only once someone has one (no line per player at the start of every match)
-    if bag.saidY ~= y and (y % 10 > 0 or y >= 10000 or bag.saidY) then
+    -- 2026-12-20 (Dubl: his pickup never came by chat, only his use did): a new card means the number changed or the old card
+    -- is gone - always say it (a remembered line from the last match had the same number and was skipped)
+    if y % 10 > 0 or y >= 10000 or bag.saidY then
         bag.saidY = y
         local using = y >= 10000
         Say(string.format("%s carries %d Big Shield%s #%d", OX.PSName(ps), y % 10, using and " (using one)" or "", y))
@@ -3343,11 +4108,14 @@ function BRX.ItemTick(gs)
         local up = BRX.Alive(pawn)
         for path, t in pairs(me and me.timed or {}) do      -- own effects that last a number of seconds
             if not up or OX.Addr(pawn) ~= t.pawn then me.timed[path] = nil
-            elseif now > t.till then me.timed[path] = nil; BRX.Effect(ps, path, false) end
-        end
-        if me and me.speed then                            -- the game's speed effect lasts 1 second: renew it until the time is up
-            if not up or now > me.speed.till or OX.Addr(pawn) ~= me.speed.pawn then me.speed = nil
-            elseif now >= me.speed.nextAt then me.speed.nextAt = now + 0.9; BRX.Effect(ps, BRX.EFFECT.speed[1], true) end
+            elseif now > t.till then
+                me.timed[path] = nil
+                if not t.own then BRX.Effect(ps, path, false) end
+                for _, it in ipairs(BRX.Items()) do if BRX.EFFECT[it.effect][1] == path then BRX.Tell(ps, it.name .. " is over", 2) break end end
+            elseif t.again and now >= t.again then         -- the game's own effect is shorter: take it off, put it on again
+                t.again = now + t.renew
+                BRX.Effect(ps, path, false); BRX.Effect(ps, path, true)
+            end
         end
         if me and me.use then
             local u = me.use
@@ -3485,7 +4253,9 @@ local function MapPicture()
     for k, path in pairs(MAP_PIC) do
         if full:find("multiteam_" .. k, 1, true) then
             local name = path:match("([%w_]+)$")
-            for _, dir in ipairs({ path, "/MOD_Hangman/UI/HUD/Macromap/Preview/" .. name }) do      -- the newer game may keep only one of them
+            local a, b = path, "/MOD_Hangman/UI/HUD/Macromap/Preview/" .. name
+            if k == "erosion" or k == "sanctum" then a, b = b, a end       -- 13 of 13 logs: only there on these two, and a miss costs 40 ms
+            for _, dir in ipairs({ a, b }) do      -- the newer game may keep only one of them
                 local t = FindOrLoad(dir .. "." .. name)
                 Log("minimap picture: " .. dir .. " " .. (t and "loaded" or "not there"))
                 if t then return t, dir end
@@ -3549,11 +4319,9 @@ end
 -- the south base and both northern stations land where they should). Other maps show the picture only until that is checked there.
 BRX.HALF = { multiteam_erosion = 50000 }
 local DOT = "/Game/UI/Common/Materials/M_UI_Circle.M_UI_Circle"
-function BRX.MapBuild(scene)
-    local D = { scene = OX.Addr(scene), at = {} }
-    local tree = OX.Prop(scene, "WidgetTree")
-    local root, dot = OX.Valid(tree) and OX.Prop(tree, "RootWidget") or nil, FindOrLoad(DOT)
-    if not OX.Valid(root) or not dot then error("map screen has no root") end
+function BRX.MapCanvas(D, tree)                            -- the 1000 x 1000 box with the dots and rings (BR map screen and !addzone map)
+    local dot = FindOrLoad(DOT)
+    if not dot then error("no dot picture for the map") end
     local function New(c) return StaticConstructObject(StaticFindObject("/Script/UMG." .. c), tree) end
     local box, canvas = New("SizeBox"), New("CanvasPanel")
     box:SetWidthOverride(1000); box:SetHeightOverride(1000)
@@ -3594,9 +4362,17 @@ function BRX.MapBuild(scene)
     Put(label, "label")
     D.at.label:SetAutoSize(true)
     box:SetVisibility(3)                                    -- never takes clicks
+    D.box = box
+    return box
+end
+function BRX.MapBuild(scene)
+    local D = { scene = OX.Addr(scene), at = {} }
+    local tree = OX.Prop(scene, "WidgetTree")
+    local root = OX.Valid(tree) and OX.Prop(tree, "RootWidget") or nil
+    if not OX.Valid(root) then error("map screen has no root") end
+    local box = BRX.MapCanvas(D, tree)
     local slot = root:AddChildToOverlay(box)
     slot:SetHorizontalAlignment(2); slot:SetVerticalAlignment(2)
-    D.box = box
     local bg = OX.Prop(scene, "Background")
     if OX.Valid(bg) and OX.Valid(BRMap.pic) then pcall(BRX.BigMapPut, bg, BRMap.pic); D.bg = bg end
     if not BRX.drawSaid then BRX.drawSaid = true; Log("big map: you, the zone and events are drawn on it") end
@@ -3616,6 +4392,23 @@ function BRX.MapShow(D, name, half, x, y, size)
     if ps and w.size ~= ps then w.size = ps; D.at[name]:SetSize({ X = ps, Y = ps }) end
     if w.on ~= true then w.on = true; D[name]:SetVisibility(3) end
 end
+function BRX.MapBase(D, half, ox, oy)                      -- you, the circle now (coloured), the next one (white); ox, oy = middle of the map
+    local me = OX.LocalPS()
+    local pawn = OX.Valid(me) and OX.Prop(me, "PawnPrivate") or nil
+    local x, y, yaw = nil, nil, nil
+    if OX.Valid(pawn) and not OX.Bool(OX.Prop(pawn, "bTearOff")) then
+        pcall(function() local l = pawn:K2_GetActorLocation(); x, y, yaw = l.X, l.Y, pawn:K2_GetActorRotation().Yaw end)
+    end
+    BRX.MapShow(D, "me", half, x and x - ox, y and y - oy, 20)
+    local a = math.rad(yaw or 0)
+    BRX.MapShow(D, "nose", half, x and x - ox + math.cos(a) * half * 0.026, y and y - oy + math.sin(a) * half * 0.026, 10)
+    local sf = BRMap.safe
+    local on = sf and Zone.world == BRMap.world and not Zone.off
+    BRX.MapShow(D, "safeRing", half, on and sf.x - ox or nil, on and sf.y - oy or nil, on and sf.r / half * 1000 or nil)
+    local nx = on and BRMap.nextRing or nil
+    BRX.MapShow(D, "nextRing", half, nx and nx.x - ox or nil, nx and nx.y - oy or nil, nx and nx.r / half * 1000 or nil)
+    return x, y, on, sf, nx
+end
 function BRX.MapDraw()
     if not BRX.bigOn or BRX.drawErr or not BRMap.since or os.clock() < (BRX.lookAt or 0) then return end
     if BRMap.half == nil then
@@ -3634,20 +4427,8 @@ function BRX.MapDraw()
     if not OX.Valid(scene) then BRX.lookAt = os.clock() + 0.5 return end      -- map not open: look twice a second, not five times
     if not BRX.Draw or BRX.Draw.scene ~= OX.Addr(scene) or not OX.Valid(BRX.Draw.box) then BRX.Draw = BRX.MapBuild(scene) end
     local D, half = BRX.Draw, BRMap.half
-    local me = OX.LocalPS()
-    local pawn = OX.Valid(me) and OX.Prop(me, "PawnPrivate") or nil
-    local x, y, yaw = nil, nil, nil
-    if OX.Valid(pawn) and not OX.Bool(OX.Prop(pawn, "bTearOff")) then
-        pcall(function() local l = pawn:K2_GetActorLocation(); x, y, yaw = l.X, l.Y, pawn:K2_GetActorRotation().Yaw end)
-    end
-    BRX.MapShow(D, "me", half, x, y, 20)
-    local a = math.rad(yaw or 0)
-    BRX.MapShow(D, "nose", half, x and x + math.cos(a) * half * 0.026, y and y + math.sin(a) * half * 0.026, 10)
-    local sf, ev = BRMap.safe, BRMap.event
-    local on = sf and Zone.world == BRMap.world and not Zone.off
-    BRX.MapShow(D, "safeRing", half, on and sf.x or nil, on and sf.y or nil, on and sf.r / half * 1000 or nil)
-    local nx = on and BRMap.nextRing or nil
-    BRX.MapShow(D, "nextRing", half, nx and nx.x or nil, nx and nx.y or nil, nx and nx.r / half * 1000 or nil)
+    local x, y, on, sf, nx = BRX.MapBase(D, half, 0, 0)
+    local ev = BRMap.event
     if not BRX.placeSaid and x and on then
         BRX.placeSaid = true
         Log(string.format("big map: you at %.0f,%.0f, ring %.0f,%.0f r %.0f, next %.0f,%.0f r %.0f, ring shown %s", x, y, sf.x, sf.y, sf.r, nx and nx.x or 0, nx and nx.y or 0, nx and nx.r or 0, tostring(OX.Call(D.safeRing, "IsVisible"))))
@@ -4301,7 +5082,7 @@ local function OnCommand(text, sender, isLocal)
     end
     -- 2026-12-19 (owner: "they tried the commands when dubl was host, none worked"): host commands only run when the host types
     -- them; a friend's try was dropped without a word. Say so in the log (at most once per command and player every 30 s).
-    local HOSTCMD = { swscan = true, zone = true, swbus = true, swportal = true }
+    local HOSTCMD = { swscan = true, zone = true, addzone = true, swbus = true, swportal = true }
     if not isLocal and (HOSTCMD[cmd] or Commands[cmd]) then
         BRX.cmdSaid = BRX.cmdSaid or {}
         local k = cmd .. "|" .. tostring(sender)
@@ -4339,20 +5120,47 @@ local function OnCommand(text, sender, isLocal)
         local d = math.sqrt((l.X - s.x) ^ 2 + (l.Y - s.y) ^ 2)
         local h = Zone.hurt and Zone.hurt[OX.Addr(me)]
         local msg = string.format("You are %.0f m %s the zone wall (circle %.0f m wide). Zone damage on you: %s%s", math.abs(s.r - d) / 100,
-            d > s.r and "OUTSIDE" or "inside", s.r / 50, h and ("ON, level " .. tostring(h.level)) or "off", Zone.off and " | zone is OFF" or "")
+            d > s.r and "OUTSIDE" or "inside", s.r / 50, h and ("ON, " .. BRX.AZ.Num(BRX.AZ.Dps(h.level)) .. " health a second") or "off", Zone.off and " | zone is OFF" or "")
         Say(msg); Log("zonewhere: " .. msg .. string.format(" | me %.0f,%.0f centre %.0f,%.0f r %.0f", l.X, l.Y, s.x, s.y, s.r))
+        return
+    end
+    -- !help <command> and !addzone help: anyone may ask, the host's game answers (a guest's typed line reaches it by chat)
+    local topic = cmd == "help" and OX.Trim(rest or "") or (cmd == "addzone" and OX.Lower(OX.Trim(rest or "")) == "help" and "addzone") or ""
+    if topic ~= "" then
+        if not OX.IsHost() then return end
+        if not isLocal then                                -- friends: one answer every 5 s, so nobody floods the chat
+            if os.clock() - (BRX.helpAt or -9) < 5 then return end
+            BRX.helpAt = os.clock()
+        end
+        BRX.Help(topic)
+        return
+    end
+    if cmd == "zoneview" and isLocal then                    -- on your own screen: the wall as players without OX see it
+        if not BRX.FENCE.list then BRX.Screen("There is no zone wall in this match right now", 3) return end
+        BRX.FENCE.plain = not BRX.FENCE.plain
+        BRX.FENCE.View()
+        BRX.Screen(BRX.FENCE.plain and "This is the wall players without OX see. !zoneview again = back" or "Your own wall is back", 4)
+        return
+    end
+    if cmd == "addzone" and isLocal then BRX.AZ.Command(rest) return end
+    if cmd == "zone" and isLocal and (BRX.AZ.plan or BRX.AZ.last) and OX.IsHost() and not BRX.AZ.HasOwn(OX.GetGameState()) then       -- the added zone
+        local w = OX.Lower(OX.Trim(rest or ""))
+        if w == "on" then w = "again" end
+        if w:find("^damage") or w:find("^dmg") then BRX.AZ.Command(w) return end
+        if w == "off" or w == "again" then BRX.AZ.Command(w) else Say("Added zone: " .. (BRX.AZ.plan and BRX.AZ.Text(BRX.AZ.plan) or "off") .. ". !zone on | off") end
         return
     end
     if cmd == "zone" and isLocal and OX.IsHost() then                                        -- 2026-12-18 owner: "an option to turn off the zone"
         local gs, w = OX.GetGameState(), OX.Lower(rest or "")
-        if w == "off" then
+        if w:find("^damage") or w:find("^dmg") then BRX.AZ.Damage((w:gsub("^%a+%s*", "")))
+        elseif w == "off" then
             pcall(ZoneEnd, gs); Zone.world, Zone.off = OX.Addr(gs), true
             Log("zone: off (!zone off)"); Say("Zone OFF for this match: no wall, no damage. !zone on brings it back.")
         elseif w == "on" then
             Zone = { world = OX.Addr(gs), hurt = {}, hp = {}, off = false, lastSet = BRX.ZoneLive() }
             Log("zone: on again (!zone on)"); Say("Zone ON again: it starts over from full size.")
         else
-            Say("Zone is " .. ((Zone.off and "OFF") or "on") .. ". Type !zone off or !zone on. The launcher's Battle Royale tab sets it for every match.")
+            Say("Zone is " .. ((Zone.off and "OFF") or "on") .. ". Type !zone off, !zone on or !zone damage 10. The launcher's Battle Royale tab sets it for every match.")
         end
         return
     end
@@ -4523,6 +5331,8 @@ local function OnCommand(text, sender, isLocal)
 
     if cmd == "help" then
         Say("Match: !start [force] !restart !endmatch !timeleft !time <set|add|remove> <m:ss> !zonelook <1-4> !zonespeed <fast|normal>")
+        Say("How does a command work? Type !help and its name, like !help addzone")
+        Say("Zone in any mode: !addzone (asks you how many circles, the times and the damage) | !addzone damage 10 | !addzone again | !addzone off")
         Say("!players !kick !ban !unban !banlist !addbot [n] !removebot [n] !shuffle !mute !unmute")
         Say("Lobby: !lock !unlock !whitelist on|off !trust <name> !untrust <name> !limit <n> | anyone: !rtv (vote to end the match)")
         Say("!pause !unpause !spec <player> !unspec <player> !team <player> <number> !swap <player> <player> !kd [player] !use <item> !unstuck !kill [player] !effects")
@@ -4655,6 +5465,19 @@ local function OnCommand(text, sender, isLocal)
         return
     end
 
+    if (cmd == "giveitem" or cmd == "itemtest") and isLocal then           -- 2026-12-25: try items without looking for them in crates
+        local gs, me = OX.GetGameState(), OX.LocalPS()
+        if not OX.IsHost(gs) then BRX.Tell(me, "Only the host can do that", 3) return end
+        if not OX.InMatch(gs) or not BRMap.isCase or not BRX.On("items") then BRX.Tell(me, "Items are only in Battle Royale on Onslaught maps", 4) return end
+        local list = BRX.Items()
+        if cmd == "itemtest" then BRX.ItemTest() return end
+        local name, n = OX.Trim(rest or ""):match("^(.-)%s*(%d*)$")
+        local i = BRX.Find(name)
+        if not i then local l = {}; for k, it in ipairs(list) do l[k] = it.name end; BRX.Tell(me, "No item '" .. name .. "'. You have: " .. table.concat(l, ", "), 5) return end
+        BRX.Bag(me).n[i] = math.min(list[i].most, BRX.Bag(me).n[i] + math.max(1, tonumber(n) or 1))
+        BRX.Tell(me, "You have " .. BRX.Bag(me).n[i] .. " x " .. list[i].name .. " - press " .. tostring(BRX.KeyName(i)), 4)
+        return
+    end
     if cmd == "effects" then                                               -- names for own items: what the game has loaded right now
         local names, seen = {}, {}
         local ok, list = pcall(FindAllOf, "BlueprintGeneratedClass")
@@ -4846,12 +5669,340 @@ OX.GameLoop(100, function()
     end
 end)
 
+-- THE MAP (2026-12-25, owner: "it also needs to show the map and where the zone is like in Onslaught BR"). Only Battle Royale has a
+-- map screen, so this is an own panel with the same drawing (BRX.MapCanvas / MapBase): M opens and closes it, for the host and for
+-- every friend with OX. Arena maps have no overhead picture in the game files: it is photographed once from above. The camera hangs just
+-- above the highest start point and only sees what is below it, so roofs are not in the way. Plain colours without light (BaseColor).
+BRX.AZ.SHOT = 1024
+function BRX.AZ.Panel()
+    local mgr = OX.Call(StaticFindObject("/Script/UI1047.Default__UI1047Helpers"), "GetSceneManager", OX.LocalPC())
+    local root = OX.Valid(mgr) and OX.Prop(mgr, "SceneRoot") or nil
+    local canvas, tree = OX.Valid(root) and OX.Prop(root, "SceneRootPanel") or nil, OX.Valid(root) and OX.Prop(root, "WidgetTree") or nil
+    if not OX.Valid(canvas) or not OX.Valid(tree) then error("no UI scene root") end
+    local function New(c) return StaticConstructObject(StaticFindObject("/Script/UMG." .. c), tree) end
+    local D = { at = {} }
+    local back, over, pic = New("Border"), New("Overlay"), New("Image")
+    back:SetBrushColor({ R = 0.035, G = 0.045, B = 0.11, A = 0.9 })
+    back:SetPadding({ Left = 0, Top = 0, Right = 0, Bottom = 0 })
+    pcall(function() back:SetClipping(1) end)                -- the first ring may reach past the edge
+    back:SetContent(over)
+    pic:SetVisibility(1)
+    local a = over:AddChildToOverlay(pic)
+    a:SetHorizontalAlignment(0); a:SetVerticalAlignment(0)
+    over:AddChildToOverlay(BRX.MapCanvas(D, tree))
+    local cs = canvas:AddChildToCanvas(back)
+    cs:SetAnchors({ Minimum = { X = 0.5, Y = 0.5 }, Maximum = { X = 0.5, Y = 0.5 } })
+    cs:SetAlignment({ X = 0.5, Y = 0.5 })
+    cs:SetAutoSize(true)
+    cs:SetZOrder(640)
+    pcall(function() back:SetRenderScale({ X = 0.75, Y = 0.75 }) end)
+    back:SetVisibility(1)
+    D.back, D.pic = back, pic
+    return D
+end
+function BRX.AZ.Area(sf)                                   -- the piece of world on the map: middle, half size, camera height
+    local full = ""
+    pcall(function() full = OX.Lower(OX.GetGameState():GetFullName()) end)
+    local st = BRX.AZ.startsOf == BRMap.world and BRX.AZ.starts or nil
+    if not st then
+        st = {}
+        for _, o in ipairs(OX.FindAll(START_CLASSES)) do
+            pcall(function() local l = o:K2_GetActorLocation(); if l.X and l.Z then st[#st + 1] = { x = l.X, y = l.Y, z = l.Z } end end)
+        end
+        BRX.AZ.starts, BRX.AZ.startsOf = st, BRMap.world
+    end
+    local at = #st >= 2 and BRX.AZ.Place(st) or { cx = sf.x, cy = sf.y, cz = sf.z or 0, r0 = sf.r, starts = {} }
+    local top = nil
+    for _, p in ipairs(at.starts) do top = math.max(top or p.z, p.z) end
+    local out = { x = at.cx, y = at.cy, half = at.r0 * 1.04, z = (top or at.cz) + 350 }
+    for k, v in pairs(BRX.HALF) do if full:find(k, 1, true) then out.x, out.y, out.half, out.known = 0, 0, v, true end end
+    return out
+end
+function BRX.AZ.ShotFile(n)                                -- tries that never finished (the game closed while taking the photo)
+    local path = MOD_DIR .. "mapphoto.try"
+    if n == nil then
+        local f = io.open(path, "r")
+        local v = f and tonumber(f:read("*l") or "") or 0
+        if f then f:close() end
+        return v
+    end
+    local f = io.open(path, "w")
+    if f then f:write(tostring(n)); f:close() end
+end
+function BRX.AZ.Shoot(M)                                   -- a camera of this PC only, never sent to anyone
+    local gps, lib = StaticFindObject("/Script/Engine.Default__GameplayStatics"), StaticFindObject("/Script/Engine.Default__KismetRenderingLibrary")
+    local cls, gs, A = StaticFindObject("/Script/Engine.SceneCapture2D"), OX.GetGameState(), M.area
+    if not OX.Valid(gps) or not OX.Valid(lib) or not OX.Valid(cls) then error("no camera class") end
+    -- a picture format without transparency: this kind of photo has 0 in it, which would show nothing on screen
+    local rt = lib:CreateRenderTarget2D(gs, 16, 16, 2, { R = 0, G = 0, B = 0, A = 1 }, false, false)
+    if not OX.Valid(rt) then error("no picture to draw on") end
+    rt.OverrideFormat = 26
+    lib:ResizeRenderTarget2D(rt, BRX.AZ.SHOT, BRX.AZ.SHOT)
+    M.D.pic:SetBrushResourceObject(rt)                       -- the panel keeps it alive
+    M.rt = rt
+    -- straight down, up on the picture = +Y like the BR pictures (pitch -90, yaw 90). Turned here already: K2_SetActorRotation fails in
+    -- the game ("expected 3 parameters", owner's match 2026-12-25), so there was no photo
+    local at = { Rotation = { X = -0.5, Y = 0.5, Z = 0.5, W = 0.5 }, Translation = { X = A.x, Y = A.y, Z = A.z }, Scale3D = { X = 1, Y = 1, Z = 1 } }
+    local cam = gps:BeginDeferredActorSpawnFromClass(gs, cls, at, 1, nil, 0)
+    if not OX.Valid(cam) then error("no camera") end
+    M.cam = cam
+    local c = OX.Prop(cam, "CaptureComponent2D")
+    c.bCaptureEveryFrame, c.bCaptureOnMovement = false, false
+    c.ProjectionType, c.OrthoWidth = 1, A.half * 2
+    c.bAutoCalculateOrthoPlanes, c.bUpdateOrthoPlanes = false, false      -- on, it moves the camera back above the roof
+    c.CaptureSource, c.TextureTarget = 7, rt
+    gps:FinishSpawningActor(cam, at, 0)
+    for _, ps in ipairs(OX.PlayerStates(gs)) do                             -- no players in the photo
+        local pawn = OX.Prop(ps, "PawnPrivate")
+        if OX.Valid(pawn) then pcall(function() c:HideActorComponents(pawn, true) end) end
+    end
+    c:CaptureScene()
+    M.capture = c
+end
+function BRX.AZ.MapGone()
+    local M = BRX.AZ.map
+    BRX.AZ.map = nil
+    if not M then return end
+    if M.cam and OX.Valid(M.cam) then pcall(function() M.cam:K2_DestroyActor() end) end
+    if M.D and OX.Valid(M.D.back) then pcall(function() M.D.back:RemoveFromParent() end) end
+    if M.tried then BRX.AZ.ShotFile(0) end
+end
+function BRX.AZ.Live()                                     -- is there an added zone in this match, ours or the host's?
+    local gs, G = OX.GetGameState(), BRMap.gz
+    if not gs or OX.Addr(gs) ~= BRMap.world or not BRMap.safe or Zone.world ~= BRMap.world or Zone.off then return false end
+    if Zone.custom then return BRX.AZ.run ~= nil end
+    return G ~= nil and G.custom == true and G.ring ~= nil and OX.Valid(G.ring)
+end
+function BRX.AZ.MapStep()                                  -- one thing per call, so nothing of it is a long frame
+    local M, now = BRX.AZ.map, os.clock()
+    if not BRX.AZ.Live() then
+        if M and (M.world ~= BRMap.world or now - (M.seen or 0) > 3) then BRX.AZ.MapGone()
+        elseif M and M.on and M.D then M.on = false; M.D.back:SetVisibility(1) end
+        return
+    end
+    if M and (M.world ~= BRMap.world or M.D and not BRX.OnScreen(M.D.back)) then BRX.AZ.MapGone(); M = nil end
+    if not M then BRX.AZ.map = { world = BRMap.world, step = 1, seen = now, at = now + 1 } return end
+    M.seen = now
+    if M.step == 1 and now >= M.at then
+        M.area = BRX.AZ.Area(BRMap.safe); M.step = 2
+    elseif M.step == 2 then
+        M.D = BRX.AZ.Panel(); M.step = 3
+    elseif M.step == 3 then                                  -- the picture: the BR one where the game has it, else a photo
+        M.step = 5
+        local pic = M.area.known and MapPicture() or nil
+        if pic then
+            M.D.pic:SetBrushFromTexture(pic, false); M.D.pic:SetVisibility(3)
+        elseif BRX.AZ.ShotFile() >= 2 then
+            Log("zone map: no photo, the game closed twice while taking one (delete HostTools\\mapphoto.try to try again)")
+        else
+            BRX.AZ.ShotFile(BRX.AZ.ShotFile() + 1)
+            M.tried = true
+            local t0 = os.clock()
+            local ok, err = pcall(BRX.AZ.Shoot, M)
+            Log(string.format("zone map: photo from above %.0f,%.0f height %.0f, %.0f wide: %s (%.0f ms)", M.area.x, M.area.y, M.area.z, M.area.half * 2,
+                ok and "ok" or tostring(err), (os.clock() - t0) * 1000))
+            if ok then M.D.pic:SetVisibility(3); M.step, M.at = 4, now + 1.5
+            else M.failed, M.tried = true, nil; BRX.AZ.ShotFile(0) end                 -- an error isn't a crash: try again next match
+        end
+        BRX.Screen("Press M for the map and the zone", 5)
+    elseif M.step == 4 and now >= M.at then                  -- once more: the first photo can miss things the graphics card didn't have ready
+        M.shots = (M.shots or 0) + 1
+        M.at = now + 1.5
+        if M.shots == 1 then pcall(function() M.capture:CaptureScene() end)
+        else
+            M.step = 5
+            if OX.Valid(M.cam) then pcall(function() M.cam:K2_DestroyActor() end) end
+            M.cam, M.capture, M.tried = nil, nil, nil
+            BRX.AZ.ShotFile(0)
+        end
+    end
+    if M.on and M.D then BRX.MapBase(M.D, M.area.half, M.area.x, M.area.y) end
+end
+function BRX.AZ.MapKey()
+    local M = BRX.AZ.map
+    if not M or not M.D or M.step < 4 or not BRX.AZ.Live() or BRX.Typing() then return end
+    if not M.on and OX.Bool(OX.Prop(OX.LocalPC(), "bShowMouseCursor")) then return end      -- a menu is open
+    M.on = not M.on
+    if M.on then BRX.MapBase(M.D, M.area.half, M.area.x, M.area.y) end
+    M.D.back:SetVisibility(M.on and 3 or 1)
+    if not M.said then M.said = true; Log("zone map: opened with M") end
+end
+
+-- THE SCANNER (2026-12-25, owner: "add scanners so whenever I test it with my friends it's there"). Every line starts with "zonescan".
+-- It only reads. HOST: circle, everyone's place, storm on or off, health, and how each respawn ended. FRIEND: what arrived on their PC:
+-- the wall, its paint, the circles, the map, and where their own body was after a respawn (did the host's move reach them?).
+BRX.SCAN = { n = 0 }
+function BRX.SCAN.Spot(ps)                                 -- where somebody is: x, y, z, distance past the wall (minus = inside)
+    local pawn, sf = OX.Prop(ps, "PawnPrivate"), BRMap.safe
+    if not OX.Valid(pawn) or OX.Bool(OX.Prop(pawn, "bTearOff")) or not sf then return nil end
+    local x, y, z = nil, nil, nil
+    pcall(function() local l = pawn:K2_GetActorLocation(); x, y, z = l.X, l.Y, l.Z end)
+    if not x then return nil end
+    return x, y, z, math.sqrt((x - sf.x) ^ 2 + (y - sf.y) ^ 2) - sf.r, pawn
+end
+function BRX.SCAN.Say(text) Log("zonescan " .. (Zone.custom and "HOST " or "FRIEND ") .. text) end
+function BRX.SCAN.Body(ps, who)                            -- a new body: where it is at once, after 0.6 s and after 2 s
+    local world, out, first = BRMap.world, {}, OX.Addr(OX.Prop(ps, "PawnPrivate"))
+    local function look(tag)
+        if BRMap.world ~= world or not OX.Valid(ps) then return end
+        local x, y, z, d, pawn = BRX.SCAN.Spot(ps)
+        if x and OX.Addr(pawn) ~= first then x = nil end
+        out[#out + 1] = tag .. " " .. (x and string.format("%.0f,%.0f,%.0f %s by %.0f", x, y, z, d > 0 and "OUTSIDE" or "inside", math.abs(d)) or "no body")
+        if tag == "2s" then
+            BRX.SCAN.Say("respawn " .. who .. ": " .. table.concat(out, " | "))
+            local c = BRX.SCAN.count or { ok = 0, bad = 0 }
+            BRX.SCAN.count = c
+            if x and d > 0 then c.bad = c.bad + 1 elseif x then c.ok = c.ok + 1 end
+        end
+    end
+    look("0s")
+    OX.Later(600, function() look("0.6s") end)
+    OX.Later(2000, function() look("2s") end)
+end
+function BRX.SCAN.Wall()
+    local F, c, n = BRX.FENCE, Look.comp, 0
+    for k, a in ipairs(F.list or {}) do if k > 1 and OX.Valid(a) then n = n + 1 end end
+    local fence = F.list and string.format("blue pieces %d/%d%s, ", n, F.n, F.plain and " shown by !zoneview" or "") or "no blue pieces, "
+    if F.list and F.list[2] and OX.Valid(F.list[2]) then     -- on a friend's PC this is what the model file says: 0 = you can walk through it
+        local solid = OX.Call(OX.Prop(F.list[2], "StaticMeshComponent"), "GetCollisionEnabled")
+        fence = fence .. "solid " .. tostring(solid) .. (tonumber(solid) and tonumber(solid) > 0 and " (WRONG, people get stuck)" or "") .. ", "
+    end
+    if not OX.Valid(c) then return fence .. "own wall MISSING" end
+    local mat = "?"
+    pcall(function() mat = OX.ClassName(c:GetMaterial(0)) end)
+    return fence .. "own wall up, visible " .. tostring((OX.Call(c, "IsVisible"))) .. ", paint " .. mat
+end
+function BRX.SCAN.Map()
+    local M = BRX.AZ.map
+    if BRX.AZ.mapErr == BRMap.world then return "ERROR" end
+    if not M then return "none" end
+    return (M.on and "open" or "closed") .. ", step " .. M.step .. ", photo " .. (M.failed and "FAILED" or M.rt and "taken" or "no") .. ", opened " .. tostring(M.said == true)
+end
+function BRX.SCAN.Tick()
+    local S, now = BRX.SCAN, os.clock()
+    if not BRX.AZ.Live() then
+        if S.world and (S.world ~= BRMap.world or now - S.seen > 5) then
+            local c = S.count or { ok = 0, bad = 0 }
+            Log(string.format("zonescan END: %d respawns ended inside, %d OUTSIDE", c.ok, c.bad))
+            S.world, S.count, S.body = nil, nil, nil
+        end
+        return
+    end
+    S.seen = now
+    if S.world ~= BRMap.world then S.world, S.at, S.count, S.body = BRMap.world, 0, nil, nil end
+    local me = OX.LocalPS()
+    if not Zone.custom and OX.Valid(me) then                 -- the host's own loop reports everybody's bodies (BRX.AZ.Bodies)
+        local pawn = OX.Prop(me, "PawnPrivate")
+        if OX.Valid(pawn) and not OX.Bool(OX.Prop(pawn, "bTearOff")) then
+            local a = OX.Addr(pawn)
+            if S.body and S.body ~= a then S.Body(me, "me") end
+            S.body = a
+        end
+    end
+    if now < S.at then return end
+    S.at = now + 10
+    local sf, nx = BRMap.safe, BRMap.nextRing
+    S.Say(string.format("circle %.0f,%.0f r %.0f, next %s, wall %s, map %s", sf.x, sf.y, sf.r, nx and string.format("%.0f,%.0f r %.0f", nx.x, nx.y, nx.r) or "none", S.Wall(), S.Map()))
+    if Zone.custom then
+        local R, list = BRX.AZ.run, {}
+        for _, ps in ipairs(OX.PlayerStates(OX.GetGameState())) do
+            local x, _, _, d, pawn = S.Spot(ps)
+            local h, hp = Zone.hurt[OX.Addr(ps)], nil
+            if x then pcall(function() hp = HealthOf(ps) end) end
+            list[#list + 1] = OX.PSName(ps) .. (OX.PSIsBot(ps) and " (bot)" or "") .. " " .. (x and string.format("%s %.0f hp %s%s", d > 0 and "OUT" or "in", math.abs(d), tostring(hp), h and " STORM" or "") or "dead")
+        end
+        S.Say(string.format("part %s of circle %s/%s, phase %s: %s", tostring(R.part), tostring(R.i), tostring(#(BRX.AZ.plan or {})), tostring(PhaseTag()), table.concat(list, "; ")))
+    elseif OX.Valid(me) then
+        local x, y, z, d = S.Spot(me)
+        S.Say(x and string.format("me %.0f,%.0f,%.0f %s by %.0f", x, y, z, d > 0 and "OUTSIDE" or "inside", math.abs(d)) or "me: no body")
+    end
+end
+
+OX.GameLoop(500, function()                                -- the scanner of the added zone, on the host's and on every friend's PC
+    if BRX.SCAN.err or not BRX.SCAN.world and not (Zone.custom or BRMap.gz and BRMap.gz.custom) then return end
+    local ok, err = BRX.Part("zone scanner", BRX.SCAN.Tick)
+    if not ok then BRX.SCAN.err = true; Log("zonescan ERROR: " .. tostring(err)) end
+end)
+OX.GameLoop(200, function()                                -- !addzone's own map
+    if BRX.AZ.mapErr == BRMap.world or not BRX.AZ.map and not (Zone.custom or BRMap.gz and BRMap.gz.custom) then return end
+    local ok, err = BRX.Part("zone map", BRX.AZ.MapStep)
+    if not ok then BRX.AZ.mapErr = BRMap.world; Log("zone map ERROR: " .. tostring(err)); pcall(BRX.AZ.MapGone) end
+end)
 OX.GameLoop(200, function()                                -- the open map screen, 5 times a second
     if not BRX.bigOn then return end
     local ok, err = BRX.Part("big map", BRX.MapDraw)
     if not ok and not BRX.drawErr then BRX.drawErr = true; Log("big map drawing ERROR: " .. tostring(err)) end
 end)
 
+-- LOADED BEFORE THE FIGHT (2026-12-25; log of 12-20: first zone 123 ms, first legendary crate 76 ms, first shield use 32 ms, first
+-- event 34 ms). Everything BR needs later is loaded in the warm-up, one thing every 0.3 s, and put on the game instance's own keep
+-- list (the same way OXSkins keeps its models), because the engine throws away what nobody uses.
+BRX.Warm = { world = nil, q = nil, n = 0, ms = 0, worst = 0, missing = {} }
+function BRX.WarmList()
+    local sm = StormMap()
+    local list = { RING_MESH, RING_MAT, RING_MAT2, "/Engine/EngineMaterials/Widget3DPassThrough_Translucent.Widget3DPassThrough_Translucent",
+        "/Engine/EngineResources/WhiteSquareTexture.WhiteSquareTexture", ARMS_MOVE, BRX.GLOW, BRX.BURST, BRX.ICON, BRX.ICON2 }
+    if sm then list[#list + 1] = sm.rvt end
+    if BRMap.isCase then
+        for _, p in ipairs({ FALL_GE, STORM_GE, BRX.FENCE.mesh, BRX.MODEL, CRATE, STATION, SHOP, BRX.AIRDROP }) do list[#list + 1] = p end
+        for _, it in ipairs(BRX.On("items") and BRX.Items() or {}) do        -- only effects of items this match has
+            local fx = BRX.EFFECT[it.effect] or {}
+            for _, p in ipairs(fx) do if type(p) == "string" and p:sub(1, 1) == "/" then list[#list + 1] = p end end
+        end
+        for _, e in pairs(BRX.EVENTS) do list[#list + 1] = e.ge; if e.path then list[#list + 1] = e.path end end
+    end
+    local seen, out = {}, {}
+    for _, p in ipairs(list) do if p:sub(1, 1) == "/" and not seen[p] then seen[p] = true; out[#out + 1] = p end end
+    return out
+end
+function BRX.Keep(o)
+    return pcall(function()
+        local W = BRX.Warm
+        if not OX.Valid(W.gi) then W.gi = OX.Call(StaticFindObject("/Script/Engine.Default__GameplayStatics"), "GetGameInstance", OX.LocalPC()) end
+        local list, a = W.gi.ReferencedObjects, OX.Addr(o)
+        for i = 1, #list do if OX.Addr(list[i]) == a then return end end
+        list[#list + 1] = o
+    end)
+end
+function BRX.WarmTick()
+    local W = BRX.Warm
+    if not BRMap.since or not (BRMap.isCase or BRMap.guest) then return end
+    if W.world ~= BRMap.world then W.world, W.q, W.n, W.ms, W.worst, W.missing = BRMap.world, BRX.WarmList(), 0, 0, 0, {} end
+    if not W.q then return end
+    local path = table.remove(W.q, 1)
+    while path and OX.Valid(Loaded[path]) do path = table.remove(W.q, 1) end        -- still here from the last match
+    if path then
+        local t0 = os.clock()
+        local o = LoadObj(path)
+        if o then W.n = W.n + 1; BRX.Keep(o) else W.missing[#W.missing + 1] = path:match("([%w_]+)$") end
+        local d = (os.clock() - t0) * 1000
+        W.ms, W.worst = W.ms + d, math.max(W.worst, d)
+        return
+    end
+    W.q = nil
+    Log(string.format("warm-up: %d things loaded ahead, %.0f ms in all, worst %.0f ms%s", W.n, W.ms, W.worst, #W.missing > 0 and (", not there: " .. table.concat(W.missing, " ")) or ""))
+end
+OX.GameLoop(300, function()
+    local ok, err = pcall(BRX.WarmTick)
+    if not ok then BRX.Warm.q = nil; Log("warm-up ERROR: " .. tostring(err)) end
+end)
+
+OX.GameLoop(250, function()                                -- !addzone: the questions and the added zone
+    if not BRX.AZ.plan and not BRX.AZ.w then return end
+    local ok, err = BRX.Part("added zone", BRX.AZ.Tick)
+    if not ok then
+        BRX.AZ.fails = (BRX.AZ.fails or 0) + 1
+        Log("addzone ERROR: " .. tostring(err))
+        if BRX.AZ.fails >= 3 then BRX.AZ.fails = 0; pcall(BRX.AZ.Off, OX.GetGameState()); Say("The added zone had an error and was removed.") end
+    end
+end)
+OX.GameLoop(100, function()                                -- !addzone: new bodies are put inside the circle at once
+    if not BRX.AZ.run or not Zone.custom or Zone.off or BRX.AZ.bodyErr then return end
+    local gs = OX.GetGameState()
+    if not gs or OX.Addr(gs) ~= Zone.world then return end
+    local ok, err = BRX.Part("added zone spawns", BRX.AZ.Bodies, gs)
+    if not ok then BRX.AZ.bodyErr = true; Log("addzone spawns ERROR: " .. tostring(err)) end
+end)
 -- Own items: pick-ups and the seconds of use, 4 times a second while such a match runs
 OX.GameLoop(250, function()
     if not BRMap.since or not (BRMap.isCase or BRMap.guest) then BRX.live = nil return end
@@ -4906,6 +6057,12 @@ RegisterKeyBind(Key.LEFT_MOUSE_BUTTON, function() BRX.Click(true) end)
 RegisterKeyBind(Key.RIGHT_MOUSE_BUTTON, function() BRX.Click(false) end)
 for name, word in pairs(BRX.KEYS) do                        -- all are registered once, only the ones in use do something
     if Key[word] then RegisterKeyBind(Key[word], function()
+        if name == "M" and BRX.AZ.map then                 -- !addzone's map; one binding per key, so it can't get in the items' way
+            ExecuteInGameThread(function()
+                local ok, err = pcall(BRX.AZ.MapKey)
+                if not ok then Log("zone map: key ERROR: " .. tostring(err)) end
+            end)
+        end
         if BRX.DROPKEYS[name] and not (BRX.live and BRX.live[name]) then BRX.Click(false) end      -- your own key keeps meaning "use"
         if not (BRX.live and BRX.live[name]) then return end
         ExecuteInGameThread(function()

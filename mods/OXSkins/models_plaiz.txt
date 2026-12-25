@@ -1,22 +1,52 @@
-# PLAIZ100VR, slim version (74k triangles, shading painted into the texture): models/plaiz/pzs_export.py + shade_tex.py, 2026-12-17
+# PLAIZ100VR v12 (2026-12-25): upright rebuild, clean hoodie/neck/hood/pack, light painted into the texture. Source: models/plaiz/clean/upper.py -> pz_v12.blend -> export_clean.py -> shade_v12.py
 hidebody = 1
-model = pzs_spine3_a
+model = pzc_spine3
 bone = Spine3
 offset = 0 0 0
 scale = 1
-part = pzs_head_a Head
-part = pzs_hips_a Hips
-part = pzs_leftarm_a LeftArm
-part = pzs_leftfoot_a LeftFoot
-part = pzs_leftforearm_a LeftForeArm fp=1
-part = pzs_lefthand_a LeftHand fp=1
-part = pzs_leftleg_a LeftLeg
-part = pzs_leftupleg_a LeftUpLeg
-part = pzs_rightarm_a RightArm
-part = pzs_rightfoot_a RightFoot
-part = pzs_rightforearm_a RightForeArm fp=1
-part = pzs_righthand_a RightHand fp=1
-part = pzs_rightleg_a RightLeg
-part = pzs_rightupleg_a RightUpLeg
-part = pzs_spine1_a Spine1
-part = pzs_spine2_a Spine2
+part = pzc_head Head
+part = pzc_hips Hips
+part = pzc_leftarm LeftArm
+part = pzc_leftfoot LeftFoot
+part = pzc_leftforearm LeftForeArm fp=1
+part = pzc_leftleg LeftLeg
+part = pzc_leftupleg LeftUpLeg
+part = pzc_rightarm RightArm
+part = pzc_rightfoot RightFoot
+part = pzc_rightforearm RightForeArm fp=1
+part = pzc_rightleg RightLeg
+part = pzc_rightupleg RightUpLeg
+part = pzc_spine1 Spine1
+part = pzc_spine2 Spine2
+part = pzc_lefthand LeftHand fp=1
+part = pzc_leftinhandindex1 LeftInHandIndex1 fp=1
+part = pzc_leftinhandindex2 LeftInHandIndex2 fp=1
+part = pzc_leftinhandindex3 LeftInHandIndex3 fp=1
+part = pzc_leftinhandmiddle1 LeftInHandMiddle1 fp=1
+part = pzc_leftinhandmiddle2 LeftInHandMiddle2 fp=1
+part = pzc_leftinhandmiddle3 LeftInHandMiddle3 fp=1
+part = pzc_leftinhandring1 LeftInHandRing1 fp=1
+part = pzc_leftinhandring2 LeftInHandRing2 fp=1
+part = pzc_leftinhandring3 LeftInHandRing3 fp=1
+part = pzc_leftinhandpinky1 LeftInHandPinky1 fp=1
+part = pzc_leftinhandpinky2 LeftInHandPinky2 fp=1
+part = pzc_leftinhandpinky3 LeftInHandPinky3 fp=1
+part = pzc_lefthandthumb1 LeftHandThumb1 fp=1
+part = pzc_lefthandthumb2 LeftHandThumb2 fp=1
+part = pzc_lefthandthumb3 LeftHandThumb3 fp=1
+part = pzc_righthand RightHand fp=1
+part = pzc_rightinhandindex1 RightInHandIndex1 fp=1
+part = pzc_rightinhandindex2 RightInHandIndex2 fp=1
+part = pzc_rightinhandindex3 RightInHandIndex3 fp=1
+part = pzc_rightinhandmiddle1 RightInHandMiddle1 fp=1
+part = pzc_rightinhandmiddle2 RightInHandMiddle2 fp=1
+part = pzc_rightinhandmiddle3 RightInHandMiddle3 fp=1
+part = pzc_rightinhandring1 RightInHandRing1 fp=1
+part = pzc_rightinhandring2 RightInHandRing2 fp=1
+part = pzc_rightinhandring3 RightInHandRing3 fp=1
+part = pzc_rightinhandpinky1 RightInHandPinky1 fp=1
+part = pzc_rightinhandpinky2 RightInHandPinky2 fp=1
+part = pzc_rightinhandpinky3 RightInHandPinky3 fp=1
+part = pzc_righthandthumb1 RightHandThumb1 fp=1
+part = pzc_righthandthumb2 RightHandThumb2 fp=1
+part = pzc_righthandthumb3 RightHandThumb3 fp=1

@@ -42,7 +42,7 @@ namespace OXLauncher
 
     public partial class MainForm : Form
     {
-        public const string Version = "0.3.22";
+        public const string Version = "0.3.23";
         const string GameExe = "PortalWars2-Win64-Shipping";
         const string SteamAppId = "2918300";
 
@@ -279,6 +279,12 @@ namespace OXLauncher
                 case "item.image.get": return ItemImageGet(Str(a, "file"));
                 case "item.image.set": ItemImageSet(Str(a, "file"), Str(a, "data")); return null;
                 case "log.send": SendLog(id, Str(a, "note")); return new NoReply();
+                case "tourney.state": return TourneyState();
+                case "tourney.check": TourneyCheck(id, Str(a, "code")); return new NoReply();
+                case "tourney.api": TourneyApi(id, a); return new NoReply();
+                case "tourney.key": TourneyKey(id, Str(a, "key")); return new NoReply();
+                case "tourney.stop": tyCode = null; return null;
+                case "tourney.host": TourneyHost(id, Str(a, "code")); return new NoReply();
                 case "update.check": CheckUpdate(id); return new NoReply();
                 case "update.apply": ApplyUpdate(id); return new NoReply();
                 case "update.notes": return LocalNotes();

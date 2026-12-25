@@ -1022,12 +1022,22 @@ function BAKE.Geo(name, s)
     if OX.Valid(b.baked) then return b end
     return nil
 end
-function BAKE.Want(name, s)
+function BAKE.Want(name, s, mine)                  -- mine: my own skin, ahead of everybody else's (2026-12-25)
     if BAKE.off or s.material == "lit" then return end
     local k = BAKE.Key(name, s)
-    if BAKE.known[k] then return end
+    local e
+    if BAKE.known[k] then
+        if not mine then return end
+        for i, q in ipairs(BAKE.q) do if q.key == k then e = not q.mine and table.remove(BAKE.q, i) or nil break end end
+        if not e then return end
+    end
     BAKE.known[k] = true
-    BAKE.q[#BAKE.q + 1] = { key = k, name = name, s = { offset = s.offset, scale = s.scale, winding = s.winding } }
+    e = e or { key = k, name = name, s = { offset = s.offset, scale = s.scale, winding = s.winding } }
+    if not mine then BAKE.q[#BAKE.q + 1] = e return end
+    e.mine = true
+    local at = 1
+    while BAKE.q[at] and BAKE.q[at].mine do at = at + 1 end
+    table.insert(BAKE.q, at, e)
 end
 function BAKE.New()
     local sc, lib = StaticFindObject("/Script/Engine.StaticMesh"), StaticFindObject("/Script/Engine.Default__StaticMesh")
@@ -1210,6 +1220,7 @@ end
 -- 1.1 MB of text and was parsed in one frame. OXM.Parse reads a file in slices (budget seconds per call) and keeps its place;
 -- builders call it every frame until the piece is cached, then build. LoadOxmRaw = the whole file at once (as before).
 OXM = OXM or { jobs = {}, failed = {}, parseT = 0 }
+OXM.toPack = OXM.toPack or {}
 function OXM.Need(name, s)
     local key = BAKE.Key(name, s)
     if OxmCache[key] or OXM.failed[key] then return false end
@@ -1261,7 +1272,8 @@ function OXM.Parse(name, s, budget)
     j.f:close()
     OXM.jobs[key] = nil
     if #V == 0 or #T == 0 then OXM.failed[key] = "model file has no geometry" return true end
-    local geo = { V = V, N = N, UV = UV, T = T, tex = j.tex, nv = math.floor(#V / 3) }
+    local geo = { V = V, N = N, UV = UV, T = T, tex = j.tex, nv = math.floor(#V / 3), nt = math.floor(#T / 3) }
+    OXM.toPack[#OXM.toPack + 1] = geo
     if OxmCacheN > 600 then OxmCache, OxmCacheN = {}, 0 end
     OxmCache[key] = geo; OxmCacheN = OxmCacheN + 1
     if budget and j.slices > 1 then
@@ -1441,15 +1453,30 @@ function ShowPieces(comps)
         if OX.Valid(c) and not OXFlame[OX.Addr(c)] then pcall(function() c:SetVisibility(true, false) end) end
     end
 end
+-- 2026-12-25 (owner: "stuttering at the start"; log: arms and body built side by side, each with its own time per frame, the locker's
+-- two copies too: 67 FPS for the first 10 s). One build at a time: first come, first served. 0.25 s of silence = that build was dropped.
+BUILDQ = { at = 0 }
+function BUILDQ.Turn(id)
+    local now = os.clock()
+    if BUILDQ.id ~= nil and BUILDQ.id ~= id and now - BUILDQ.at < 0.25 then return false end
+    BUILDQ.id, BUILDQ.at = id, now
+    return true
+end
+function BUILDQ.Done(id) if BUILDQ.id == id then BUILDQ.id = nil end end
+function BUILDQ.Busy() return BUILDQ.id ~= nil and os.clock() - BUILDQ.at < 0.25 end
+-- END BUILDQ
 function Staged(isLive, jobs, done)
     local i, worst, t0 = 0, 0, os.clock()
     local function step()
         local t1 = os.clock()
+        if not isLive() then BUILDQ.Done(jobs) return end
+        if not BUILDQ.Turn(jobs) then OX.Later(1, step) return end
         repeat
-            if not isLive() then return end
+            if not isLive() then BUILDQ.Done(jobs) return end
             i = i + 1
             local job = jobs[i]
             if not job then
+                BUILDQ.Done(jobs)
                 if done then pcall(done, os.clock() - t0, worst) end
                 return
             end
@@ -1481,7 +1508,9 @@ local function RemoveModel()
         local c = h.comp
         if OX.Valid(c) then
             if h.fx then pcall(function() c:SetHiddenInGame(false, false) end)
-            elseif h.vis then pcall(function() c:SetVisibility(true, false) end); pcall(function() c:SetForcedLOD(0) end)
+            elseif h.vis then
+                if h.hands then HANDS.On(c) end
+                pcall(function() c:SetVisibility(true, false) end); pcall(function() c:SetForcedLOD(0) end)
             else
                 pcall(function() c:SetForcedLOD(0) end)
                 if OX.ClassName(c):find("Skeletal") then
@@ -1497,6 +1526,7 @@ local function RemoveModel()
     if #HiddenBody > 0 then Log("model: Splitgate body shown again") end
     BodyReplaced = false
     HiddenBody = {}
+    HANDS.native = {}
     BodyHiddenByUs = false
 end
 
@@ -1509,7 +1539,68 @@ local CLEAR_MATS = {
     "/Engine/EngineMaterials/Widget3DPassThrough_Masked_OneSided.Widget3DPassThrough_Masked_OneSided",
     "/Engine/EngineMaterials/Widget3DPassThrough_Masked.Widget3DPassThrough_Masked",
 }
-local function HideBody(actor, firstPerson)
+-- HANDS (2026-12-25, owner: "whenever we're closing the portal there's like 3 hands", "the hands don't align to holding the gun").
+-- 1) The game's first-person arms are an arm mesh + a portal launcher mesh. We switched them off once per life; an animation can switch
+--    one on again (a third hand). Now three separate switches are off, and a check 20 times a second puts them back and logs which one it was.
+-- 2) First-person arms and guns are drawn with the game's first-person correction (material number "1p", 1.0 on the real arms). Our
+--    unlit pieces had none, so they sat beside the gun. First-person copies now use the game's own character material with 1p set.
+HANDS = { native = {}, said = 0 }
+function HANDS.Off(c)
+    pcall(function() c:SetVisibility(false, false) end)
+    pcall(function() c:SetHiddenInGame(true, false) end)
+    pcall(function() c:SetRenderInMainPass(false) end)
+    pcall(function() c:SetRenderInDepthPass(false) end)
+end
+function HANDS.On(c)
+    pcall(function() c:SetHiddenInGame(false, false) end)
+    pcall(function() c:SetRenderInMainPass(true) end)
+    pcall(function() c:SetRenderInDepthPass(true) end)
+end
+function HANDS.Check()
+    for i = #HANDS.native, 1, -1 do
+        local c = HANDS.native[i]
+        if not OX.Valid(c) then table.remove(HANDS.native, i)
+        else
+            local vis, shown = OX.Bool(OX.Prop(c, "bVisible")), not OX.Bool(OX.Prop(c, "bHiddenInGame"))
+            if vis or shown then
+                HANDS.Off(c)
+                HANDS.said = HANDS.said + 1
+                if HANDS.said <= 12 then
+                    Log("hands: the game switched its own " .. OX.Str(OX.Call(c, "GetName")) .. " back on (" .. (vis and "visible " or "") .. (shown and "shown" or "") .. ") - off again")
+                end
+            end
+        end
+    end
+end
+-- 2026-12-25 (owner's screenshot: "whenever I change guns the hands are in the back of the character"): in F6 our arm copies were hidden
+-- once, with the same switch the game turns back on for everything on the arms at a gun swap. They are now left out of the drawing
+-- itself, which the game never touches; the old switch stays as a second lock.
+function HANDS.Hide(list, h)
+    HANDS.hid = h
+    for _, c in ipairs(list) do
+        if OX.Valid(c) then
+            pcall(function() c:SetRenderInMainPass(not h) end)
+            pcall(function() c:SetRenderInDepthPass(not h) end)
+            pcall(function() c:SetHiddenInGame(h, false) end)
+        end
+    end
+end
+function HANDS.Copy(pc, fpmesh)                    -- a first-person copy of one piece: the game's material, the gun's correction
+    local cp = {}
+    for k, v in pairs(pc) do cp[k] = v end
+    cp.fpcopy, cp.material, cp.onep = true, "lit", 1
+    pcall(function()
+        local v = OX.Call(fpmesh, "GetMaterial", 0):K2_GetScalarParameterValue(FName("1p"))
+        if type(v) == "number" and v > 0 then cp.onep = v end
+    end)
+    return cp
+end
+function HANDS.Correct(comp, onep)
+    local m = OX.Call(comp, "GetMaterial", 0)
+    return OX.Valid(m) and pcall(function() m:SetScalarParameterValue(FName("1p"), onep) end) or false
+end
+-- END HANDS
+local function HideBody(actor, firstPerson, playing)
     if firstPerson then
         -- the masked trick drew grey on the first-person arms: switch them off outright instead, keeping
         -- their bones animating (our hand pieces ride them); nothing reads their visibility
@@ -1519,7 +1610,8 @@ local function HideBody(actor, firstPerson)
                 pcall(function() c.VisibilityBasedAnimTickOption = 0 end)
                 pcall(function() c:SetForcedLOD(1) end)
                 if pcall(function() c:SetVisibility(false, false) end) then
-                    table.insert(HiddenBody, { comp = c, vis = true }); n = n + 1
+                    table.insert(HiddenBody, { comp = c, vis = true, hands = playing }); n = n + 1
+                    if playing then HANDS.Off(c); table.insert(HANDS.native, c) end
                 end
             end
         end
@@ -1735,6 +1827,47 @@ local function GeoChunks(geo)
     geo.chunks, geo.splitting = sp.list, nil
     return geo.chunks
 end
+-- PACK (2026-12-25, owner: "zooming in is causing a small freeze"; log: a 20-30 ms OXSkins spike every 10 s, on whatever line was
+-- running, with 100-110 MB held). The Lua GC walked every number of the kept models on each big pass. As packed text the GC sees one
+-- object per section and never looks inside. Expand and OXM.Tris read both forms.
+function OXM.PackList(t, f)
+    local out, n = {}, #t
+    local full = "<" .. f:rep(150)
+    for i = 1, n, 150 do
+        local m = math.min(150, n - i + 1)
+        out[#out + 1] = string.pack(m == 150 and full or ("<" .. f:rep(m)), table.unpack(t, i, i + m - 1))
+    end
+    return table.concat(out)
+end
+function OXM.UnpackList(str, f, size)
+    local out, n, at = {}, math.floor(#str / size), 1
+    local full = "<" .. f:rep(150)
+    for i = 0, n - 1, 150 do
+        local m = math.min(150, n - i)
+        local got = { string.unpack(m == 150 and full or ("<" .. f:rep(m)), str, at) }
+        at = got[m + 1]
+        table.move(got, 1, m, i + 1, out)
+    end
+    return out
+end
+function OXM.Pack(ch)
+    if ch.packed or not ch.V then return end
+    ch.packed = { V = OXM.PackList(ch.V, "f"), N = OXM.PackList(ch.N, "f"), UV = OXM.PackList(ch.UV, "f"), T = OXM.PackList(ch.T, "I4") }
+    ch.V, ch.N, ch.UV, ch.T = nil, nil, nil, nil
+end
+function OXM.Tris(ch) return ch.T or OXM.UnpackList(ch.packed.T, "I4", 4) end
+function OXM.PackStep()                            -- one section split or packed per call; false = nothing to do
+    local geo = OXM.toPack[1]
+    if not geo then return false end
+    if not geo.chunks then OXM.SplitStep(geo) return true end
+    if geo.chunks[1] ~= geo and geo.V then geo.V, geo.N, geo.UV, geo.T = nil, nil, nil, nil end
+    for _, ch in ipairs(geo.chunks) do
+        if not ch.packed then OXM.Pack(ch) return true end
+    end
+    table.remove(OXM.toPack, 1)
+    return true
+end
+-- END PACK
 -- one more section of geo split off; true when the whole piece is split (or needs no split)
 function OXM.SplitStep(geo)
     if geo.baked or geo.chunks then return true end
@@ -1749,11 +1882,15 @@ function OXM.SplitStep(geo)
 end
 
 OxmWarmChunk = GeoChunks
+OX.GameLoop(50, function() if not BUILDQ.Busy() then pcall(OXM.PackStep) end end)
 
 -- per-vertex tables for one CreateMeshSection call; short-lived, so the generational GC frees them cheaply
 local function Expand(ch)
     local V, N, UV = {}, {}, {}
     local fv, fn, fu = ch.V, ch.N, ch.UV
+    if ch.packed then
+        fv, fn, fu = OXM.UnpackList(ch.packed.V, "f", 4), OXM.UnpackList(ch.packed.N, "f", 4), OXM.UnpackList(ch.packed.UV, "f", 4)
+    end
     for j = 0, ch.nv - 1 do
         local a = j * 3
         V[j + 1] = { X = fv[a + 1], Y = fv[a + 2], Z = fv[a + 3] }
@@ -1796,6 +1933,14 @@ local function BuildPiece(mesh, actor, cls, s, bone, geo)
         -- 2026-12-04: attach relative to the bone's REST pose, so the aim twist / stance at build
         -- time can't bake in (pack came out rotated off-centre while holding a rifle).
         local qref, n = RefPoseCompRot(mesh, bone)
+        if qref and s.ref and OX.Valid(s.ref) then                     -- first-person copy: the piece was modelled on the BODY's rest pose
+            local qb = RefPoseCompRot(s.ref, bone)
+            if qb then
+                local dot = math.min(1, math.abs(qref.X * qb.X + qref.Y * qb.Y + qref.Z * qb.Z + qref.W * qb.W))
+                HANDS.turn = math.max(HANDS.turn or 0, math.deg(2 * math.acos(dot)))
+                qref = qb
+            end
+        end
         if qref then
             local qrel = QMul(QConj(qref), QYaw(s.yaw))
             local tr = s.pivot and QRot(qrel, s.pivot) or { X = 0, Y = 0, Z = 0 }
@@ -1815,24 +1960,25 @@ local function BuildPiece(mesh, actor, cls, s, bone, geo)
         if geo.baked then comp:SetStaticMesh(geo.baked) return end
         local first = GeoChunks(geo)[1]
         local V, N, UV = Expand(first)
-        comp:CreateMeshSection_LinearColor(0, V, first.T, N, UV, {}, {}, {}, {}, {}, false, false)
+        comp:CreateMeshSection_LinearColor(0, V, OXM.Tris(first), N, UV, {}, {}, {}, {}, {}, false, false)
     end)
     if not ok then Log("model: build failed " .. tostring(e)) return end
     local mok, how = ModelMaterial(comp, geo.tex, s.material)
+    if s.onep and how == "lit skin material" then HANDS.Correct(comp, s.onep) end
     if geo.baked then
         if not mok then Log("model: '" .. s.model .. "' texture FAILED: " .. tostring(how)) end
         return {}
     end
     local chunks = GeoChunks(geo)
     Log(string.format("model: '%s' built on bone '%s' | %d verts %d tris (%d sections) in %.0f ms | texture %s (%s)",
-        s.model, bone, geo.nv, math.floor(#geo.T / 3), #chunks, (os.clock() - t0) * 1000, mok and "ok" or "FAILED", tostring(how)))
+        s.model, bone, geo.nv, geo.nt or 0, #chunks, (os.clock() - t0) * 1000, mok and "ok" or "FAILED", tostring(how)))
     local extra = {}
     for k = 2, #chunks do
         local ch = chunks[k]
         table.insert(extra, function()
             if not OX.Valid(comp) then return end
             local V, N, UV = Expand(ch)
-            comp:CreateMeshSection_LinearColor(k - 1, V, ch.T, N, UV, {}, {}, {}, {}, {}, false, false)
+            comp:CreateMeshSection_LinearColor(k - 1, V, OXM.Tris(ch), N, UV, {}, {}, {}, {}, {}, false, false)
             local m = OX.Call(comp, "GetMaterial", 0)
             if OX.Valid(m) then pcall(function() comp:SetMaterial(k - 1, m) end) end
         end)
@@ -1883,15 +2029,19 @@ function TryFirstPerson()
     local gen = {}
     FPGen = gen
     local nfp, missing, jobs = 0, 0, {}
+    local body
+    for _, x in ipairs(Targets()) do
+        if OX.ClassName(x.actor):find("^SkinBP_.*_TP_.*C$") and OX.ClassName(x.comp):find("SkeletalMesh") then body = x.comp break end
+    end
+    HANDS.turn = 0
     for _, pc in ipairs(s.parts or {}) do
         if pc.fp then
             if OX.Call(fp.comp, "DoesSocketExist", FName(pc.bone)) == true then
                 table.insert(jobs, function()
-                    local g2 = LoadOxm(pc.model, pc)
+                    local cp = HANDS.Copy(pc, fp.comp)
+                    cp.ref = body
+                    local g2 = LoadOxm(pc.model, cp)
                     if g2 then
-                        local cp = {}
-                        for k, v in pairs(pc) do cp[k] = v end
-                        cp.fpcopy = true
                         nfp = nfp + 1
                         return BuildPiece(fp.comp, fp.actor, cls, cp, pc.bone, g2)
                     end
@@ -1901,9 +2051,10 @@ function TryFirstPerson()
     end
     Staged(function() return FPGen == gen and OX.Valid(fp.actor) and OX.Valid(fp.comp) end, jobs, function(secs, worst)
         ShowPieces(FPComps)
-        if nfp > 0 and s.hidebody then HideBody(fp.actor, true) end
+        if HANDS.hid then HANDS.Hide(FPComps, true) end            -- F6 was pressed while they were being built
+        if nfp > 0 and s.hidebody then HANDS.native = {}; HideBody(fp.actor, true, true) end
         Log(string.format("model: first-person arms: %d pieces, %d bones missing (%.1f s, longest frame %.0f ms)",
-            nfp, missing, secs, worst * 1000))
+            nfp, missing, secs, worst * 1000) .. string.format(" | arms' own rest pose was up to %.1f degrees off the body's", HANDS.turn or 0))
     end)
     return true
 end
@@ -1913,6 +2064,12 @@ local function AddModel()
     local s = ReadModelSettings()
     if not s then Log("model: no " .. ModelsFile) return end
     Log("model: building from " .. ModelsFile)
+    do
+        local have, all = 0, 1
+        if BAKE.Geo(s.model, s) then have = 1 end
+        for _, pc in ipairs(s.parts or {}) do all = all + 1; if BAKE.Geo(pc.model, pc) then have = have + 1 end end
+        Log("model: " .. have .. " of " .. all .. " pieces were made ready in the menu" .. (have < all and " (the rest is built now, slower)" or ""))
+    end
     local target
     for _, x in ipairs(Targets()) do
         if OX.ClassName(x.actor):find("^SkinBP_.*_TP_.*C$") and OX.ClassName(x.comp):find("SkeletalMesh") then target = x break end
@@ -2033,6 +2190,8 @@ OX.GameLoop(33, function()
     end
 end)
 
+OX.GameLoop(50, function() if #HANDS.native > 0 then HANDS.Check() end end)
+
 OX.GameLoop(1500, function()
     if not FPSettings or #ModelComps == 0 then return end
     local ok, e = pcall(TryFirstPerson)
@@ -2042,9 +2201,11 @@ end)
 -- Horns and models hide in first person and show in third person, the same way the body does.
 OX.GameLoop(200, function()
     if (#HornComps == 0 and #ModelComps == 0) or not OX.Valid(HornMesh) then return end
-    local noSee = OX.Bool(OX.Prop(HornMesh, "bOwnerNoSee"))
+    -- 2026-12-25 (owner: "zooming in is causing a small freeze"): in F6 the game hides its body on every zoom and we followed, all 68
+    -- pieces off and on. In F6 the body simply stays on.
+    local noSee = not TPPlay and (OX.Bool(OX.Prop(HornMesh, "bOwnerNoSee"))
         or (not BodyHiddenByUs and OX.Bool(OX.Prop(HornMesh, "bHiddenInGame")))
-        or OX.Bool(OX.Prop(HornMesh, "bVisible")) == false
+        or OX.Bool(OX.Prop(HornMesh, "bVisible")) == false)
     if noSee == lastNoSee then return end
     lastNoSee = noSee
     Log("horns: " .. (noSee and "hidden (first person)" or "shown (third person)"))
@@ -2093,11 +2254,7 @@ local TP_VIEWS = {
     behind = { L = { X = -260, Y = 55, Z = 75 }, R = { Pitch = -12, Yaw = 0, Roll = 0 } },
     front  = { L = { X = 210, Y = 0, Z = 55 }, R = { Pitch = -8, Yaw = 180, Roll = 0 } },
 }
-local function FPCopiesHidden(h)
-    for _, c in ipairs(FPComps) do
-        if OX.Valid(c) then pcall(function() c:SetHiddenInGame(h, false) end) end
-    end
-end
+local function FPCopiesHidden(h) HANDS.Hide(FPComps, h) end
 -- Spectating (2026-12-10 user: "3rd person while spectating, both back and forth"): with no pawn of your own,
 -- F6/F7 put the same camera on the player you're watching. When the game switches you to another player it
 -- sets its own view target; the loop below moves our camera onto the new player.
@@ -2175,6 +2332,51 @@ end
 -- on this PC only. The front view and spectating keep the separate camera.
 TPPlay = nil                              -- { pawn, pc, fov, dist, off, up, seen = { [addr] = { comp, noSee } } }
 TP_MESHCLS = nil
+-- GUNFX (2026-12-25, owner: "the gun firing and the flame in 3rd person is coming from the back of the character"): the effects belong to
+-- the hidden first-person gun at the eyes. In F6 they ride the same socket of the gun you see; back again when F6 goes off.
+GUNFX = { names = { "MuzzleNiagaraComponent", "ChargeNiagaraComponent", "MuzzleSmokeVFX" }, said = 0 }
+function GUNFX.Move(T, actors)
+    local fp, tp = {}, {}
+    for _, a in ipairs(actors) do
+        local m = OX.Valid(a) and OX.Prop(a, "MuzzleSocketName") ~= nil and OX.Prop(a, "Mesh") or nil
+        if OX.Valid(m) then
+            if OX.Bool(OX.Prop(m, "bOnlyOwnerSee")) then fp[#fp + 1] = { a = a, m = m } else tp[OX.ClassName(a)] = m end
+        end
+    end
+    T.fx = T.fx or {}
+    for _, g in ipairs(fp) do
+        local to = tp[OX.ClassName(g.a)]
+        for _, n in ipairs(to and GUNFX.names or {}) do
+            local c = OX.Prop(g.a, n)
+            local e = OX.Valid(c) and T.fx[OX.Addr(c)]
+            if OX.Valid(c) and (not e or (e.back and OX.Addr(OX.Call(c, "GetAttachParent")) ~= OX.Addr(to))) then
+                local ok = pcall(function()
+                    local from = OX.Call(c, "GetAttachSocketName")
+                    local sock = from
+                    if not sock or OX.Call(to, "DoesSocketExist", sock) ~= true then sock = g.a.MuzzleSocketName end
+                    if OX.Call(to, "DoesSocketExist", sock) ~= true then error("no socket") end
+                    c:K2_AttachToComponent(to, sock, 0, 0, 0, false)
+                    T.fx[OX.Addr(c)] = e or { c = c, back = g.m, sock = from or sock }
+                end)
+                if not ok then T.fx[OX.Addr(c)] = { c = c }; pcall(function() c:SetOwnerNoSee(true) end) end    -- rather none than behind you
+                if GUNFX.said < 8 then
+                    GUNFX.said = GUNFX.said + 1
+                    Log("third person: " .. n .. " of " .. OX.ClassName(g.a) .. (ok and " moved to the gun you see" or " hidden (couldn't be moved)"))
+                end
+            end
+        end
+    end
+end
+function GUNFX.Back(T)
+    for _, e in pairs(T.fx or {}) do
+        if OX.Valid(e.c) then
+            if OX.Valid(e.back) then pcall(function() e.c:K2_AttachToComponent(e.back, e.sock, 0, 0, 0, false) end)
+            else pcall(function() e.c:SetOwnerNoSee(false) end) end
+        end
+    end
+    T.fx = {}
+end
+-- END GUNFX
 function TPPlayMeshes()
     local T = TPPlay
     -- 2026-12-20 (kup's logs: 94 OXSkins hitches at this loop): StaticFindObject costs 6-40 ms even when found; once per game now
@@ -2183,6 +2385,7 @@ function TPPlayMeshes()
     local actors, got = { T.pawn }, {}
     pcall(function() T.pawn:GetAttachedActors(got, true, true) end)
     for _, a in ipairs(List(got)) do table.insert(actors, a) end
+    pcall(GUNFX.Move, T, actors)
     for _, a in ipairs(actors) do
         for _, c in ipairs(OX.Valid(a) and List(OX.Call(a, "K2_GetComponentsByClass", cls)) or {}) do
             if OX.Valid(c) then
@@ -2209,6 +2412,7 @@ function TPPlayOff(why)
     local T = TPPlay
     if not T then return end
     TPPlay = nil
+    HANDS.hid = false                                              -- also after a death: the next life's arms must show
     pcall(TPPortals, T, false)
     if T.offset then pcall(TPOffsets, T, false) end
     if T.native and OX.Valid(T.pawn) and not OX.Bool(OX.Prop(T.pawn, "bTearOff")) then
@@ -2222,6 +2426,7 @@ function TPPlayOff(why)
         if OX.Valid(cm) and T.locked ~= nil then pcall(function() cm.LockedFOV = T.locked end) end
     end
     if OX.Valid(T.pawn) and not OX.Bool(OX.Prop(T.pawn, "bTearOff")) then
+        pcall(GUNFX.Back, T)
         for _, m in pairs(T.seen) do
             if OX.Valid(m.c) then
                 pcall(function() m.c:SetOwnerNoSee(m.noSee) end)
@@ -3196,7 +3401,7 @@ end
 -- (optional) is what the locker's 3D character shows, e.g. the model in a fixed showcase pose.
 local function Profiles()
     local list = { { key = OX.Lower(SlotKey()), file = "models.txt", name = "VALK DEMO 1", sub = "SEA AND SKY",
-        icon = "valk_icon.png", recolor = true,
+        icon = "valk_icon.png", recolor = false, guns = "valk",      -- 2026-12-25: her own model only, no recoloured game skin under it
         desc = "Valkyrie in her Sea and Sky look - her own body, horns, water suit and jet pack. OX custom skin." } }
     local f = io.open(MOD_DIR .. "profiles.txt", "r")
     if f then
@@ -3343,11 +3548,38 @@ function PICK.Valk(name, isMe, profiles)            -- valk = the first profile,
     return n and profiles[tonumber(n) or 1] or nil
 end
 function PICK.InLocker() return os.clock() - (tonumber(OX.ShGet("OX_LOCKER") or "") or -99) <= 4 end
+-- 2026-12-25: a click on Plaiz / Kup / Dubl took up to 7.5 s to show (one kind of preview per 1.5 s, five kinds). While the locker is
+-- open every second look goes to the kind my character was last found on, and the looks come twice a second.
+function PICK.NextClass(n, inLocker)
+    if inLocker and PICK.hot and not PICK.hotTurn then PICK.hotTurn = true return PICK.hot end
+    PICK.hotTurn = nil
+    PICK.classAt = ((PICK.classAt or 0) % n) + 1
+    return PICK.classAt
+end
 function PICK.IsMe(ps) return OX.Addr(ps) ~= 0 and OX.Addr(ps) == OX.Addr(OX.LocalPS()) end
 function PICK.HasModel(preset)
     local f = io.open(MOD_DIR .. "models_" .. preset .. ".txt", "r")
     if f then f:close() end
     return f ~= nil
+end
+-- 2026-12-25 (owner: "actually make my skins their own skin and not a locker recolor"): a look whose model list says hidebody = 1 is
+-- a whole character. The game's skin under it is only hidden, never recoloured, so it no longer matters which skin is equipped or
+-- whether its materials could be changed. Only the guns still take the look's colours. (Dubl has no hidebody: stays a recolor.)
+function PICK.FullModel(preset)
+    local f = io.open(MOD_DIR .. "models_" .. preset .. ".txt", "r")
+    if not f then return false end
+    local full = false
+    for line in f:lines() do if line:match("^%s*hidebody%s*=%s*1") then full = true break end end
+    f:close()
+    return full
+end
+function PICK.GunsOnly(targets)                     -- everything but the character's own skin and body
+    local out = {}
+    for _, x in ipairs(targets) do
+        local cn = OX.ClassName(x.actor)
+        if not cn:find("^SkinBP_") and not cn:find("Character", 1, true) then out[#out + 1] = x end
+    end
+    return out
 end
 -- 2026-12-20 owner: "set that option to change the 3rd person angle... in the settings, and the bind for it". One place
 -- that moves the camera to a shoulder; used by !tpside, the swap key (tpside.txt line 2, default N) and the launcher.
@@ -3420,16 +3652,25 @@ function PICK.Hear(msg, sender, isLocal)
 end
 function PICK.Say(text)                             -- into the lobby channel, then back to the channel that was on
     local function channel() local n = ""; pcall(function() n = OX.Str(OX.PDS().TextChatVM.OutgoingChannelVM.ChannelTag.TagName) end) return n end
-    local best, top = nil, -1
-    for _, w in ipairs(OX.FindAll({ "WBP_TextChat_C" })) do
-        local score = (OX.Call(w, "IsVisible") == true and 2 or 0) + (OX.Call(w, "IsInViewport") == true and 1 or 0)
-        if score > top then best, top = w, score end
+    -- 2026-12-25 (Plaiz's logs 12-20 + 12-23: a 55-64 ms freeze every 30 s all match): finding the chat box walks over every object
+    -- in the game. The box is kept while it is still on screen, and PICK.Tell stops after 3 failed tries.
+    local best, top = PICK.box, -1
+    if not (OX.Valid(best) and OX.Call(best, "IsInViewport") == true) then
+        best = nil
+        for _, w in ipairs(OX.FindAll({ "WBP_TextChat_C" })) do
+            local score = (OX.Call(w, "IsVisible") == true and 2 or 0) + (OX.Call(w, "IsInViewport") == true and 1 or 0)
+            if score > top then best, top = w, score end
+        end
+        PICK.box = best
     end
     if not best then return false end
     local was, sent = channel(), false
     pcall(function()
-        for _ = 1, 6 do if channel():find("Lobby", 1, true) then break end best:CycleChatChannel() end
-        if channel():find("Lobby", 1, true) then best:SendMessage(FText(text)); sent = true end
+        -- 2026-12-25: a match has no "Lobby" channel (HostTools found that on 12-20), so this never sent anything in a match.
+        -- The first channel that isn't team/squad/party chat, the same rule as BRX.Ask in HostTools.
+        local function shared(c) c = OX.Lower(c) return c ~= "" and not c:find("team", 1, true) and not c:find("squad", 1, true) and not c:find("party", 1, true) end
+        for _ = 1, 6 do if shared(channel()) then break end best:CycleChatChannel() end
+        if shared(channel()) then best:SendMessage(FText(text)); sent = true end
         if was ~= "" then for _ = 1, 6 do if channel() == was then break end best:CycleChatChannel() end end
     end)
     return sent
@@ -3448,8 +3689,15 @@ function PICK.Tell()                                -- only when it isn't the fi
     for _, o in ipairs(own) do if o == id then mine = true end end
     if not mine then return end                     -- someone else's skin, tried on: friends keep seeing the owner's own
     if now - t.at < 30 or people < 2 or (t.id == id and (id == own[1] or people <= t.n)) then return end
+    if t.failId ~= id or people > (t.failN or 0) then t.fails, t.failId, t.failN = 0, id, people end   -- new skin or somebody joined: try again
+    if t.fails >= 3 then return end
     t.at = now
-    if PICK.Say("!oxskin " .. id) then t.n, t.id = people, id end
+    if PICK.Say("!oxskin " .. id) then t.n, t.id, t.fails = people, id, 0
+    else
+        t.fails = t.fails + 1
+        PICK.box = nil
+        if t.fails == 3 then Log("skin choice: couldn't be sent through the chat 3 times, not trying again until somebody joins") end
+    end
 end
 function PICK.Mine(pa)                              -- a menu character: is it mine, or a party member's?
     local cn = OX.ClassName(pa)
@@ -3573,7 +3821,8 @@ local function BuildPreviewOn(skin, mesh, prof)
         OX.Later(1, function() frameAt = os.clock(); step() end)
     end
     step = function()
-        if PreviewGen[addr] ~= gen or not OX.Valid(skin) or not OX.Valid(mesh) then return end
+        if PreviewGen[addr] ~= gen or not OX.Valid(skin) or not OX.Valid(mesh) then BUILDQ.Done(gen) return end
+        if not BUILDQ.Turn(gen) then OX.Later(1, function() frameAt = os.clock(); step() end) return end
         if #pending > 0 then
             local t1 = os.clock()
             local job = table.remove(pending, 1)
@@ -3635,6 +3884,7 @@ local function BuildPreviewOn(skin, mesh, prof)
         ModelComps, FPComps, AnimParts, HiddenBody, BodyReplaced, BodyHiddenByUs = keep[1], keep[2], keep[3], keep[4], keep[5], keep[6]
         if p then return again()
         else
+            BUILDQ.Done(gen)
             if PreviewGen[addr] == gen then PreviewGen[addr] = nil end
             OX.ShSet("OX_SKIN_ON", string.format("%.2f", os.clock()))          -- the panel's "PUTTING IT ON" ends
             Log(string.format("locker: %s shown on the preview from %s (%d pieces over %.1f s, longest frame %.0f ms)",
@@ -3908,7 +4158,7 @@ local function PlayersMenuPass()
     if not OX.Valid(pc) or not gsl then return end
     -- 2026-12-12 STUTTER (87-119 ms on every lobby entry): one preview class per pass instead of all five,
     -- and any slow step is logged so the expensive part is visible.
-    MenuPassIdx = (MenuPassIdx % #PREVIEW_CLS) + 1
+    MenuPassIdx = PICK.NextClass(#PREVIEW_CLS, PICK.InLocker())
     for _, path in ipairs({ PREVIEW_CLS[MenuPassIdx] }) do
         local tq = os.clock()
         local cls = (not path:find("_Party%.")) and Cached(path) or nil
@@ -3934,12 +4184,13 @@ local function PlayersMenuPass()
                         for _, c in ipairs(MeshComponents(x)) do table.insert(t, { actor = x, comp = c }) end
                         local keep = Originals
                         Originals = {}
-                        pcall(Apply, preset, t)
+                        if not PICK.FullModel(preset) then pcall(Apply, preset, t) end
                         local n = #Originals
                         PICK.skins[a], PICK.orig[a] = x, Originals
                         Originals = keep
                         if n > 0 or PICK.HasModel(preset) then
                             MenuStyled[a] = true
+                            if PICK.InLocker() then PICK.hot = MenuPassIdx end
                             LookModel(x, preset)
                             Log("players: '" .. preset .. "' on your menu character " .. cn .. " (" .. n .. " slots)")
                         end
@@ -3951,7 +4202,7 @@ local function PlayersMenuPass()
 end
 OX.GameLoop(500, function()                          -- every 1.5 s; the locker's own character twice a second while it is open
     PICK.beat = ((PICK.beat or 0) + 1) % 3
-    if PICK.beat == 0 then PlayersMenuPass() end
+    if PICK.beat == 0 or PICK.InLocker() then PlayersMenuPass() end
     if PICK.beat == 0 or PICK.InLocker() then LockerPass() end
 end)
 
@@ -4123,12 +4374,14 @@ OX.GameLoop(3000, function()
                         for _, x in ipairs(targets) do if OX.ClassName(x.actor):find("^SkinBP_") then table.insert(only, x) end end
                         targets = only
                     end
+                    local full = PICK.FullModel(preset)
+                    if full then targets = PICK.GunsOnly(targets) end
                     local keepOrig, keepBody = Originals, BodyReplaced
                     Originals, BodyReplaced = {}, false     -- our own Valk body swap must not skip their skin
-                    pcall(Apply, preset, targets)
+                    if #targets > 0 then pcall(Apply, preset, targets) end
                     local n = #Originals
                     Originals, BodyReplaced = keepOrig, keepBody
-                    if n > 0 or (StyleTries[addr] >= 4 and PICK.HasModel(preset)) then
+                    if n > 0 or full or (StyleTries[addr] >= 4 and PICK.HasModel(preset)) then
                         Styled[addr] = true; StyledCount = StyledCount + 1
                         for _, x in ipairs(targets) do StyledActors[OX.Addr(x.actor)] = true end
                         if not (opts and opts.noguns) then StyledLook[addr] = preset end
@@ -4191,11 +4444,9 @@ function SPEC.Arms(fp, prof, name)                         -- same steps as TryF
     for _, pc in ipairs(s.parts or {}) do
         if pc.fp and OX.Call(fp.comp, "DoesSocketExist", FName(pc.bone)) == true then
             jobs[#jobs + 1] = function()
-                local g = LoadOxm(pc.model, pc)
+                local cp = HANDS.Copy(pc, fp.comp)
+                local g = LoadOxm(pc.model, cp)
                 if not g then return end
-                local cp = {}
-                for k, v in pairs(pc) do cp[k] = v end
-                cp.fpcopy = true
                 return Own(function() return BuildPiece(fp.comp, fp.actor, cls, cp, pc.bone, g) end)
             end
         end
@@ -4320,6 +4571,13 @@ OX.GameLoop(1000, function()                -- 2026-12-16: 3000 -> 1000, a spawn
                     ModelsFile = prof.file
                     Log("auto-apply: wearing " .. worn .. " - " .. prof.name .. " from " .. prof.file)
                     AddModel()
+                    if prof.guns then
+                        local guns = PICK.GunsOnly(Targets(pawn))
+                        if #guns > 0 then pcall(Apply, prof.guns, guns) end
+                        if not Styled[addr] then Styled[addr] = true; StyledCount = StyledCount + 1 end
+                        StyledLook[addr] = prof.guns            -- guns picked up later get it from the 3 s check
+                        for _, x in ipairs(guns) do StyledActors[OX.Addr(x.actor)] = true end
+                    end
                     slotOk = false                  -- skip the original Valk's recolour / horns / models.txt below
                     worn = nil
                 elseif not worn then
@@ -4378,27 +4636,39 @@ end)
 -- real models: 3 ms slices while you have no character (menus, loading, drop ship, dead), nothing while you play.
 -- Players who wear one of these skins are found as soon as they are in the lobby or match.
 BAKE.looks = {}
-function BAKE.Players()
-    if next(PlayerLooks) == nil then LoadPlayerLooks() end
-    for _, ps in ipairs(OX.PlayerStates()) do
-        for _, e in ipairs(PICK.Looks(OX.PSName(ps), PlayerLooks[OX.Lower(OX.PSName(ps))], PICK.IsMe(ps)) or {}) do
-            local files = { "models_" .. e.preset .. ".txt" }
-            if e.preset == "valk" then
-                local p = PICK.Valk(OX.PSName(ps), PICK.IsMe(ps), Profiles())
-                files = { p and p.file or nil }
-            end
-            for _, file in ipairs(files) do
-                if not BAKE.looks[file] then
-                    BAKE.looks[file] = true
-                    local st = ReadModelSettings(file)
-                    if st then
-                        BAKE.Want(st.model, st)
-                        for _, pc in ipairs(st.parts or {}) do BAKE.Want(pc.model, pc) end
-                    end
+function BAKE.For(name, isMe)                       -- queue this player's look; true = there was something new
+    local new = false
+    for _, e in ipairs(PICK.Looks(name, PlayerLooks[OX.Lower(name)], isMe) or {}) do
+        local files = { "models_" .. e.preset .. ".txt" }
+        if e.preset == "valk" then
+            local p = PICK.Valk(name, isMe, Profiles())
+            files = { p and p.file or nil }
+        end
+        for _, file in ipairs(files) do
+            local first = isMe and BAKE.mine ~= file
+            if first then BAKE.mine = file; for _, q in ipairs(BAKE.q) do q.mine = nil end end
+            if first or not BAKE.looks[file] then
+                BAKE.looks[file], new = true, true
+                local st = ReadModelSettings(file)
+                if st then
+                    BAKE.Want(st.model, st, isMe)
+                    for _, pc in ipairs(st.parts or {}) do BAKE.Want(pc.model, pc, isMe) end
                 end
             end
         end
     end
+    return new
+end
+function BAKE.Players()
+    if next(PlayerLooks) == nil then LoadPlayerLooks() end
+    for _, ps in ipairs(OX.PlayerStates()) do BAKE.For(OX.PSName(ps), PICK.IsMe(ps)) end
+    -- 2026-12-25 (log of 12-20: Plaiz joined as the match started, his 15 pieces were read and built mid-match: 1.1 s of work, one
+    -- step 99 ms, again at every death): when the people here are done, everybody else in players.txt, one look at a time.
+    if BAKE.job or #BAKE.q > 0 then return end
+    local names = {}
+    for name in pairs(PlayerLooks) do names[#names + 1] = name end
+    table.sort(names)
+    for _, name in ipairs(names) do if BAKE.For(name, false) then return end end
 end
 OX.GameLoop(15, function()
     local now = os.clock()
@@ -4406,7 +4676,7 @@ OX.GameLoop(15, function()
     -- menus only: "no pawn" also means dead or watching in a match (2026-12-17 match log: 56-66 ms freezes while dead)
     if BAKE.off or not (look or BAKE.job or #BAKE.q > 0) or MyPawn() or OX.InMatch() then return end
     if look then BAKE.look = now + 3; pcall(BAKE.Players) end
-    BAKE.Tick(0.003)
+    BAKE.Tick(((BAKE.job and BAKE.job.mine) or (BAKE.q[1] and BAKE.q[1].mine)) and 0.007 or 0.003)       -- my own skin: be ready before the match
 end)
 
 PICK.Poll = OX.ChatPoller(PICK.Hear)

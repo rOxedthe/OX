@@ -1,5 +1,30 @@
 [
   {
+    "version": "0.3.23",
+    "date": "2026-12-25",
+    "title": "Tournaments for your own Discord, closing zones in any mode and new character models",
+    "items": [
+      "OX is in beta testing: expect bugs and crashes, and press Send log when something breaks. Join the OX Discord (discord.gg/u5ZtppYxDP) for updates and help. A lot in this version is new and has only been tested by us.",
+      "Tournaments are being switched on shortly after this update. Until then the Tourney page says they aren't on yet; you won't need another update.",
+      "Tournaments: add the OX bot to your own Discord and run tournaments there. It handles sign-ups, reminders, teams and reserves, makes team voice channels and moves players who are in voice.",
+      "Tournaments: new Tourney page in the launcher. Players see their team, lobby and standings, organisers create and run everything, and hosts turn on match reports. Everything organisers do also works in Discord with /tourney.",
+      "Tournaments: points count in every mode, with MVP, SMVP, most kills, assists, deaths and more. Only matches hosted with the tournament's host code count.",
+      "Tournaments: organisers can ban, revoke a match or one player's points, add points, change the scoring and recount. All of it can be undone and is written in a log.",
+      "Tournaments: choose who may make their own (/tourney setup), and turn on Every week to post the next one by itself.",
+      "Tournaments: optional PC check for known cheat and macro programs. It can't see controller devices like Cronus Zen or hidden cheats, so organisers can also ask random players to show their controller.",
+      "!addzone: hosts can add a closing zone to modes without one. Type !addzone and answer the questions: how many circles (up to 4), the times and the damage of each circle. Players respawn inside the zone, and M shows it on a map.",
+      "The zone wall is now a blue wall that is also sent to players without OX, in !addzone and in hosted Battle Royale. Hosts set the damage per circle with !zone damage.",
+      "Custom items: Extra damage made its user take double damage. It now makes you shoot, reload and run faster. New effects: storm (the zone can't hurt you), jump and ice. Hosts can use !giveitem and !itemtest.",
+      "OX PASS: click a reward to collect it and wear it.",
+      "Kup, Plaiz and the Valkyrie have their own full character models, with hands that close properly. Kup can still pick the old recolor.",
+      "Skins locker: new picture tiles, and friends with OX should now see the skin you picked.",
+      "Fewer freezes: when you join a friend's Battle Royale, when you use an item key, at the start of a match, and every 30 seconds with some skins.",
+      "Hosting: the Battle Royale performance settings now also turn on for Battle Royale on Onslaught and arena maps.",
+      "!help <command> explains every host command. Fixed: !spec, !unspec and admins' !xp didn't work.",
+      "Known problems: pistols can still be held wrong in first person with some character models, there can still be a short stutter at the start of a match, and the gun flash is missing in third person with some skins."
+    ]
+  },
+  {
     "version": "0.3.22",
     "date": "2026-12-20",
     "title": "Big Shield fix for friends' matches",

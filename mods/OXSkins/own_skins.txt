@@ -4,5 +4,6 @@
 oxed | valk | VALKYRIE | SEA AND SKY | valk_icon.png
 oxed | valk2 | VALKYRIE 2 | SEA AND SKY | vv_icon.png
 plaiz100vr | plaiz | PLAIZ100VR | HOODIE | plaiz_icon.png
-kup | maps | KUP | SPLITGATE MAPS | kup_icon.png
-* | dubl | DUBL | TRY ON - RECOLOR | dubl_black.png
+kup | kup | KUP | MAP ARMOUR | kup_icon.png
+kup | maps | KUP RECOLOR | SPLITGATE MAPS | kup_recolor_icon.png
+* | dubl | DUBL | TRY ON - RECOLOR | dubl_icon.png

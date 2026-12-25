@@ -1,0 +1,52 @@
+# KUP, own full model (2026-12-25): the five Splitgate maps as armour. Source: models/kup/build_kup.py
+hidebody = 1
+model = kup_spine3
+bone = Spine3
+offset = 0 0 0
+scale = 1
+part = kup_head Head
+part = kup_hips Hips
+part = kup_leftarm LeftArm
+part = kup_leftfoot LeftFoot
+part = kup_leftforearm LeftForeArm fp=1
+part = kup_leftleg LeftLeg
+part = kup_leftupleg LeftUpLeg
+part = kup_rightarm RightArm
+part = kup_rightfoot RightFoot
+part = kup_rightforearm RightForeArm fp=1
+part = kup_rightleg RightLeg
+part = kup_rightupleg RightUpLeg
+part = kup_spine1 Spine1
+part = kup_spine2 Spine2
+part = kup_lefthand LeftHand fp=1
+part = kup_leftinhandindex1 LeftInHandIndex1 fp=1
+part = kup_leftinhandindex2 LeftInHandIndex2 fp=1
+part = kup_leftinhandindex3 LeftInHandIndex3 fp=1
+part = kup_leftinhandmiddle1 LeftInHandMiddle1 fp=1
+part = kup_leftinhandmiddle2 LeftInHandMiddle2 fp=1
+part = kup_leftinhandmiddle3 LeftInHandMiddle3 fp=1
+part = kup_leftinhandring1 LeftInHandRing1 fp=1
+part = kup_leftinhandring2 LeftInHandRing2 fp=1
+part = kup_leftinhandring3 LeftInHandRing3 fp=1
+part = kup_leftinhandpinky1 LeftInHandPinky1 fp=1
+part = kup_leftinhandpinky2 LeftInHandPinky2 fp=1
+part = kup_leftinhandpinky3 LeftInHandPinky3 fp=1
+part = kup_lefthandthumb1 LeftHandThumb1 fp=1
+part = kup_lefthandthumb2 LeftHandThumb2 fp=1
+part = kup_lefthandthumb3 LeftHandThumb3 fp=1
+part = kup_righthand RightHand fp=1
+part = kup_rightinhandindex1 RightInHandIndex1 fp=1
+part = kup_rightinhandindex2 RightInHandIndex2 fp=1
+part = kup_rightinhandindex3 RightInHandIndex3 fp=1
+part = kup_rightinhandmiddle1 RightInHandMiddle1 fp=1
+part = kup_rightinhandmiddle2 RightInHandMiddle2 fp=1
+part = kup_rightinhandmiddle3 RightInHandMiddle3 fp=1
+part = kup_rightinhandring1 RightInHandRing1 fp=1
+part = kup_rightinhandring2 RightInHandRing2 fp=1
+part = kup_rightinhandring3 RightInHandRing3 fp=1
+part = kup_rightinhandpinky1 RightInHandPinky1 fp=1
+part = kup_rightinhandpinky2 RightInHandPinky2 fp=1
+part = kup_rightinhandpinky3 RightInHandPinky3 fp=1
+part = kup_righthandthumb1 RightHandThumb1 fp=1
+part = kup_righthandthumb2 RightHandThumb2 fp=1
+part = kup_righthandthumb3 RightHandThumb3 fp=1

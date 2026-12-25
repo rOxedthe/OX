@@ -892,6 +892,7 @@ local function FillCareer()
         for _, k in ipairs({ "rating", "peak", "matches", "wl", "winrate", "top3", "kd", "kills", "streak" }) do SetT(C.v[k], "-") end
     end
     local p = me and PassFor(me)
+    if p and mine.title then p.title = mine.title end
     SetT(C.passLv, p and ("Level " .. p.level .. (p.title and ("   " .. p.title) or "")) or "Level 1")
     SetBar(C.passBar, p and (p.level >= 50 and 1 or p.into / 1000) or 0, GOLD)
     SetT(C.passXp, p and (p.level >= 50 and "MAX" or (p.into .. " / 1000 XP")) or "0 / 1000 XP")
@@ -1202,6 +1203,57 @@ local function PerksFor(level, rewards)
     end
     return k
 end
+-- COLLECTING (2026-12-25, owner: "make sure that the battle pass stuff can be collected"): until now nothing on this page could be
+-- clicked, and the newest title, badge, banner and colour were always put on by themselves. Now you click a reward to collect it and wear
+-- it; click a collected one to wear that. OXPass\\collected.txt, on this PC. Nothing chosen for a kind = the newest one, as before.
+OX_Pass = { path = MODS_DIR .. "OXPass\\collected.txt", kinds = { title = true, badge = true, banner = true, color = true } }
+function OX_Pass.Parse(text)                               -- pure: { got = { [level] = true }, wear = { title = level } }
+    local S = { got = {}, wear = {} }
+    for l in (text or ""):gmatch("[^\r\n]+") do
+        local nums = l:match("^collected%s*|(.*)$")
+        if nums then for n in nums:gmatch("%d+") do S.got[tonumber(n)] = true end end
+        local kind, lv = l:match("^wear%s*|%s*(%a+)%s*|%s*(%d+)")
+        if kind then S.wear[kind] = tonumber(lv) end
+    end
+    return S
+end
+function OX_Pass.Text(S)                                   -- pure: the way back
+    local n, out = {}, {}
+    for lv in pairs(S.got) do n[#n + 1] = lv end
+    table.sort(n)
+    out[1] = "collected | " .. table.concat(n, " ")
+    for _, k in ipairs({ "title", "badge", "banner", "color" }) do if S.wear[k] then out[#out + 1] = "wear | " .. k .. " | " .. S.wear[k] end end
+    return table.concat(out, NL) .. NL
+end
+function OX_Pass.Load() return OX_Pass.Parse(ReadFile(OX_Pass.path)) end
+function OX_Pass.Save(S)
+    local f = io.open(OX_Pass.path, "w")
+    if not f then return false end
+    f:write(OX_Pass.Text(S)); f:close()
+    return true
+end
+function OX_Pass.Of(rewards, lv, kind)                     -- pure: the reward of this kind at this level
+    for _, r in ipairs(rewards[lv] or {}) do if r.type == kind then return r.value end end
+end
+function OX_Pass.Wear(k, S, rewards)                       -- pure: my own choice on top of the newest ones (only what my level has)
+    for kind, lv in pairs(S.wear) do
+        local v = lv <= k.level and OX_Pass.Of(rewards, lv, kind)
+        if v then k[kind] = v end
+    end
+    return k
+end
+function OX_Pass.Left(S, rewards, level)                   -- pure: levels that can be collected now
+    local out = {}
+    for lv = 1, math.min(level, PASS_LEVELS) do if rewards[lv] and not S.got[lv] then out[#out + 1] = lv end end
+    return out
+end
+function OX_Pass.Take(S, rewards, list)                    -- pure: collect these levels, wear the last of each kind
+    for _, lv in ipairs(list) do
+        S.got[lv] = true
+        for _, r in ipairs(rewards[lv] or {}) do if OX_Pass.kinds[r.type] then S.wear[r.type] = lv end end
+    end
+end
+
 -- name -> { color, badge, title } for every player with pass progress
 local function PerksByName()
     local rewards, out = PassRewards(), {}
@@ -1209,11 +1261,14 @@ local function PerksByName()
         local lv = math.min(PASS_LEVELS, 1 + math.floor(x.xp / 1000))
         out[OX.Lower(x.name)] = PerksFor(lv, rewards)
     end
+    local me = MyName()
+    local mine = me and out[OX.Lower(me)]
+    if mine then OX_Pass.Wear(mine, OX_Pass.Load(), rewards) end
     return out
 end
 OX_PerksByName = PerksByName    -- (used by the Career page below, defined earlier in the file)
 
-local function FillPass()
+local function FillPass(stay)                               -- stay: don't scroll back to my level
     FreshTextures()
     local me = MyName()
     local p = me and PassFor(me)
@@ -1221,13 +1276,17 @@ local function FillPass()
     local into = p and p.into or 0
     SetT(PS.name, me and SafeName(me):upper() or "YOUR PASS")
     SetT(PS.level, tostring(lv), GOLD)
-    SetT(PS.title, p and p.title or "Recruit")
+    local rewards, S = PassRewards(), OX_Pass.Load()
+    local worn = OX_Pass.Wear(PerksFor(lv, rewards), S, rewards)
+    SetT(PS.title, (worn.title or "Recruit") .. (worn.badge and ("   [" .. worn.badge .. "]") or ""), PerkColor(worn.color) or WHITE)
     SetBar(PS.bar, lv >= PASS_LEVELS and 1 or into / 1000, GOLD)
     SetT(PS.xp, lv >= PASS_LEVELS and "MAX LEVEL" or (into .. " / 1000 XP"))
     SetT(PS.next, (p and p.nextR) and ("Next reward:  " .. p.nextR) or "")
-    SetT(PS.claimed, math.min(lv, PASS_LEVELS) .. " / " .. PASS_LEVELS .. " rewards unlocked")
+    local left = OX_Pass.Left(S, rewards, lv)
+    SetT(PS.claimed, (math.min(lv, PASS_LEVELS) - #left) .. " / " .. PASS_LEVELS .. " rewards collected")
+    SetT(PS.allText, #left > 0 and ("COLLECT ALL  (" .. #left .. ")") or "ALL COLLECTED", #left > 0 and HEX("0B0D12") or GREY)
+    pcall(function() PS.all:SetBrushColor(#left > 0 and GOLD or HEX("242A36")) end)
 
-    local rewards = PassRewards()
     for i = 1, PASS_LEVELS do
         local t = PS.tiles[i]
         local rw = rewards[i]
@@ -1248,14 +1307,20 @@ local function FillPass()
         pcall(function() t.thumbImg:SetRenderOpacity(lit and 1 or 0.45) end)
         local sw = (r and r.type == "color") and PerkColor(r.value) or nil
         pcall(function() t.swatch:SetBrushColor(sw or CLEAR) end)
-        SetT(t.state, done and "UNLOCKED" or (now and "YOU ARE HERE" or ""), done and GREEN or GOLD)
+        local on = false
+        for _, x in ipairs(rw or {}) do if worn[x.type] == x.value and S.got[i] then on = true end end
+        if i > lv or not rw then SetT(t.state, now and "YOU ARE HERE" or "", GOLD)
+        elseif not S.got[i] then SetT(t.state, "CLICK TO COLLECT", GOLD)
+        else SetT(t.state, on and "WEARING" or "COLLECTED", on and GOLD or GREEN) end
         SetBar(t.bar, done and 1 or (now and into / 1000 or 0), done and GREEN or GOLD)
         pcall(function() t.frame:SetBrushColor(now and FRAME_GOLD or (rw and (done and FRAME_GOLD or FRAME_DIM) or FRAME_DIM)) end)
         pcall(function() t.bg:SetBrushColor(now and TILE_BG_NOW or (done and TILE_BG_DONE or TILE_BG)) end)
     end
-    PS.scrollIdx = math.max(1, math.min(PASS_LEVELS, lv))
-    PS.scrollTo = PS.tiles[PS.scrollIdx]
-    PS.scrollAt = os.clock() + 0.25      -- after layout, see PassTick()
+    if not stay then
+        PS.scrollIdx = math.max(1, math.min(PASS_LEVELS, lv))
+        PS.scrollTo = PS.tiles[PS.scrollIdx]
+        PS.scrollAt = os.clock() + 0.25      -- after layout, see PassTick()
+    end
 
     local all = PassAll()
     for i = 1, PASS_TOP_ROWS do
@@ -1265,6 +1330,39 @@ local function FillPass()
         SetT(PS.top[i].name, x and SafeName(x.name) or "", mine and GOLD or WHITE)
         SetT(PS.top[i].lv, x and ("LV " .. math.min(PASS_LEVELS, 1 + math.floor(x.xp / 1000))) or "", mine and GOLD or GREY)
     end
+end
+
+function OX_Pass.Click()                                   -- left click while the page is open; true = it was for us
+    if not PS or not OX.Valid(PS.level) then return false end
+    local me = MyName()
+    local p = me and PassFor(me)
+    local lv, rewards, S = p and p.level or 1, PassRewards(), OX_Pass.Load()
+    local function over(w) return OX.Valid(w) and OX.Call(w, "IsHovered") == true end
+    local list, what = nil, nil
+    if over(PS.all) then
+        list = OX_Pass.Left(S, rewards, lv)
+        if #list == 0 then return true end
+        what = #list .. (#list == 1 and " reward collected" or " rewards collected")
+    else
+        for i = 1, PASS_LEVELS do
+            if over(PS.tiles[i].frame) then
+                if i > lv then SetT(PS.msg, "Reach level " .. i .. " to collect this", GREY) return true end
+                local r = (rewards[i] or {})[1]
+                if not r then return true end
+                list, what = { i }, (S.got[i] and "Wearing: " or "Collected: ") .. r.value
+                break
+            end
+        end
+    end
+    if not list then return false end
+    OX_Pass.Take(S, rewards, list)
+    if not OX_Pass.Save(S) then
+        SetT(PS.msg, "Could not save it - is the game folder read-only?", GOLD); Log("pass: can't write " .. OX_Pass.path) return true
+    end
+    Log("pass: " .. what)
+    FillPass(true)
+    SetT(PS.msg, what, GREEN)
+    return true
 end
 
 -- called every loop tick while the OX PASS page is showing
@@ -1297,6 +1395,7 @@ local function Tile(tree, i)
         { t.state, 4 }, { barBox, 8 } })
     t.bg = Fill(tree, TILE_BG, body, { Left = 14, Top = 12, Right = 14, Bottom = 14 })
     t.frame = Fill(tree, FRAME_DIM, t.bg, { Left = 2, Top = 2, Right = 2, Bottom = 2 })
+    pcall(function() t.frame:SetVisibility(0) end)         -- Visible: the mouse can be over it (clicks: OX_Pass.Click)
     t.root = Box(tree, TILE_W, TILE_H, t.frame)
     return t
 end
@@ -1315,9 +1414,19 @@ local function BuildPass(host)
     PS.xp = Text(tree, "", 16, GREY)
     PS.next = Text(tree, "", 17, WHITE)
     PS.claimed = Text(tree, "", 14, GREY, "heading")
+    PS.allText = Text(tree, "COLLECT ALL", 17, HEX("0B0D12"), "body")
+    local inner = New("/Script/UMG.Border", tree)          -- same button as on the RANKED page
+    pcall(function() inner:SetBrushColor(CLEAR) end)
+    pcall(function() inner:SetHorizontalAlignment(2) end)
+    pcall(function() inner:SetVerticalAlignment(2) end)
+    inner:SetContent(PS.allText)
+    PS.all = Fill(tree, GOLD, inner)
+    pcall(function() PS.all:SetVisibility(0) end)
+    PS.msg = Text(tree, "Click a reward to collect it and wear it", 15, GREY)
     local header = HBox(tree, {
         { VBox(tree, { { Text(tree, "LEVEL", 15, GREY) }, { PS.level, 0 } }), 30, 2 },
-        { VBox(tree, { { PS.name }, { PS.title, 2 }, { bb, 12 }, { PS.xp, 6 }, { PS.next, 6 }, { PS.claimed, 4 } }), 0, 2 } })
+        { VBox(tree, { { PS.name }, { PS.title, 2 }, { bb, 12 }, { PS.xp, 6 }, { PS.next, 6 }, { PS.claimed, 4 } }), 40, 2 },
+        { VBox(tree, { { Box(tree, 260, 46, PS.all) }, { Box(tree, 300, 44, PS.msg), 8 } }), 0, 2 } })
 
     -- timeline: horizontal scroll box of 50 tiles
     local sb = New("/Script/UMG.ScrollBox", tree)
@@ -1565,7 +1674,7 @@ function SKP.List()
             local who, id, name, _, icon = line:match("^%s*([^#|][^|]-)%s*|%s*([%w_]+)%s*|%s*([^|]-)%s*|%s*([^|]-)%s*|%s*(%S+)%s*$")
             if who and not seen[OX.Lower(id)] then
                 seen[OX.Lower(id)] = true
-                out[#out + 1] = { id = OX.Lower(id), name = name, sub = "TRY ON - ONLY YOU SEE IT", icon = icon }
+                out[#out + 1] = { id = OX.Lower(id), name = name, sub = "ONLY YOU SEE IT", icon = icon, try = true }
             end
         end
     end
@@ -1581,7 +1690,7 @@ function SKP.Paint()
     for _, c in ipairs(SKP.cards or {}) do
         local on = c.id == SKP.pick
         pcall(function() c.edge:SetBrushColor(on and GOLD or (c.hover and HEX("5A6478") or CARD_EDGE)) end)
-        SetT(c.state, on and (SKP.wait and "PUTTING IT ON..." or "WEARING") or "CLICK TO WEAR", on and GOLD or GREY)
+        SetT(c.state, on and (SKP.wait and "PUTTING IT ON..." or "WEARING") or "CLICK TO WEAR", on and GOLD or (c.hover and WHITE or GREY))
     end
     if OX.Valid(SKP.body) then pcall(function() SKP.body:SetVisibility(SKP.open and VIS_SELF_HIT or VIS_COLLAPSED) end) end
     SetT(SKP.head, SKP.open and "OX SKINS   -" or "OX SKINS   +")
@@ -1600,20 +1709,36 @@ function SKP.Build(host)
     RemoveOld(panel)
     FreshTextures()
     SKP.cards, SKP.pick = {}, SKP.Choice(list)
-    local rows = {}
-    for i, c in ipairs(list) do
-        local state = Text(tree, "", 14, GREY, "heading")
-        local words = VBox(tree, { { Text(tree, c.name, 17, WHITE, "heading") }, { Text(tree, c.sub, 14, GREY), 2 }, { state, 8 } })
-        local inside = { { words, 0, 2 } }
-        if c.icon then
-            local box, im = Img(tree, 84, 84)
-            SetImg(im, SKP.DIR .. "models\\" .. c.icon)
-            table.insert(inside, 1, { box, 16, 2 })
-        end
-        local edge = Fill(tree, CARD_EDGE, Fill(tree, CARD_BG, Box(tree, 320, 92, HBox(tree, inside)), { Left = 12, Top = 8, Right = 12, Bottom = 8 }), { Left = 2, Top = 2, Right = 2, Bottom = 2 })
-        SKP.cards[i] = { id = c.id, name = c.name, edge = edge, state = state }
-        rows[i] = { edge, 8, 0 }
+    -- 2026-12-25 (owner: "work on the skins locker"): picture tiles, two in a row, own skins first, then the ones to try on; the game's
+    -- own skin is a flat bar at the end. About 790 px high with six choices, so it stays above the locker's bottom bar.
+    local rows, pair, tryHead = {}, {}, false
+    local function EndRow(gap)
+        if #pair > 0 then rows[#rows + 1] = { HBox(tree, pair), gap or 8, 1 }; pair = {} end
     end
+    local function Edge(inside) return Fill(tree, CARD_EDGE, Fill(tree, CARD_BG, inside, { Left = 0, Top = 0, Right = 0, Bottom = 0 }), { Left = 3, Top = 3, Right = 3, Bottom = 3 }) end
+    for i, c in ipairs(list) do
+        local state, edge = Text(tree, "", 13, GREY, "heading"), nil
+        if c.icon then
+            if c.try and not tryHead then
+                tryHead = true; EndRow()
+                rows[#rows + 1] = { Text(tree, "TRY ON - ONLY YOU SEE THESE", 13, GREY, "heading"), 12, 1 }
+            end
+            local box, im = Img(tree, 140, 140)
+            SetImg(im, SKP.DIR .. "models\\" .. c.icon)
+            local words = { { Text(tree, c.name, 15, WHITE, "heading"), 6, 2 } }
+            if not c.try then words[2] = { Text(tree, c.sub, 12, GREY), 0, 2 } end
+            words[#words + 1] = { state, 2, 2 }
+            edge = Edge(VBox(tree, { { box, 0, 2 }, { Box(tree, 140, c.try and 52 or 68, VBox(tree, words)), 0, 2 } }))
+            pair[#pair + 1] = { edge, #pair == 0 and 8 or 0, 1 }
+            if #pair == 2 then EndRow() end
+        else
+            EndRow()
+            edge = Edge(Box(tree, 294, 50, VBox(tree, { { Text(tree, c.name, 15, WHITE, "heading"), 7, 2 }, { state, 2, 2 } })))
+            rows[#rows + 1] = { edge, 12, 1 }
+        end
+        SKP.cards[i] = { id = c.id, name = c.name, edge = edge, state = state }
+    end
+    EndRow()
     SKP.head = Text(tree, "", 20, GOLD, "heading")
     SKP.bar = Fill(tree, CARD_BG, SKP.head, { Left = 16, Top = 10, Right = 16, Bottom = 10 })
     SKP.body = VBox(tree, rows)
@@ -1622,11 +1747,11 @@ function SKP.Build(host)
     if overlay then
         pcall(function() s:SetHorizontalAlignment(3) end)            -- right edge, under the header
         pcall(function() s:SetVerticalAlignment(1) end)
-        pcall(function() s:SetPadding({ Left = 0, Top = 190, Right = 70, Bottom = 0 }) end)
+        pcall(function() s:SetPadding({ Left = 0, Top = 170, Right = 70, Bottom = 0 }) end)
     else
         pcall(function() s:SetAnchors({ Minimum = { X = 1, Y = 0 }, Maximum = { X = 1, Y = 0 } }) end)
         pcall(function() s:SetAlignment({ X = 1, Y = 0 }) end)
-        pcall(function() s:SetPosition({ X = -70, Y = 190 }) end)
+        pcall(function() s:SetPosition({ X = -70, Y = 170 }) end)
         pcall(function() s:SetAutoSize(true) end)
         pcall(function() s:SetZOrder(100) end)
     end
@@ -1680,6 +1805,11 @@ RegisterKeyBind(Key.LEFT_MOUSE_BUTTON, function()
         if OX.InMatch() then return end
         local okc, took = pcall(SKP.Click)
         if okc and took then return end
+        if Swapped and Swapped.key == "pass" then
+            local okp, errp = pcall(OX_Pass.Click)
+            if not okp then Log("pass: click ERROR: " .. tostring(errp)) end
+            return
+        end
         if not (Swapped and Swapped.key == "ranked" and RK and OX.Valid(RK.btn)) or OX.InMatch() then return end
         local hov = OX.Call(RK.btn, "IsHovered")
         if hov ~= true and RK.modeBtn and OX.Call(RK.modeBtn, "IsHovered") == true then pcall(QueueNextMode) return end

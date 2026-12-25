@@ -283,3 +283,32 @@ h3.sub .btn.small { margin-left: 8px; padding: 2px 10px; font-size: 12px; vertic
 .banned-row { flex-wrap: wrap; }
 .banned-row > div:first-child { flex: 1; min-width: 60%; }
 #ytBanned { width: 100%; box-sizing: border-box; background: var(--bg2); color: inherit; border: 1px solid #24405a; border-radius: 8px; padding: 10px; font: 12.5px/1.5 Consolas, monospace; resize: vertical; user-select: text; }
+
+/* tournament page */
+.ty-code { width: 200px; text-transform: uppercase; letter-spacing: 1px; user-select: text; }
+#page-tourney p { margin: 0 0 12px; line-height: 1.5; }
+.ty-result { padding: 10px 12px; border-radius: 8px; background: var(--bg2); border: 1px solid var(--line); margin-top: 12px !important; }
+.ty-result.good { border-color: #2f7d5b; }
+.ty-result.bad { border-color: #a5484a; }
+.ty-tabs { display: flex; gap: 8px; }
+#page-tourney .page-head { display: flex; align-items: center; justify-content: space-between; }
+.ty-gap { margin-top: 16px; }
+.ty-wide { flex: 1; min-width: 160px; }
+#page-tourney .row-actions { flex-wrap: wrap; }
+#page-tourney input[type=number], #page-tourney input[type=date], #page-tourney input[type=time] { background: var(--bg2); border: 1px solid #24405a; border-radius: 8px; padding: 7px 10px; color: inherit; font: inherit; color-scheme: dark; }
+#page-tourney input[type=number] { width: 84px; }
+#page-tourney table.board td .btn { padding: 4px 10px; }
+.ty-big { font-size: 22px; font-weight: 700; margin: 2px 0 6px; }
+.ty-lobby { font-family: monospace; font-size: 18px; user-select: text; }
+.ty-form { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px; align-items: end; }
+.ty-form label { display: block; font-size: 12px; color: var(--muted); }
+.ty-form label > input:not([type=checkbox]), .ty-form label > select { display: block; width: 100% !important; margin-top: 4px; box-sizing: border-box; }
+.ty-match { padding: 10px 18px; border-top: 1px solid var(--line); }
+.ty-match.void { opacity: .6; }
+.ty-log { max-height: 220px; overflow: auto; font-size: 13px; }
+.ty-ok { color: #6fd39c; } .ty-no { color: #e58a8c; }
+.ty-awards { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+#page-tourney tr.me td:not(:first-child) { box-shadow: none; border-left: 0; }
+#page-tourney .board td:first-child:not(:last-child) { white-space: nowrap; }
+#tyPlayBoards .board tbody td:first-child, #tyOrg .board tbody td:first-child { min-width: 28px; }
+.ty-teams td:first-child { width: 28px; }

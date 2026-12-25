@@ -275,7 +275,7 @@ local function AwardLine(line)
     local lvl = nil
     if after > before then
         lvl = string.format("%s reached OX Pass level %d!%s", name, after,
-            #unlocked > 0 and (" Unlocked: " .. table.concat(unlocked, ", ")) or "")
+            #unlocked > 0 and (" Unlocked: " .. table.concat(unlocked, ", ") .. " - collect it on the OX PASS page in the menu") or "")
     end
     return msg, lvl
 end
@@ -400,8 +400,8 @@ end
 --------------------------------------------------------------------------------
 -- Staff XP tools (same admins + audit log as MatchReporter):
 --   !xp add|remove|set <name> <amount>   !xpreset <name>
-local ADMINS_PATH = MODS_DIR .. "MatchReporter\admins.txt"
-local AUDIT_PATH = MODS_DIR .. "MatchReporter\admin_log.txt"
+local ADMINS_PATH = MODS_DIR .. "MatchReporter\\admins.txt"
+local AUDIT_PATH = MODS_DIR .. "MatchReporter\\admin_log.txt"
 local function IsAdmin(sender, isLocal)
     if not OX.IsHost() then return false end
     if isLocal then return true end
@@ -471,6 +471,7 @@ local function OnCommand(text, sender, isLocal)
         local stamp = os.date("%Y%m%d_%H%M%S")
         SavePass()
         os.rename(PASS_PATH, MOD_DIR .. "pass-archive-" .. stamp .. ".txt")
+        os.rename(MOD_DIR .. "collected.txt", MOD_DIR .. "collected-archive-" .. stamp .. ".txt")      -- new season: collect again
         Pass = {}
         SavePass()
         WriteCard()

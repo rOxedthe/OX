@@ -1110,15 +1110,28 @@ local function PassPerks(name)
     end
     f:close()
     if not lv then return nil end
-    local perks = { level = lv }
+    local perks, all = { level = lv }, {}
     local rf = io.open(MOD_DIR .. "../OXPass/rewards.txt", "r")
     if rf then
         for line in rf:lines() do
             local rl, typ, val = line:match("^%s*(%d+)%s*|%s*(%a+)%s*|%s*(.-)%s*$")
             rl = tonumber(rl)
-            if rl and rl <= lv then perks[OX.Lower(typ)] = val end
+            if rl and rl <= lv then perks[OX.Lower(typ)] = val; all[OX.Lower(typ) .. rl] = val end
         end
         rf:close()
+    end
+    -- 2026-12-25: what this player chose on the OX PASS page (only our own choices are on this PC)
+    local mf, cf = io.open(MOD_DIR .. "me.txt", "r"), io.open(MOD_DIR .. "../OXPass/collected.txt", "r")
+    local mine = mf and OX.Lower(OX.Trim(mf:read("*a") or "")) == want
+    if mf then mf:close() end
+    if cf then
+        for line in cf:lines() do
+            local kind, at = line:match("^wear%s*|%s*(%a+)%s*|%s*(%d+)")
+            at = tonumber(at)
+            local v = mine and at and at <= lv and all[kind .. at]
+            if v then perks[kind] = v end
+        end
+        cf:close()
     end
     return perks
 end

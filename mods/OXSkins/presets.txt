@@ -52,3 +52,18 @@ dubl | spec               | scalar:0.3
 plaiz | orm | png:orm_matte.png
 # valk = Valkyrie ice look (reference: Downloads\oar2.jpg)
 #   bodysuit dark navy-teal, wraps icy blue, accents deep red, trim silver, glow icy cyan
+# kup = the maps colours for the GUNS of Kup's own model (models_kup.txt, 2026-12-25). The body recolour is still "maps".
+kup  | @base              | mat:/CHR_SBK_Fray/Materials/MI_SBK_Fray_{part}.MI_SBK_Fray_{part}
+kup  | diffuse            | png:maps.png
+kup  | orm                | png:orm_matte.png
+kup  | overlay            | 1,1,1,1
+kup  | secondary color    | 1,1,1,1
+kup  | transition emissive| 0,0,0,1
+kup  | transition color   | 1,1,1,1
+kup  | emissive intensity | scalar:0
+kup  | desaturate         | scalar:0
+kup  | hueshift           | scalar:0
+kup  | roughness shift    | scalar:0
+kup  | rough              | scalar:0.9
+kup  | metal              | scalar:0
+kup  | spec               | scalar:0.3

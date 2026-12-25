@@ -298,18 +298,21 @@ const TPFOV_FILE = "OXSkins\\tpfov.txt", TPSIDE_FILE = "OXSkins\\tpside.txt", TP
 // keys the shoulder swap may use: a letter, a digit word or F1-F12 (names as UE4SS Key.* knows them)
 const TP_KEY_OK = /^([A-Z]|F([1-9]|1[0-2])|ZERO|ONE|TWO|THREE|FOUR|FIVE|SIX|SEVEN|EIGHT|NINE|MIDDLE_MOUSE_BUTTON|THUMB_MOUSE_BUTTON|THUMB_MOUSE_BUTTON2|TAB|CAPS_LOCK)$/;
 const FX_FILE = "HostTools\\effects.txt", ZONE_FILE = "HostTools\\zonecolor.txt", ZONE_DEFAULT = "#b340ff";
-const FX_BUILTIN = { shield: ITEM_FX.shield, heal: ITEM_FX.heal, speed: ITEM_FX.speed, damage: ["Extra damage", "Seconds of extra damage", 30] };
-ITEM_FX.damage = FX_BUILTIN.damage;
+const FX_BUILTIN = { shield: ITEM_FX.shield, heal: ITEM_FX.heal, speed: ITEM_FX.speed, damage: ["Shoots, reloads and runs faster", "Seconds it lasts", 30],
+  storm: ["The zone can't hurt you", "Seconds it lasts", 30], jump: ["Big jump", "How high (1 to 8)", 8], ice: ["Slides very fast", "Seconds it lasts", 30] };
+Object.assign(ITEM_FX, FX_BUILTIN);
 function ownEffects(text) {
-  for (const k in ITEM_FX) if (!FX_BUILTIN[k]) delete ITEM_FX[k];
+  for (const k in ITEM_FX) delete ITEM_FX[k];
+  Object.assign(ITEM_FX, FX_BUILTIN);
   for (const line of (text || "").split(/\r?\n/)) {
     const f = line.split("|").map((x) => x.trim());
     const name = (f[0] || "").toLowerCase(), kind = (f[1] || "").toLowerCase();
-    if (line.trim().startsWith("#") || !/^\w{1,24}$/.test(name) || !["effect", "ability", "code"].includes(kind) || ITEM_FX[name]) continue;
+    if (line.trim().startsWith("#") || !/^\w{1,24}$/.test(name) || !["effect", "ability", "code"].includes(kind) || (ITEM_FX[name] && !(FX_LATER.includes(name) && ITEM_FX[name] === FX_BUILTIN[name]))) continue;
     const secs = kind === "effect" && (f[3] || "").toLowerCase() === "seconds";
     ITEM_FX[name] = ["Own: " + name, kind === "code" ? "Amount (for your code)" : secs ? "Seconds it lasts" : "How many times", kind === "code" ? 9999 : secs ? 30 : 8];
   }
 }
+const FX_LATER = ["storm", "jump", "ice"];      // newer names: your own effect with the same name goes first, like in the mod
 let items = [], itemsDirty = false, fxDirty = false;
 function parseItems(text) {
   if (text === null || text === undefined) return [{ ...BIG_SHIELD, where: [...BIG_SHIELD.where] }];

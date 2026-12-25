@@ -32,7 +32,10 @@ Changes count from the next match. The game may stay open.
     shield   fills the shield      amount = pieces, 8 is all of it
     heal     heals                 amount = healing pulses
     speed    runs faster           amount = seconds
-    damage   extra damage          amount = seconds
+    damage   shoots, reloads and runs a third faster   amount = seconds
+    storm    the zone can't hurt you                   amount = seconds
+    jump     throws you up         amount = 1 (small) to 8 (huge)
+    ice      slides very fast      amount = seconds
     or any name from effects.txt
   key: 5 to 9, for the host. Everyone else types  !use big shield
        Your own Big Shield key (launcher, Battle Royale page) replaces it for you only.
@@ -74,6 +77,12 @@ Changes count from the next match. The game may stay open.
   "return false" means it didn't work, and the player keeps the item.
   Only run code you wrote or trust.
 
+
+TRY IT
+------
+  In a Battle Royale match you host, type in chat:
+    !giveitem jump pack      puts one in your bag, so you needn't look for it
+    !itemtest                checks whether everything your items need exists
 
 IF IT DOESN'T WORK
 ------------------

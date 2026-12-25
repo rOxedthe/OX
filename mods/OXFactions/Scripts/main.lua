@@ -3775,7 +3775,7 @@ local ABILITY_READY = { wall = function() return WallReadyAt end, slam = functio
                         rush = function() return RushReadyAt end, hack = function() return HackReadyAt end }
 
 -- the HUD's equipment strip container: the parent of the equipment widget that holds the visible ability background
-local function StripContainer()
+local function StripContainer(onlyG)                        -- onlyG: just the G tile, not the portal launcher behind it
     -- the equipment widget itself (the G slot); its parent is the HUD strip it sits in
     for _, eq in ipairs(FindAllOf("WBP_HUD_Equipment_C") or {}) do
         if OX.Valid(eq) and not OX.IsCDO(eq) and OX.Call(eq, "IsVisible") == true then
@@ -3783,6 +3783,7 @@ local function StripContainer()
             if OX.Valid(container) then return container, eq end
         end
     end
+    if onlyG then return nil end                           -- 2026-12-25: half of the 37-62 ms after a drop, and its answer was thrown away
     -- some HUD layouts have no separate equipment widget: anchor on the portal launcher (Right Ctrl) instead
     for _, pl in ipairs(FindAllOf("WBP_HUD_PortalLauncher_C") or {}) do
         if OX.Valid(pl) and not OX.IsCDO(pl) and OX.Call(pl, "IsVisible") == true then
@@ -3807,7 +3808,8 @@ local function Install()
     -- our tile anywhere else (e.g. next to the portal launcher from an older placement): take it out
     -- 2026-12-16: each of these searches costs 20-30 ms in a full match, so this one runs once per match
     local here = OX.Addr(OX.GetGameState())
-    if RA.tidied ~= here then pcall(function()
+    -- 2026-12-25 (Plaiz + Dubl: 81-100 ms on maps without a slot): nothing to tidy next to a slot that isn't there
+    if container and RA.tidied ~= here then pcall(function()
         RA.tidied = here
         local all = FindAllOf("WBP_HUD_Ability_C") or {}
         if #all > 0 then Log("realability: " .. #all .. " Q tile(s) exist; equipment slot " .. (container and "found" or "not found")) end
@@ -3921,7 +3923,7 @@ OX.GameLoop(200, function()
         if RA.moves < 2 and os.clock() > RA.moveAt then     -- 2026-12-19: was 4; kup's logs: all 4 (45-70 ms each) came back empty
             RA.moves, RA.moveAt = RA.moves + 1, os.clock() + 15
             local tS = os.clock()
-            local _, eq = StripContainer()
+            local _, eq = StripContainer(true)
             RA.Slow("G tile search", tS, "move " .. tostring(RA.moves))
             if OX.Valid(eq) and not OX.ClassName(eq):find("PortalLauncher", 1, true) then
                 pcall(function() RA.w:RemoveFromParent() end)

@@ -160,19 +160,8 @@ end
 -- defined further down (selene found Tick using undefined globals, 2026-11-30)
 local HostOn, HostMode
 
--- LOG SPAM (2026-12-16). The radar keeps 16 death markers; with more players out, the game asked for another one every frame and
--- wrote a warning to disk each time: 7,856 lines in one minute of a BR. These categories only repeat themselves, so they are
--- limited to what matters. Once per game start. Nothing else is touched (LogNet is read for player ids).
-local Quiet = false
-local function QuietLog()
-    if Quiet then return end
-    local pc = OX.LocalPC()
-    if not pc then return end
-    Quiet = true
-    for _, c in ipairs({ "LogUI1047WidgetPool off", "LogGF1047QuickBar off", "LogPortalWarsHangmanSpawning off",
-                         "LogStreamableManager warning", "LogPhysics error", "LogNiagara error" }) do Exec(pc, "Log " .. c) end
-    Log("repeated log warnings limited (6 kinds)")
-end
+-- LOG SPAM: "Log <category> off" was sent here from 2026-12-16 to 12-25 and never worked: the shipping game answers
+-- "Command not recognized" (PortalWars2.log). Removed. The flood (radar death markers) comes when players die, FPS is best then.
 local function Tick()
     local gs = OX.GetGameState()
     local addr = OX.Addr(gs)
@@ -184,7 +173,6 @@ local function Tick()
     if ApplyAt and os.clock() >= ApplyAt then
         ApplyAt = nil
         if Enabled then Apply(false) end
-        QuietLog()
         if HostOn then HostMode(true) end
     end
 end
@@ -450,7 +438,15 @@ local function IsBRWorld(gs)
     local full = ""
     pcall(function() full = gs:GetFullName() end)
     full = OX.Lower(full)
-    return full:find("hangman", 1, true) ~= nil or full:find("royale", 1, true) ~= nil
+    if full:find("hangman", 1, true) or full:find("royale", 1, true) then return true end
+    -- 2026-12-25: BR also runs on Onslaught / arena maps (MultiTeam_Erosion, Zenith_Main), where the name says nothing, so this
+    -- profile NEVER came on there (friend logs 12-15..12-23). The BR round component is the sign (as in HostTools, MatchReporter).
+    local yes = false
+    pcall(function()
+        local cls = StaticFindObject("/Script/PortalWarsHangman.PortalWarsHangmanSequenceComponent")
+        if OX.Valid(cls) then yes = OX.Valid(gs:GetComponentByClass(cls)) end
+    end)
+    return yes
 end
 local function BRProfile(on, why)
     local pc = OX.LocalPC()
@@ -499,6 +495,85 @@ local function BRCheck(why)
     local gs = OX.GetGameState()
     local want = Enabled and gs ~= nil and IsBRWorld(gs)
     if want ~= BR.applied then BRProfile(want, why) end
+end
+-- The BR round component can arrive after the map (the mode loads last): look again every 3 s until the profile is on.
+-- Only ever switches ON; going back is the map change's job, so a missing game state can't make it flap.
+local BRLookAt = 0
+local function BRLook()
+    if BR.applied or not Enabled or os.clock() < BRLookAt then return end
+    BRLookAt = os.clock() + 3
+    local gs = OX.GetGameState()
+    if gs and OX.InMatch(gs) and IsBRWorld(gs) then BRProfile(true, "BR mode found") end
+end
+
+-- BOT COST ON THE HOST (2026-12-25), found with the engine profiler (hosted match, game thread) + the UE 5.5.4 source:
+--   sight 4.4 %      every line-of-sight check is a raycast on the game thread. The engine can do them on worker threads
+--                    (UAISense_Sight.bUseAsynchronousTraceForDefaultSightQueries, read on every check); answer one frame later.
+--   navigation 3.8 % all changed tiles are prepared in ONE frame, up to 2 per CPU core. Now a few at a time (the engine's own setter).
+--                    NOT bDoFullyAsyncNavDataGathering: that reads collision from another thread while things spawn and move.
+--   EQS 2.2 %        "where should I stand" searches may take up to 10 ms of one frame. Now 2 ms, the rest continues next frame.
+-- Host only, with 6+ bots. These objects belong to the map, so nothing carries over; F11 puts the values back at once.
+local BOT_MIN, EQS_S, NAV_JOBS = 6, 0.002, 3
+local BotCost = { world = 0, at = 0, orig = nil, on = false, off = true }
+local function BotParts(gs)
+    local sight, eqs, nav, mesh
+    pcall(function()
+        local world = gs:GetOuter():GetOuter()
+        local ai = world.AISystem
+        if OX.Valid(ai) then
+            eqs = ai.EnvironmentQueryManager
+            local ps = ai.PerceptionSystem
+            if OX.Valid(ps) then
+                OX.EachObj(ps.Senses, function(o)
+                    if OX.Valid(o) and type(OX.Prop(o, "bUseAsynchronousTraceForDefaultSightQueries")) == "boolean" then sight = o end
+                end)
+            end
+        end
+        nav = world.NavigationSystem
+        if OX.Valid(nav) then mesh = nav.MainNavData end
+    end)
+    return OX.Valid(sight) and sight or nil, OX.Valid(eqs) and eqs or nil, OX.Valid(nav) and nav or nil, OX.Valid(mesh) and mesh or nil
+end
+local function BotCostSet(on, why)
+    local gs = OX.GetGameState()
+    if not gs then return end
+    local sight, eqs, nav, mesh = BotParts(gs)
+    if BotCost.orig == nil then
+        BotCost.orig = { sight = sight and OX.Prop(sight, "bUseAsynchronousTraceForDefaultSightQueries"),
+                         eqs = eqs and tonumber(OX.Prop(eqs, "MaxAllowedTestingTime")),
+                         nav = mesh and tonumber(OX.Prop(mesh, "MaxSimultaneousTileGenerationJobsCount")) }
+    end
+    local o, said = BotCost.orig, {}
+    if sight and o.sight ~= nil then
+        pcall(function() sight.bUseAsynchronousTraceForDefaultSightQueries = on or o.sight end)
+        said[#said + 1] = string.format("sight on worker threads %s -> %s", tostring(o.sight), tostring(OX.Prop(sight, "bUseAsynchronousTraceForDefaultSightQueries")))
+    end
+    if eqs and o.eqs and o.eqs > 0 then
+        pcall(function() eqs.MaxAllowedTestingTime = on and math.min(o.eqs, EQS_S) or o.eqs end)
+        said[#said + 1] = string.format("position searches %.1f -> %.1f ms", o.eqs * 1000, (tonumber(OX.Prop(eqs, "MaxAllowedTestingTime")) or 0) * 1000)
+    end
+    if nav and o.nav and o.nav > 0 then
+        pcall(function() nav:SetMaxSimultaneousTileGenerationJobsCount(math.floor(on and math.min(o.nav, NAV_JOBS) or o.nav)) end)
+        said[#said + 1] = string.format("navigation tiles at once %d -> %s", o.nav, tostring(OX.Prop(mesh, "MaxSimultaneousTileGenerationJobsCount")))
+    end
+    BotCost.on = on
+    Log("bot cost " .. (on and "ON" or "OFF") .. " (" .. why .. "): " .. (#said > 0 and table.concat(said, " | ") or "nothing found to change"))
+end
+local function BotCostTick()
+    if os.clock() < BotCost.at then return end
+    BotCost.at = os.clock() + 3
+    local gs = OX.GetGameState()
+    if not gs then return end
+    local a = OX.Addr(gs)
+    if a ~= BotCost.world then BotCost.world, BotCost.orig, BotCost.on = a, nil, false end
+    if not Enabled then
+        if BotCost.on then BotCostSet(false, "PerfBoost off") end
+        return
+    end
+    if BotCost.on or BotCost.off or not OX.InMatch(gs) or not OX.IsHost(gs) then return end
+    local bots = 0
+    for _, ps in ipairs(OX.PlayerStates(gs)) do if OX.PSIsBot(ps) then bots = bots + 1 end end
+    if bots >= BOT_MIN then BotCostSet(true, bots .. " bots") end
 end
 
 local TierWorld, TierApplyAt = 0, nil
@@ -595,7 +670,11 @@ local function ABSet(on)
     if not pc or not AB then return end
     for _, cv in ipairs(AB.list) do
         local v = on and cv.value or AB.orig[cv.name]
-        if v ~= nil then Exec(pc, cv.name .. " " .. v) end
+        if v ~= nil and cv.name == "host.botcost" then
+            local want = tonumber(v) == 1
+            BotCost.off = not want
+            if BotCost.on ~= want then BotCostSet(want, "A/B test") end
+        elseif v ~= nil then Exec(pc, cv.name .. " " .. v) end
     end
 end
 local function ABStart(name, secs)
@@ -613,7 +692,7 @@ local function ABStart(name, secs)
     end
     if #list == 0 then Log("ab: nothing to test in ab_" .. name .. ".txt") return "no ab_" .. name .. ".txt" end
     local orig = {}
-    for _, cv in ipairs(list) do local v = ReadCVar(cv.name); if v ~= nil then orig[cv.name] = tostring(v) end end
+    for _, cv in ipairs(list) do local v = ReadCVar(cv.name); if cv.name == "host.botcost" then v = BotCost.on and 1 or 0 end; if v ~= nil then orig[cv.name] = tostring(v) end end
     AB = { name = name, world = OX.Addr(OX.GetGameState()), list = list, orig = orig, secs = math.max(10, math.min(60, tonumber(secs) or 30)),
            stage = 0, res = { on = {}, off = {} } }
     Log(string.format("ab %s: starting (%d settings, %ds per stage, ON/OFF/ON/OFF)", name, #list, AB.secs))
@@ -622,6 +701,8 @@ end
 local function ABTick()
     if not AB then return end
     if OX.Addr(OX.GetGameState()) ~= AB.world then      -- match ended: put everything back, no result
+        BotCost.off = false
+        for i = #AB.list, 1, -1 do if AB.list[i].name == "host.botcost" then table.remove(AB.list, i) end end
         ABSet(false)
         Log("ab " .. AB.name .. ": cancelled (map changed)")
         AB = nil
@@ -1038,6 +1119,9 @@ OX.GameLoop(125, function()
     local ok, err = pcall(function()
         SampleFrame()
         pcall(TierWorldTick)
+        pcall(BRLook)
+        local okb, eb = pcall(BotCostTick)
+        if not okb and not BotCost.err then BotCost.err = true; Log("bot cost ERROR: " .. tostring(eb)) end
         pcall(TierTick)
         BenchTick()
         pcall(ABTick)

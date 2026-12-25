@@ -686,7 +686,10 @@ function OX.ChatVMs()
     end
     local pds = OX.PDS()
     if pds then add(OX.Prop(pds, "TextChatVM")) end
-    if #out > 0 and not settleScan then          -- found without walking objects
+    -- 2026-12-25 (friends' logs: 43-60 ms at every match start and return to the lobby): 156 settle scans in all logs never found a
+    -- chat the player-data link didn't give. With the link there, no walk; the note tells the other mods to skip theirs too.
+    if #out > 0 and settleScan and OX.PerfMod == "HostTools" and ga ~= 0 then pcall(OX.WriteChatScanNote, ga, 0, #out) end
+    if #out > 0 then                             -- found without walking objects
         ChatRefs = Remember(out)
         ChatCache = out
         return out
@@ -721,9 +724,26 @@ local function DirectChatPoller(handler)
         if first then return end
         if msg:sub(1, 1) == "/" then msg = "!" .. msg:sub(2) end
         if msg:find("The zone will close on this map", 1, true) then msg = "!oxzone ring" end      -- the host's wall is up
+        -- 2026-12-25 !addzone: the start line, or any later circle line for somebody who joined in the middle
+        if msg:find("A closing zone is on this map", 1, true) or msg:find("^%[OX%] Circle %d of %d ") then msg = "!oxzone ring" end
         do  -- 2026-12-20: the host's Big Shield card as a chat line (HostTools BRX.Share): "[OX] <name> carries N Big Shield ... #<y>"
             local who, y = msg:match("^(.-) carries %d+ Big Shield.-#(%d+)$")
             if who and y then msg = "!oxbig " .. y .. " " .. who end
+        end
+        -- 2026-12-25 (!addzone asks questions): while a mod waits for an answer, the player's own normal chat lines go to it.
+        -- Our own "[OX] ..." lines come under the player's name too: never an answer.
+        if OX.Answer and msg ~= "" and msg:sub(1, 1) ~= "!" and not msg:find("^%[OX%]") then
+            local mine = OX.Bool(OX.Prop(e, "bSenderIsLocalPlayer"))
+            if not mine then                             -- early in a match our own lines aren't marked yet (see below)
+                local me = OX.LocalPS()
+                local his = OX.Lower((OX.Str(OX.Prop(e, "SenderPlayerName")):gsub("^%s*%[%d+%]%s*", "")))
+                mine = me ~= nil and his ~= "" and his == OX.Lower(OX.PSName(me))
+            end
+            if mine then
+                local ok, err = pcall(OX.Answer, msg)
+                if not ok then print("[OXCommon] answer error '" .. msg .. "': " .. tostring(err) .. string.char(10)) end
+            end
+            return
         end
         if msg:sub(1, 1) == "!" then
             msg = msg:gsub("^!%W+", "!")          -- "!@start", "!!start", "! start" (2026-12-16)

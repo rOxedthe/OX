@@ -57,6 +57,11 @@ for m in MODS:
             cp(os.path.join(src, e), os.path.join(dst_root, m, e)); n += 1
 # OXQueue v3 needs OXBrain and a deployed server (not shipped yet): players keep the v1 queue, with the menu crash fix
 cp(os.path.join(DEV, "mods", "OXQueue", "release", "main.lua"), os.path.join(dst_root, "OXQueue", "Scripts", "main.lua"))
+# PerfBoost's bot cost settings write to live engine objects and haven't run in a hosted match with bots yet (2026-12-25): off for players
+pb = os.path.join(dst_root, "PerfBoost", "Scripts", "main.lua")
+with open(pb, encoding="utf-8", newline="") as f: pbs = f.read()
+assert pbs.count("on = false, off = false }") == 1, "PerfBoost: BotCost line changed"
+with open(pb, "w", encoding="utf-8", newline="") as f: f.write(pbs.replace("on = false, off = false }", "on = false, off = true }"))
 cp(os.path.join(DEV, "mods", "shared", "OXCommon", "OXCommon.lua"), os.path.join(dst_root, "shared", "OXCommon", "OXCommon.lua")); n += 1
 # the reward track lives in the game folder (edited there); ship the current one
 cp(os.path.join(GAME_MODS, "OXPass", "rewards.txt"), os.path.join(dst_root, "OXPass", "rewards.txt")); n += 1
@@ -66,6 +71,7 @@ with open(os.path.join(DEV, "mods", "OXSkins", "players.txt"), encoding="utf-8")
     for line in f:
         if "|" in line and not line.lstrip().startswith("#"):
             used.add(line.split("|", 1)[1].strip().split()[0])
+used.add("kup")        # gun colours of Kup's own model (own_skins.txt); "maps" is his recolour
 used.discard("valk")   # "valk" = the worn Valk model (below), not a recolour preset
 with open(os.path.join(GAME_MODS, "OXSkins", "presets.txt"), encoding="utf-8") as f:
     keep = [l for l in f if l.lstrip().startswith("#") or l.split("|", 1)[0].strip() in used]
@@ -77,12 +83,12 @@ n += 1
 # (auto-apply is dev-only). profiles.txt maps the worn skin -> Demo 2; Demo 1 = models.txt on the slot skin.
 SK = os.path.join(GAME_MODS, "OXSkins")
 cp(os.path.join(SK, "profiles.txt"), os.path.join(dst_root, "OXSkins", "profiles.txt")); n += 1
-need = {"clear.png", "kup_icon.png", "plaiz_icon.png"}
+need = {"clear.png", "kup_icon.png", "kup_recolor_icon.png", "plaiz_icon.png"}
 # dubl's look (players.txt "dublcrossd isnt live | dubl"): white textures for the dubl preset, models_dubl.txt (the
 # floating X on back + face, built on him for everyone). The Rhinok _dubl test textures stay out (dubl.png covers them).
 for name in ("white.png", "black.png", "dubl.png"):
     cp(os.path.join(SK, "skins", name), os.path.join(dst_root, "OXSkins", "skins", name)); n += 1
-for mf in ("models.txt", "models_vw.txt", "models_dubl.txt", "models_plaiz.txt"):
+for mf in ("models.txt", "models_vw.txt", "models_dubl.txt", "models_plaiz.txt", "models_kup.txt"):
     cp(os.path.join(SK, mf), os.path.join(dst_root, "OXSkins", mf)); n += 1
     with open(os.path.join(SK, mf), encoding="utf-8") as f:
         for line in f:
