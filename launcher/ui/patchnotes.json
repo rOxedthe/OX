@@ -1,5 +1,18 @@
 [
   {
+    "version": "0.3.25",
+    "date": "2026-12-25",
+    "title": "Zone wall fix, and less stutter for hosts",
+    "items": [
+      "OX is in beta testing: expect bugs and crashes, and press Send log when something breaks. The changes in this version passed our own checks but have not been tried in a real match yet.",
+      "Zone: in 0.3.24 most pieces of the wall could jump to the middle of the map and vanish for players who weren't the host. The cause is removed. The host needs this version.",
+      "Skins: the skins of people in your lobby are made ready first, and keep loading in small steps during the match. This should end the stutter each time a friend with a custom skin respawns.",
+      "Hosting: !start should no longer freeze the match for half a second, and the zone wall now goes up piece by piece instead of in one freeze.",
+      "Third person: on PCs where it is on F2, pressing F6 now says so on the screen. The SGLStatsPoC mod can still freeze the game on F6 until you turn that mod off.",
+      "Known problems: hosting on Split Worlds still runs at a low frame rate, and there can be a freeze of a few seconds when the drop starts. For players without OX the blue wall can still block them."
+    ]
+  },
+  {
     "version": "0.3.24",
     "date": "2026-12-25",
     "title": "Zone fixes: no more invisible wall, a zone you can see closing, and a final circle",

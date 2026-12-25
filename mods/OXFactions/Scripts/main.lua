@@ -3775,9 +3775,9 @@ local ABILITY_READY = { wall = function() return WallReadyAt end, slam = functio
                         rush = function() return RushReadyAt end, hack = function() return HackReadyAt end }
 
 -- the HUD's equipment strip container: the parent of the equipment widget that holds the visible ability background
-local function StripContainer(onlyG)                        -- onlyG: just the G tile, not the portal launcher behind it
+local function StripContainer(onlyG, second)                -- onlyG: just the G tile | second: just the portal launcher
     -- the equipment widget itself (the G slot); its parent is the HUD strip it sits in
-    for _, eq in ipairs(FindAllOf("WBP_HUD_Equipment_C") or {}) do
+    for _, eq in ipairs(not second and FindAllOf("WBP_HUD_Equipment_C") or {}) do
         if OX.Valid(eq) and not OX.IsCDO(eq) and OX.Call(eq, "IsVisible") == true then
             local container = OX.Call(eq, "GetParent")
             if OX.Valid(container) then return container, eq end
@@ -3804,7 +3804,11 @@ local function Part(name)
 end
 
 local function Install()
-    local container, equip = StripContainer()
+    -- 2026-12-25 (dubl: 65-73 ms in one frame, twice a match): two searches through all objects, now half a second apart
+    local second = RA.second == true
+    RA.second = nil
+    local container, equip = StripContainer(not second, second)
+    if not container and not second then RA.second = true; return false, "second search" end
     -- our tile anywhere else (e.g. next to the portal launcher from an older placement): take it out
     -- 2026-12-16: each of these searches costs 20-30 ms in a full match, so this one runs once per match
     local here = OX.Addr(OX.GetGameState())
@@ -3954,6 +3958,7 @@ OX.GameLoop(200, function()
         RA.next = os.clock() + math.min(300, 10 * 2 ^ RA.fails)
         local tI = os.clock()
         local ok, why = Install()
+        if why == "second search" then RA.Slow("install", tI, why); RA.next = os.clock() + 0.5 return end
         RA.Slow("install", tI, tostring(why) .. " (try " .. tostring((RA.installs or 0) + 1) .. ", fails " .. tostring(RA.fails) .. ")")
         RA.installs = (RA.installs or 0) + 1
         if ok and RA.installs < 4 then RA.fails = 0 else RA.fails = RA.fails + 1 end   -- placed but keeps vanishing: back off too

@@ -1143,8 +1143,36 @@ function BAKE.Finish(j)
     end
     return nil
 end
-function BAKE.Tick(budget)
+-- 2026-12-25 (dubl's log: 33 s in the menu, then every respawn of a friend's skin was built the old way, 1.5 s of work each time, up to
+-- 300 slow frames a minute; ready models: 0.06 s): the skins of the people who are here come first, and go on during the match.
+-- mode: nil = menu, everything | "small" = playing, only small files (their one engine call stays short) | "any" = dead or watching
+BAKE.SMALL = 120000
+function BAKE.Size(q)
+    if not q.size then
+        q.size = 0
+        local f = io.open(MOD_DIR .. "models\\" .. q.name .. ".oxm", "r")
+        if f then q.size = f:seek("end") or 0; f:close() end
+    end
+    return q.size
+end
+function BAKE.May(q, mode)
+    return mode == nil or ((q.mine or q.here) and (mode == "any" or BAKE.Size(q) <= BAKE.SMALL)) or false
+end
+function BAKE.Pick(mode)                           -- the next piece: my own, then the people here, then the rest
+    local best, rank
+    for i, q in ipairs(BAKE.q) do
+        local r = q.mine and 1 or q.here and 2 or 3
+        if (not rank or r < rank) and BAKE.May(q, mode) then best, rank = i, r; if r == 1 then break end end
+    end
+    return best and table.remove(BAKE.q, best) or nil
+end
+function BAKE.Here(keys)                           -- keys of the pieces worn by people who are here now
+    for _, q in ipairs(BAKE.q) do q.here = keys[q.key] end
+    if BAKE.job then BAKE.job.here = keys[BAKE.job.key] end
+end
+function BAKE.Tick(budget, mode)
     if BAKE.off then return end
+    if BAKE.job and not BAKE.May(BAKE.job, mode) then table.insert(BAKE.q, 1, BAKE.job); BAKE.job = nil end      -- goes on later where it stopped
     if not BAKE.job and #BAKE.q == 0 then
         if BAKE.t0 then
             Log(string.format("models: %d pieces are real models now (%.0f s in the background, longest step %.0f ms)", BAKE.n, os.clock() - BAKE.t0, (BAKE.worst or 0) * 1000))
@@ -1164,8 +1192,9 @@ function BAKE.Tick(budget)
         BAKE.t0 = BAKE.t0 or t
         local j = BAKE.job
         if not j then
-            j = table.remove(BAKE.q, 1)
-            local bad = BAKE.Start(j)
+            j = BAKE.Pick(mode)
+            if not j then return end
+            local bad = not j.f and BAKE.Start(j)
             if bad then Log("models: " .. j.name .. " skipped: " .. bad) return end
             BAKE.job = j
         end
@@ -3366,7 +3395,7 @@ local function ToggleThirdPerson(mode)
     TPCam, TPPawn, TPMode, TPSpec = cam, pawn, mode, spec
     if not spec then FPCopiesHidden(true) end
     Log("third person on: " .. mode .. " view" .. (spec and (" of " .. tostring(OX.PSName(OX.Prop(pawn, "PlayerState"))) .. " (spectating)") or "")
-        .. " (F6 behind, F7 front; same key again = first person)")
+        .. " (" .. (TPKEY and TPKEY.name or "F6") .. " behind, F7 front; same key again = first person)")
 end
 OX.GameLoop(250, function()
     if TPPlay then
@@ -3428,6 +3457,12 @@ do
     end
 end
 RegisterKeyBind(Key[TPKEY.name], function() Run("third person", ToggleThirdPerson, "behind") end)
+if TPKEY.name ~= "F6" then                         -- the old key only says where it went (own screen, shown by HostTools)
+    RegisterKeyBind(Key.F6, function()
+        TPKEY.n = (TPKEY.n or 0) + 1
+        OX.ShSet("OX_TOAST", "tpkey" .. TPKEY.n .. "|4|Third person is on " .. TPKEY.name .. " on this PC")
+    end)
+end
 -- END TPKEY
 RegisterKeyBind(Key.F7, function() Run("third person", ToggleThirdPerson, "front") end)
 -- shoulder swap key (2026-12-20): tpside.txt line 2, set from the launcher (Customize > Look); default N
@@ -4716,8 +4751,8 @@ end)
 
 -- real models: 3 ms slices while you have no character (menus, loading, drop ship, dead), nothing while you play.
 -- Players who wear one of these skins are found as soon as they are in the lobby or match.
-BAKE.looks = {}
-function BAKE.For(name, isMe)                       -- queue this player's look; true = there was something new
+BAKE.looks, BAKE.keys = {}, {}
+function BAKE.For(name, isMe, here)                       -- queue this player's look; true = there was something new
     local new = false
     for _, e in ipairs(PICK.Looks(name, PlayerLooks[OX.Lower(name)], isMe) or {}) do
         local files = { "models_" .. e.preset .. ".txt" }
@@ -4728,21 +4763,28 @@ function BAKE.For(name, isMe)                       -- queue this player's look;
         for _, file in ipairs(files) do
             local first = isMe and BAKE.mine ~= file
             if first then BAKE.mine = file; for _, q in ipairs(BAKE.q) do q.mine = nil end end
+            if here then here[file] = true end
             if first or not BAKE.looks[file] then
                 BAKE.looks[file], new = true, true
                 local st = ReadModelSettings(file)
                 if st then
+                    local keys = { BAKE.Key(st.model, st) }
                     BAKE.Want(st.model, st, isMe)
-                    for _, pc in ipairs(st.parts or {}) do BAKE.Want(pc.model, pc, isMe) end
+                    for _, pc in ipairs(st.parts or {}) do BAKE.Want(pc.model, pc, isMe); keys[#keys + 1] = BAKE.Key(pc.model, pc) end
+                    BAKE.keys[file] = keys
                 end
             end
         end
     end
     return new
 end
-function BAKE.Players()
+function BAKE.Players(inMatch)
     if next(PlayerLooks) == nil then LoadPlayerLooks() end
-    for _, ps in ipairs(OX.PlayerStates()) do BAKE.For(OX.PSName(ps), PICK.IsMe(ps)) end
+    local here, keys = {}, {}
+    for _, ps in ipairs(OX.PlayerStates()) do BAKE.For(OX.PSName(ps), PICK.IsMe(ps), here) end
+    for file in pairs(here) do for _, k in ipairs(BAKE.keys[file] or {}) do keys[k] = true end end
+    BAKE.Here(keys)
+    if inMatch then return end
     -- 2026-12-25 (log of 12-20: Plaiz joined as the match started, his 15 pieces were read and built mid-match: 1.1 s of work, one
     -- step 99 ms, again at every death): when the people here are done, everybody else in players.txt, one look at a time.
     if BAKE.job or #BAKE.q > 0 then return end
@@ -4754,10 +4796,16 @@ end
 OX.GameLoop(15, function()
     local now = os.clock()
     local look = now >= (BAKE.look or 0)
-    -- menus only: "no pawn" also means dead or watching in a match (2026-12-17 match log: 56-66 ms freezes while dead)
-    if BAKE.off or not (look or BAKE.job or #BAKE.q > 0) or MyPawn() or OX.InMatch() then return end
-    if look then BAKE.look = now + 3; pcall(BAKE.Players) end
-    BAKE.Tick(((BAKE.job and BAKE.job.mine) or (BAKE.q[1] and BAKE.q[1].mine)) and 0.010 or 0.003)       -- my own skin: be ready before the match
+    if BAKE.off or not (look or BAKE.job or #BAKE.q > 0) then return end
+    local pawn, inMatch = MyPawn(), OX.InMatch()
+    if pawn and not inMatch then return end
+    if look then BAKE.look = now + 3; pcall(BAKE.Players, inMatch) end
+    if inMatch then                                -- only the skins of people in this match; big ones while you are dead or watching
+        if BAKE.job or #BAKE.q > 0 then BAKE.Tick(pawn and 0.0015 or 0.004, pawn and "small" or "any") end
+        return
+    end
+    local q = BAKE.job or BAKE.q[1]
+    BAKE.Tick(q and (q.mine or q.here) and 0.010 or 0.006)      -- the skins of the people here: be ready before the match
 end)
 
 PICK.Poll = OX.ChatPoller(PICK.Hear)
@@ -4767,4 +4815,4 @@ OX.GameLoop(1000, function()
 end)
 
 LoadPresets()
-Log(DEV and "Loaded (dev). In a match: Ctrl+F8 inspect, Ctrl+F9 valk skin, Ctrl+Shift+F9 revert" or "Loaded. Per-player skins from players.txt | F6 third person behind, F7 face")
+Log(DEV and "Loaded (dev). In a match: Ctrl+F8 inspect, Ctrl+F9 valk skin, Ctrl+Shift+F9 revert" or "Loaded. Per-player skins from players.txt | " .. (TPKEY and TPKEY.name or "F6") .. " third person behind, F7 face")

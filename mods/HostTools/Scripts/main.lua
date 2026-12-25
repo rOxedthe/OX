@@ -489,9 +489,9 @@ local function SkipWaiting()
     -- 2026-12-11 second try (Onslaught on Drought: none of those existed). Log EVERY live game phase so the
     -- holder is visible, and end only pre-round / waiting phases (never Gameplay, LoadSublevels, PlayerJoin...).
     local seenPhase = {}
-    for _, cn in ipairs({ "GF1047GamePhaseAbility", "GF1047GamePhase_RunClientAction", "GF1047GamePhase_PreRound",
-                          "GF1047GamePhase_WaitForTimer", "GF1047GamePhase_WaitForPlayers", "GF1047GamePhase_PlayerJoin",
-                          "GF1047GamePhase_Gameplay", "GF1047GamePhase_WaitForMatchInitialization" }) do
+    -- 2026-12-25 (dubl hosting: !start froze everybody 507 ms): eight searches through all objects. Every phase class is a child of
+    -- this one, and a search finds the children too, so one is enough.
+    for _, cn in ipairs({ "GF1047GamePhaseAbility" }) do
         local all = nil
         pcall(function() all = FindAllOf(cn) end)
         for _, o in ipairs(all or {}) do
@@ -1570,9 +1570,8 @@ function BRX.FENCE.Piece(gs, mesh, x, y, z, yaw, sc, owner)
     pcall(function() c:SetCollisionEnabled(0) end)
     pcall(function() c:SetCastShadow(false) end)
     gps:FinishSpawningActor(a, at, 0)
-    -- 2026-12-25 (owner: "make sure people see the zone moving"; a guest got every new size, the wall looked unmoved): the place also goes
-    -- out as the actor's own movement, which the guest's engine applies itself (UE OnRep_ReplicatedMovement), not only as a part's value
-    pcall(function() a:SetReplicateMovement(true) end)
+    -- NEVER SetReplicateMovement here (0.3.24 did): a guest's log showed pieces jump to 0,0,0 and 12 of 20 vanish. The place arrives fine
+    -- as the part's own value (same log: the others followed the circle to within 2 units)
     return a, c
 end
 function BRX.FENCE.Drop()
@@ -1599,19 +1598,34 @@ function BRX.FENCE.Up(gs, z)                               -- host: the centre p
         root, comp = F.Piece(gs, nil, z.cx, z.cy, z.cz, math.deg(2 * math.asin(math.max(-1, math.min(1, qz)))), { X = z.r0 / F.unit, Y = z.r0 / F.unit, Z = z.tall }, nil)
         F.list[1] = root
         comp:SetVisibility(false, false)                     -- this one is sent to everybody: nobody sees the centre piece
-        local before = root
-        for i = 1, F.n do
-            local x, y, yaw, len = F.At(i, z.r0)
-            before = F.Piece(gs, mesh, z.cx + x, z.cy + y, z.cz - z.down, yaw, { X = len, Y = 0.1, Z = z.high / F.high }, before)
-            F.list[i + 1] = before
-        end
-        BRX.PointAt(gs, before, 4)
+        F.One(gs, mesh, z, 1)
     end)
     if not ok then F.Drop(); return nil, tostring(err) end
     F.moved = z.r0
     F.Dress(root, z.tall)
     BRX.PointAt(gs, root, z.custom and 5 or 6)
+    F.Rest(gs, mesh, z, F.list, 2)
     return root, comp
+end
+function BRX.FENCE.One(gs, mesh, z, i)
+    local F = BRX.FENCE
+    local x, y, yaw, len = F.At(i, z.r0)
+    F.list[i + 1] = F.Piece(gs, mesh, z.cx + x, z.cy + y, z.cz - z.down, yaw, { X = len, Y = 0.1, Z = z.high / F.high }, F.list[i])
+end
+-- 2026-12-25 (dubl hosting: 115 and 144 ms freeze when the wall went up): the other 19 pieces, one per frame
+function BRX.FENCE.Rest(gs, mesh, z, list, i)
+    OX.Later(1, function()
+        local F = BRX.FENCE
+        -- wall taken down, a new one, or another match: stop
+        if F.list ~= list or not OX.Valid(gs) or OX.Addr(OX.GetGameState()) ~= OX.Addr(gs) or not OX.Valid(list[i]) or not OX.Valid(mesh) then return end
+        local ok, err = pcall(F.One, gs, mesh, z, i)
+        if not ok then Log("zone: wall piece " .. i .. " FAILED: " .. tostring(err)) return end
+        F.View()
+        if i < F.n then return F.Rest(gs, mesh, z, list, i + 1) end
+        BRX.PointAt(gs, list[i + 1], 4)
+        if F.moved ~= z.r0 then F.moved = nil end          -- it began to close meanwhile: the next step moves them all
+        Log("zone: all " .. F.n .. " wall pieces are up")
+    end)
 end
 function BRX.FENCE.Move(z, cx, cy, r, now)                 -- host: the 20 pieces follow, twice a second while it closes
     local F = BRX.FENCE
@@ -2523,6 +2537,18 @@ function BRX.GuestRing(comp)
             local nx, ny, nr = BRX.NextRing(x, y, r, yaw, math.max(0, share), 1, to)
             BRMap.nextRing = { x = nx, y = ny, r = nr }
         else BRMap.nextRing = nil end
+    end
+    if G.fence and G.fenceAll and now >= (G.regather or 0) and (G.lost or 0) < 10 then
+        G.regather = now + 5
+        for _, a in ipairs(BRX.FENCE.list or {}) do
+            if not OX.Valid(a) then
+                G.lost, G.regather = (G.lost or 0) + 1, now + 10
+                G.fenceAll = BRX.FENCE.Gather(G.ring)
+                if not G.fenceAll then G.fenceAll = true end   -- fewer than 20 here: looked at again in 10 s, 10 times at most
+                Log("zone: wall pieces were gone, looked for them again: " .. (#BRX.FENCE.list - 1) .. " here")
+                break
+            end
+        end
     end
     if G.fence and now >= (G.checkAt or 0) and (G.checks or 0) < 30 then
         G.checkAt, G.checks = now + 15, (G.checks or 0) + 1
