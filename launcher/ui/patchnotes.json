@@ -1,5 +1,20 @@
 [
   {
+    "version": "0.3.24",
+    "date": "2026-12-25",
+    "title": "Zone fixes: no more invisible wall, a zone you can see closing, and a final circle",
+    "items": [
+      "OX is in beta testing: expect bugs and crashes, and press Send log when something breaks. The changes in this version passed our own checks but have had very little testing in real matches.",
+      "Zone: players who aren't the host could get stuck in the air or shoot against an invisible wall. That should be gone for everyone with this version. For players without OX the blue wall itself can still block them.",
+      "Zone: friends with OX should see the purple wall and the zone on the M map again, also in hosted Battle Royale. The host now sends every movement of the wall in a second way, so everyone should see it closing.",
+      "Hosted Battle Royale has a fifth circle that closes completely. Nowhere is safe at the end.",
+      "Shields: when you host, OX keeps the bodies of all real players up to date, also those you can't see. This is meant to fix shots that don't break shields. It can cost the host some FPS.",
+      "Skins: character models are loaded in smaller steps, which should mean fewer stutters when you spawn or spectate.",
+      "Third person: the gun flash should now show at the gun you see. On PCs that also run the SGLStatsPoC mod, third person is on F2 instead of F6, because F6 seemed to freeze the game there.",
+      "Known problems: hosting on Split Worlds still runs at a low frame rate, and there can be a freeze of a few seconds when the drop starts."
+    ]
+  },
+  {
     "version": "0.3.23",
     "date": "2026-12-25",
     "title": "Tournaments for your own Discord, closing zones in any mode and new character models",

@@ -1142,3 +1142,57 @@ end)
 
 Log("Loaded. F11 toggles | !perf | !fps | !perfbench | !hostmode on/off | !netboost on/off/status")
 OX.Later(8000, function() pcall(NetProbe, "startup") end)
+
+-- HITS ON PLAYERS THE HOST DOESN'T SEE (2026-12-25, owner: shields can't be popped, "whenever dubl spectates me it works").
+-- The host's PC decides if a shot hits. A character's bones are only moved there while it is drawn on the host's screen (UE Character.cpp:
+-- AlwaysTickPose, SkinnedMeshComponent ShouldUpdateTransform), so far players can stand there in an old pose. For real players in a
+-- match this PC hosts, the bones now always move. NOT PROVEN yet: the log says what the game had set and how many were not drawn.
+-- nohitpose.txt next to this mod turns it off.
+HITPOSE = { was = {}, n = 0, hidden = 0, at = 0 }
+function HITPOSE.One(pawn)                                 -- true = changed now
+    local k = OX.Addr(pawn)
+    local m = OX.Prop(pawn, "Mesh")
+    if not OX.Valid(m) then return false end
+    if OX.Bool(OX.Prop(m, "bRecentlyRendered")) == false then HITPOSE.hidden = HITPOSE.hidden + 1 end
+    if HITPOSE.was[k] == OX.Addr(m) then return false end
+    local old, uro = tonumber(OX.Prop(m, "VisibilityBasedAnimTickOption")), OX.Bool(OX.Prop(m, "bEnableUpdateRateOptimizations"))
+    if old == nil then return false end
+    local ok, err = pcall(function()
+        m.VisibilityBasedAnimTickOption = 0                -- 0 = always move the bones
+        m.bEnableUpdateRateOptimizations = false
+    end)
+    HITPOSE.was[k] = OX.Addr(m)
+    HITPOSE.n = HITPOSE.n + 1
+    if HITPOSE.n <= 3 or not ok then
+        Log(string.format("hit poses: %s had bones=%d slower-far=%s, now %s%s", OX.ClassName(m), old, tostring(uro),
+            tostring(OX.Prop(m, "VisibilityBasedAnimTickOption")), ok and "" or (" FAILED: " .. tostring(err))))
+    end
+    return ok
+end
+function HITPOSE.Tick()
+    local gs = OX.GetGameState()
+    if not OX.InMatch(gs) or not OX.IsHost(gs) then return end
+    if HITPOSE.world ~= OX.Addr(gs) then HITPOSE.world, HITPOSE.was, HITPOSE.n, HITPOSE.looks = OX.Addr(gs), {}, 0, 0 end
+    local people = 0
+    HITPOSE.hidden = 0
+    for _, ps in ipairs(OX.PlayerStates(gs)) do
+        local pawn = not OX.PSIsBot(ps) and OX.Prop(ps, "PawnPrivate") or nil
+        if OX.Valid(pawn) and not OX.Bool(OX.Prop(pawn, "bTearOff")) then people = people + 1; HITPOSE.One(pawn) end
+    end
+    if people > 1 and os.clock() - HITPOSE.at > 60 then
+        HITPOSE.at = os.clock()
+        Log(string.format("hit poses: %d players, %d not drawn on this screen, %d set so far", people, HITPOSE.hidden, HITPOSE.n))
+    end
+end
+do
+    local f = io.open((debug.getinfo(1, "S").source:match("^@(.*[\\/])") or ""):gsub("[Ss]cripts[\\/]$", "") .. "nohitpose.txt", "r")
+    if f then f:close(); Log("hit poses: off (nohitpose.txt)")
+    else
+        OX.GameLoop(1000, function()
+            if HITPOSE.err then return end
+            local ok, err = pcall(HITPOSE.Tick)
+            if not ok then HITPOSE.err = true; Log("hit poses ERROR: " .. tostring(err)) end
+        end)
+    end
+end
+-- END HITPOSE

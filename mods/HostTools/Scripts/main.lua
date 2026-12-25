@@ -1207,7 +1207,9 @@ end
 -- 2026-12-16: the game runs 4 rounds on these maps (every log: 120, 105, 120, 60 s). The old list had 6 steps, so the circle
 -- stopped at 18% and never closed. FAST (owner: "make it fast paced") = about 3:40 from landing to closed instead of 6:45.
 -- The steps keep the far side of the wall near 450 units/s at most in fast mode.
-local ZONE_STEPS = { 1, 0.66, 0.38, 0.15, 0 }             -- share of the full circle at the start of round 1, 2, 3, 4, and the end
+-- 2026-12-25 (owner: "make a zone 5 where it fully closes, like in the endgame"): round 4 stops at a small circle now, round 5 closes it
+-- completely. The game has that round itself (dubl's logs: index 5 comes 60 s after 4 and lasts 30 s, then 6).
+local ZONE_STEPS = { 1, 0.66, 0.38, 0.15, 0.07, 0 }       -- share of the full circle at the start of round 1, 2, 3, 4, 5, and the end
 local ZONE_WAIT = 0.3                                     -- first part of a round: the circle stands still
 local ZONE_LAST = 4
 -- 2026-12-16 (owner: "the zone is moving hella fast"): was 70/55/50/45 = 3:40 in all, now 6 minutes
@@ -1545,7 +1547,7 @@ end
 -- 20 flat pieces stand in a circle. The pieces hang on each other (owner = the one before) and a pointer (code 4) names the last one:
 -- OX players find them that way, hide them on their own screen and see their own purple wall instead. !zoneview shows the plain one.
 -- Not used, checked in the files: SM_FTUESideBounds (round) and SM_UnitCylinder (creator) are solid blocks for players without OX.
-BRX.FENCE = { mesh = "/Game/VFX/Meshes/CaptureHill/SM_CaptureHillSideBoundsRectv2.SM_CaptureHillSideBoundsRectv2", n = 20, half = 100.69, high = 30, unit = 100, fit = 0.994 }
+BRX.FENCE = { name = "SM_CaptureHillSideBoundsRectv2", mesh = "/Game/VFX/Meshes/CaptureHill/SM_CaptureHillSideBoundsRectv2.SM_CaptureHillSideBoundsRectv2", n = 20, half = 100.69, high = 30, unit = 100, fit = 0.994 }
 function BRX.FENCE.At(i, r)                                -- pure: piece i of a circle with radius r: x, y from the middle, its yaw, its length scale
     local n = BRX.FENCE.n
     local a = (i - 1) * 2 * math.pi / n
@@ -1564,10 +1566,13 @@ function BRX.FENCE.Piece(gs, mesh, x, y, z, yaw, sc, owner)
     a.NetUpdateFrequency = 5.0
     c:SetIsReplicated(true)
     c:SetMobility(2)
-    c:SetStaticMesh(mesh)
+    if mesh then c:SetStaticMesh(mesh) end
     pcall(function() c:SetCollisionEnabled(0) end)
     pcall(function() c:SetCastShadow(false) end)
     gps:FinishSpawningActor(a, at, 0)
+    -- 2026-12-25 (owner: "make sure people see the zone moving"; a guest got every new size, the wall looked unmoved): the place also goes
+    -- out as the actor's own movement, which the guest's engine applies itself (UE OnRep_ReplicatedMovement), not only as a part's value
+    pcall(function() a:SetReplicateMovement(true) end)
     return a, c
 end
 function BRX.FENCE.Drop()
@@ -1588,7 +1593,10 @@ function BRX.FENCE.Up(gs, z)                               -- host: the centre p
     if not z.custom then z.down, z.high = 3500, 20000 end  -- the big Onslaught maps have hills and valleys
     local root, comp
     local ok, err = pcall(function()
-        root, comp = F.Piece(gs, mesh, z.cx, z.cy, z.cz, math.deg(2 * math.asin(math.max(-1, math.min(1, qz)))), { X = z.r0 / F.unit, Y = z.r0 / F.unit, Z = z.tall }, nil)
+        -- 2026-12-25 (owner as a guest: "I can't fly high, I hang there, it's like a wall, I couldn't shoot"): "no collision" is never sent,
+        -- and a guest's engine doesn't read it from a model that arrives after the actor (UE SetStaticMesh vs OnRegister). This piece was
+        -- an invisible solid plate as wide as the zone for every guest. It only carries place and size, so it has no model now.
+        root, comp = F.Piece(gs, nil, z.cx, z.cy, z.cz, math.deg(2 * math.asin(math.max(-1, math.min(1, qz)))), { X = z.r0 / F.unit, Y = z.r0 / F.unit, Z = z.tall }, nil)
         F.list[1] = root
         comp:SetVisibility(false, false)                     -- this one is sent to everybody: nobody sees the centre piece
         local before = root
@@ -1615,6 +1623,7 @@ function BRX.FENCE.Move(z, cx, cy, r, now)                 -- host: the 20 piece
             local x, y, _, len = F.At(i, r)
             pcall(function() a:K2_SetActorLocation({ X = cx + x, Y = cy + y, Z = z.cz - z.down }, false, {}, true) end)
             pcall(function() a:SetActorScale3D({ X = len, Y = 0.1, Z = z.high / F.high }) end)
+            pcall(function() a:ForceNetUpdate() end)
         end
     end
 end
@@ -1644,6 +1653,7 @@ function BRX.FENCE.View()                                  -- on this screen onl
     local F, seen = BRX.FENCE, 0
     local plain = F.plain or not OX.Valid(F.own)
     for i, a in ipairs(F.list or {}) do
+        if OX.Valid(a) then pcall(function() a:SetActorEnableCollision(false) end) end      -- solid on a guest's PC until it is said here
         local c = i > 1 and OX.Valid(a) and OX.Prop(a, "StaticMeshComponent") or nil
         if OX.Valid(c) then seen = seen + 1; pcall(function() c:SetHiddenInGame(not plain, false) end) end
     end
@@ -1738,6 +1748,7 @@ local function ZoneTick(gs, comp)
     end
     local idx = tonumber(OX.Prop(comp, "SequenceIndex")) or -1
     if idx < 1 then return end
+    if Zone.five and idx < 5 then idx = 5 end
     local now, endT = ServerTime(gs), nil
     pcall(function() endT = tonumber(comp.TimerData.EndTime) end)
     if not now or not endT then return end
@@ -1762,6 +1773,11 @@ local function ZoneTick(gs, comp)
         -- 2026-12-25: other words than before, on purpose: OX 0.3.22 and older would search for the old wall for a long time
         Say(BRX.FENCE.list and "A closing zone is on this map - stay inside the wall!" or "The zone will close on this map - stay inside the wall!")
     end
+    if idx == 4 and Zone.idx == 4 and now > Zone.t0 + Zone.len + 8 then      -- the game didn't start round 5 by itself: the zone goes on alone
+        Zone.five, idx = true, 5
+        Log("zone: the game stays in round 4, closing circle 5 without it")
+    end
+    if idx >= 5 and idx ~= Zone.idx and endT - now < 20 then endT = now + (idx == 5 and 30 or 10) end      -- never closed in one jump
     if idx ~= Zone.idx then
         local game, want = endT - now, ZoneFast and FAST_LEN[idx] or nil
         Zone.cut = false
@@ -1778,7 +1794,9 @@ local function ZoneTick(gs, comp)
         Zone.from, Zone.to = Zone.f or 1, ZONE_STEPS[math.min(idx + 1, #ZONE_STEPS)]
         Log(string.format("zone: round %d, %.0f s (game wanted %.0f, %s), wall %s", idx, Zone.len, game, ZoneFast and "fast" or "normal",
             OX.Valid(Zone.ring) and "up" or "MISSING"))
-        if idx >= ZONE_LAST then Say("FINAL CIRCLE - no more respawns!")
+        if idx == ZONE_LAST then Say("CIRCLE 4 of 5 - no more respawns!")
+        elseif idx == ZONE_LAST + 1 then Say("FINAL CIRCLE - the zone closes completely, nowhere is safe!")
+        elseif idx > ZONE_LAST then Log("zone: closed")
         else Say(string.format("The zone closes in %d seconds - the white ring on the big map is where it stops", math.floor(Zone.len * ZONE_WAIT + 0.5))) end
     end
     -- we shortened this round and the game didn't move on by itself: start the next one (never after the last round)
@@ -1790,7 +1808,7 @@ local function ZoneTick(gs, comp)
     Zone.f = ZoneShare(Zone.from, Zone.to, (now - Zone.t0) / Zone.len)
     local r, cx, cy = ZoneSize(Zone, Zone.f)
     local nr, nx, ny = ZoneSize(Zone, Zone.to)
-    BRMap.nextRing = { x = nx, y = ny, r = math.max(nr, 600) }
+    BRMap.nextRing = nr > 1 and { x = nx, y = ny, r = nr } or nil      -- the last one closes to nothing: no white circle
     if Zone.ring and OX.Valid(Zone.ring) then
         local k = math.max(r, 1) / (Zone.unit or RING_UNIT)
         pcall(function() Zone.ring:K2_SetActorLocation({ X = cx, Y = cy, Z = Zone.cz }, false, {}, true) end)
@@ -1818,7 +1836,7 @@ BRX.HELP = {
         "Press M for the map: green dot = you, coloured circle = the zone now, white circle = where it closes to. M again closes it (needs OX).",
         "!addzone again = same zone once more. !addzone off = remove it. Outside the wall you lose health; whoever respawns comes back inside." },
     zone = { "!zone off removes the zone of this match, !zone on brings it back at full size (host).",
-        "Damage per second outside the wall: !zone damage 10 for every circle, !zone damage 5 10 15 30 for circle 1 to 4, !zone damage normal = as before." },
+        "Damage per second outside the wall: !zone damage 10 for every circle, !zone damage 5 10 15 20 30 for circle 1 to 5, !zone damage normal = as before." },
     zonespeed = { "!zonespeed fast or !zonespeed normal: how quickly the Battle Royale zone closes (host)." },
     zonelook = { "!zonelook 1 to 5: how the wall looks. 1 storm, 2 taller storm, 3 see-through, 4 both, 5 old purple. Example: !zonelook 3 (host)." },
     zoneview = { "!zoneview shows you the zone's wall the way players without OX see it (blue). Again = your own wall. Only on your screen." },
@@ -2011,8 +2029,8 @@ function BRX.AZ.Damage(text)                               -- !addzone damage 10
     local br = not A.plan and A.HasOwn(OX.GetGameState())
     if not A.plan and not br then BRX.Tell(OX.LocalPS(), "There is no added zone - type !addzone first", 4) return end
     local got, list, cmd = {}, A.plan, br and "!zone damage" or "!addzone damage"
-    if br then                                             -- Battle Royale: 4 rounds; stays until the game is closed
-        BRX.BRDMG = BRX.BRDMG or { {}, {}, {}, {} }
+    if br then                                             -- Battle Royale: 5 circles; stays until the game is closed
+        BRX.BRDMG = BRX.BRDMG or { {}, {}, {}, {}, {} }
         list = BRX.BRDMG
     end
     local function now()
@@ -2303,10 +2321,21 @@ function BRX.WallKind(a, all)
         local n = ""
         pcall(function() n = m:GetFullName() end)
         if n:find("SM_Hangman_Ring_HP", 1, true) then return 1, c end
+        -- 2026-12-25 (0.3.23, guests on Core and Eden: all 21 pieces here, no pointer readable, so no purple wall and no map): the new
+        -- wall is recognised by itself too. 3 = its middle piece (as long as wide), 4 = one of the flat pieces around it.
+        if n:find(BRX.FENCE.name, 1, true) and tonumber(OX.Prop(a, "Role")) ~= 0 then
+            local x, y = nil, nil
+            pcall(function() local v = a:GetActorScale3D(); x, y = tonumber(v.X), tonumber(v.Y) end)
+            if x and y and x > 2 and math.abs(x - y) < 0.01 then return 3, c end
+            if x and y and math.abs(y - 0.1) < 0.005 then return 4, c end
+        end
     elseif OX.Valid(c) then
         local sy = nil
         pcall(function() sy = a:GetActorScale3D().Y end)
         if tonumber(sy) and math.abs(sy - BRX.MARK) < 0.01 then return 2 end
+        local sx = nil                                     -- the new wall's middle piece: no model, as long as wide, sent by the host
+        pcall(function() sx = a:GetActorScale3D().X end)
+        if tonumber(sx) and tonumber(sy) and sx > 2 and math.abs(sx - sy) < 0.01 and tonumber(OX.Prop(a, "Role")) ~= 0 then return 3, c end
     end
 end
 -- the whole list, once a match, 400 at a time: what it finds is used by the next look
@@ -2317,7 +2346,7 @@ function BRX.WalkWhole(got, last)
         local from = math.max(1, i - 399)
         local ok = pcall(function() OX.EachObj(table.move(got, from, i, 1, {}), function(a)
             local k, c = BRX.WallKind(a, true)
-            if k == 1 and not f.ring then f.ring, f.comp = a, c elseif k == 2 and not f.mark then f.mark = a end
+            if (k == 1 or k == 3) and not f.ring then f.ring, f.comp, f.fence = a, c, k == 3 elseif k == 2 and not f.mark then f.mark = a end
         end) end)
         if f.ring or f.mark then BRMap.wallFound = f end
         i = from - 1
@@ -2326,7 +2355,7 @@ function BRX.WalkWhole(got, last)
     if last >= 1 then OX.Later(1, step) end
 end
 function BRX.FindWall(all, tail)
-    local ring, rcomp, mark = nil, nil, nil
+    local ring, rcomp, mark, fence = nil, nil, nil, false
     local t0 = os.clock()
     local whole = all and BRMap.wallWhole ~= BRMap.world and (tail or 1500) >= 1500
     tail = tail or 1500
@@ -2340,14 +2369,14 @@ function BRX.FindWall(all, tail)
     list = list or {}
     total = total or #list
     local f = BRMap.wallFound
-    if f and OX.Valid(f.ring) then ring, rcomp = f.ring, f.comp end
+    if f and OX.Valid(f.ring) then ring, rcomp, fence = f.ring, f.comp, f.fence == true end
     if f and OX.Valid(f.mark) then mark = f.mark end
     local n = 0
     for i = #list, math.max(1, #list - tail + 1), -1 do
         if ring and mark then break end
         n = n + 1
         local k, c = BRX.WallKind(list[i], all)
-        if k == 1 and not ring then ring, rcomp = list[i], c elseif k == 2 and not mark then mark = list[i] end
+        if (k == 1 or k == 3) and not ring then ring, rcomp, fence = list[i], c, k == 3 elseif k == 2 and not mark then mark = list[i] end
     end
     if whole then
         BRMap.wallWhole = BRMap.world
@@ -2356,7 +2385,42 @@ function BRX.FindWall(all, tail)
     BRMap.wallSaid = (BRMap.wallSaid or 0) + 1
     if BRMap.wallSaid <= 6 then Log(string.format("zone: wall look checked %d of %d actors (%s) in %.0f ms, found wall %s, events %s",
         n, total, whole and "newest, the rest follows" or (all and "newest" or "sent only"), (os.clock() - t0) * 1000, tostring(ring ~= nil), tostring(mark ~= nil))) end
-    return ring, rcomp, mark
+    return ring, rcomp, mark, fence
+end
+-- the flat pieces without the host's pointer: the newest 600 models of the level; true = all 20 are here
+function BRX.FENCE.Gather(root)
+    local F, list = BRX.FENCE, { root }
+    for _, a in ipairs(BRX.ActorsOf("/Script/Engine.StaticMeshActor", 600) or {}) do
+        if BRX.WallKind(a, false) == 4 then list[#list + 1] = a end
+    end
+    F.list = list
+    return F.View() >= F.n
+end
+-- for the log: do the pieces stand where the circle is? (2026-12-25, owner: "it's like on the default spot, I don't see it move")
+function BRX.FENCE.Check(x, y, r)
+    local n, lo, hi, len = 0, nil, nil, nil
+    for i, a in ipairs(BRX.FENCE.list or {}) do
+        if i > 1 and OX.Valid(a) then pcall(function()
+            local l, sc = a:K2_GetActorLocation(), a:GetActorScale3D()
+            local d = math.sqrt((l.X - x) ^ 2 + (l.Y - y) ^ 2)
+            n, lo, hi, len = n + 1, math.min(lo or d, d), math.max(hi or d, d), sc.X
+        end) end
+    end
+    Log(string.format("zone check: circle %.0f,%.0f r %.0f | %d blue pieces %.0f to %.0f from the middle (should be %.0f), length %.2f",
+        x, y, r, n, lo or 0, hi or 0, r * BRX.FENCE.fit, len or 0))
+end
+function BRX.PointReport()                                 -- for the log: why the host's pointers can't be used here
+    local list = BRX.ActorsOf("/Script/Engine.TargetPoint")
+    local out = {}
+    for _, p in ipairs(list or {}) do
+        if #out < 6 and tonumber(OX.Prop(p, "Role")) ~= 0 then
+            local at, own = "?", "none"
+            pcall(function() local l = p:K2_GetActorLocation(); at = string.format("%.0f,%.0f,%.0f", l.X, l.Y, l.Z) end)
+            pcall(function() local o = p:GetOwner(); if OX.Valid(o) then own = OX.ClassName(o) end end)
+            out[#out + 1] = at .. " of " .. own
+        end
+    end
+    Log(string.format("zone: wall found without the host's pointers. TargetPoints here: %s, sent by the host: %s", list and #list or "list failed", #out > 0 and table.concat(out, " | ") or "none"))
 end
 -- 2026-12-18 (friends saw no wall; the host's damage ran): what of the host's world is here? Counts the map's own StaticMeshActors
 -- against the ones the host sent, and names a few, so one friend's log says whether the host's wall is missing or not recognised.
@@ -2399,7 +2463,14 @@ function BRX.GuestRing(comp)
         -- 2026-12-25: the host's pointers first (cheap). The first look is only that; the search is for hosts on an older version.
         local ring, rcomp, mark, custom = BRX.FindPointed()
         if ring then G.pointed, G.custom, G.fence = true, custom ~= false and custom ~= "br", custom == "fence" or custom == "br" end
-        if not G.pointed and G.n > 1 then ring, rcomp, mark = BRX.FindWall(G.n % 2 == 0 and not quiet, (G.ring or quiet) and 200 or nil) end
+        if not G.pointed and G.n > 1 then
+            local fence
+            ring, rcomp, mark, fence = BRX.FindWall(G.n % 2 == 0 and not quiet, (G.ring or quiet) and 200 or nil)
+            if ring and fence and not G.ring then          -- the event marker and the round data only exist in Battle Royale
+                G.fence, G.custom = true, not comp and not BRMap.br and not mark
+                OX.Later(700, function() pcall(BRX.PointReport) end)
+            end
+        end
         if G.pointed then G.at = now + 5 end
         G.mark = mark or G.mark
         if ring and not G.ring then
@@ -2423,13 +2494,14 @@ function BRX.GuestRing(comp)
         x, y, z, r, tall, yaw = l.X, l.Y, l.Z, sc.X * (G.fence and BRX.FENCE.unit or RING_UNIT), sc.Z, G.ring:K2_GetActorRotation().Yaw
     end)
     if not x or not r then return end
-    if not G.r0 and idx >= 1 then G.r0 = r / math.max(ZONE_STEPS[math.min(idx, #ZONE_STEPS)], 0.1) end
+    if not G.r0 and idx >= 1 then G.r0 = r / math.max(ZONE_STEPS[math.min(idx, #ZONE_STEPS)], 0.05) end
     BRMap.safe = { x = x, y = y, r = r, z = z }
     RingParams(x, y, z, r)
     local share = tall - (G.fence and 1 or RING_TALL)
     if not G.custom and G.r0 and idx >= 1 and share > 0.0005 and share < 5 then       -- an older host doesn't send it: then only the wall itself is drawn
-        local nx, ny, nr = BRX.NextRing(x, y, r, yaw, share, G.r0, ZONE_STEPS[math.min(idx + 1, #ZONE_STEPS)])
-        BRMap.nextRing = { x = nx, y = ny, r = math.max(nr, 600) }
+        local to = ZONE_STEPS[math.min(idx + 1, #ZONE_STEPS)]
+        local nx, ny, nr = BRX.NextRing(x, y, r, yaw, share, G.r0, to)
+        BRMap.nextRing = to > 0 and { x = nx, y = ny, r = nr } or nil
     end
     if G.custom or G.fence and not G.fenceAll then         -- !addzone: the host's pointer carries the size of the next circle, 0 = last one
         if now >= (G.nextAt or 0) then
@@ -2439,6 +2511,10 @@ function BRX.GuestRing(comp)
             if G.fence and not G.fenceAll and last then      -- the pieces can arrive a moment later than the pointer
                 G.fenceAll = BRX.FENCE.Collect(last, G.ring)
                 if G.fenceAll then Log("zone: all " .. BRX.FENCE.n .. " wall pieces of the host are here") end
+            elseif G.fence and not G.fenceAll and (G.gathers or 0) < 8 then
+                G.gathers = (G.gathers or 0) + 1
+                G.fenceAll = BRX.FENCE.Gather(G.ring)
+                if G.fenceAll then Log("zone: all " .. BRX.FENCE.n .. " wall pieces of the host are here (found without pointer)") end
             end
         end
         local to = tonumber(G.nextR) or 0
@@ -2447,6 +2523,10 @@ function BRX.GuestRing(comp)
             local nx, ny, nr = BRX.NextRing(x, y, r, yaw, math.max(0, share), 1, to)
             BRMap.nextRing = { x = nx, y = ny, r = nr }
         else BRMap.nextRing = nil end
+    end
+    if G.fence and now >= (G.checkAt or 0) and (G.checks or 0) < 30 then
+        G.checkAt, G.checks = now + 15, (G.checks or 0) + 1
+        BRX.FENCE.Check(x, y, r)
     end
     if not G.mark or not OX.Valid(G.mark) then return end
     local ex, ey, er, name, on = nil, nil, nil, nil, false
@@ -5767,10 +5847,29 @@ function BRX.AZ.MapGone()
     if M.D and OX.Valid(M.D.back) then pcall(function() M.D.back:RemoveFromParent() end) end
     if M.tried then BRX.AZ.ShotFile(0) end
 end
+-- 2026-12-25 (owner, BR on Core: "I couldn't see the map"): Battle Royale on a map without a ready picture gets the !addzone map
+function BRX.AZ.NoPicture()
+    if BRMap.noPic == nil then
+        local full = ""
+        pcall(function() full = OX.Lower(OX.GetGameState():GetFullName()) end)
+        if full == "" then return false end
+        BRMap.noPic = true
+        for k in pairs(MAP_PIC) do if full:find("multiteam_" .. k, 1, true) then BRMap.noPic = false end end
+        if full:find("hangman", 1, true) then BRMap.noPic = false end          -- the game's own BR has its own map
+    end
+    return BRMap.noPic
+end
+function BRX.AZ.BRZone()                                   -- a Battle Royale zone (ours or the host's) that needs this map
+    local G = BRMap.gz
+    local ring = nil
+    if Zone.guest then ring = G and not G.custom and G.ring elseif BRMap.isCase then ring = Zone.ring end
+    return ring and OX.Valid(ring) and BRX.AZ.NoPicture() or false
+end
 function BRX.AZ.Live()                                     -- is there an added zone in this match, ours or the host's?
     local gs, G = OX.GetGameState(), BRMap.gz
     if not gs or OX.Addr(gs) ~= BRMap.world or not BRMap.safe or Zone.world ~= BRMap.world or Zone.off then return false end
     if Zone.custom then return BRX.AZ.run ~= nil end
+    if BRX.AZ.BRZone() then return true end
     return G ~= nil and G.custom == true and G.ring ~= nil and OX.Valid(G.ring)
 end
 function BRX.AZ.MapStep()                                  -- one thing per call, so nothing of it is a long frame
@@ -5821,7 +5920,12 @@ end
 function BRX.AZ.MapKey()
     local M = BRX.AZ.map
     if not M or not M.D or M.step < 4 or not BRX.AZ.Live() or BRX.Typing() then return end
-    if not M.on and OX.Bool(OX.Prop(OX.LocalPC(), "bShowMouseCursor")) then return end      -- a menu is open
+    if not M.on and OX.Bool(OX.Prop(OX.LocalPC(), "bShowMouseCursor")) then                 -- a menu is open
+        if not BRX.AZ.BRZone() then return end               -- in Battle Royale it can be the game's own (empty) map, opened by the same M
+        local cls = BRX.Cls("/MOD_Hangman/UI/HUD/Macromap/WBP_S_Macromap.WBP_S_Macromap_C")
+        local mgr = OX.Call(StaticFindObject("/Script/UI1047.Default__UI1047Helpers"), "GetSceneManager", OX.LocalPC())
+        if not OX.Valid(cls) or not OX.Valid(mgr) or not OX.Valid(OX.Call(mgr, "FindSceneOfClass", cls)) then return end
+    end
     M.on = not M.on
     if M.on then BRX.MapBase(M.D, M.area.half, M.area.x, M.area.y) end
     M.D.back:SetVisibility(M.on and 3 or 1)
@@ -5924,7 +6028,7 @@ OX.GameLoop(500, function()                                -- the scanner of the
     if not ok then BRX.SCAN.err = true; Log("zonescan ERROR: " .. tostring(err)) end
 end)
 OX.GameLoop(200, function()                                -- !addzone's own map
-    if BRX.AZ.mapErr == BRMap.world or not BRX.AZ.map and not (Zone.custom or BRMap.gz and BRMap.gz.custom) then return end
+    if BRX.AZ.mapErr == BRMap.world or not BRX.AZ.map and not (Zone.custom or BRMap.gz and BRMap.gz.custom or BRX.AZ.BRZone()) then return end
     local ok, err = BRX.Part("zone map", BRX.AZ.MapStep)
     if not ok then BRX.AZ.mapErr = BRMap.world; Log("zone map ERROR: " .. tostring(err)); pcall(BRX.AZ.MapGone) end
 end)

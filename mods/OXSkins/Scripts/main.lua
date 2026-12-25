@@ -1136,6 +1136,11 @@ function BAKE.Finish(j)
     BAKE.ready[j.key] = { baked = sm, tex = j.tex, nv = j.nv, nt = j.nt }
     if BAKE.forget then BAKE.forget(j.key) end                  -- the text copy in Lua memory
     BAKE.n = BAKE.n + 1
+    if j.mine then
+        local left = 0
+        for _, q in ipairs(BAKE.q) do if q.mine then left = left + 1 end end
+        if left == 0 or left % 10 == 0 then Log(string.format("models: my own skin: %d pieces left to make ready (%.0f s so far)", left, os.clock() - (BAKE.t0 or os.clock()))) end
+    end
     return nil
 end
 function BAKE.Tick(budget)
@@ -1900,6 +1905,33 @@ local function Expand(ch)
     return V, N, UV
 end
 
+-- 2026-12-25 (owner: "stuttering at the start"): in a match a model file that wasn't in memory yet was read whole in one frame (her head:
+-- 241 ms) and cut up in one more. Same small steps as the locker now, and unpacking a section and handing it to the game are two steps.
+function OXM.Pre(ch)
+    if ch.pre then return end
+    local V, N, UV = Expand(ch)
+    ch.pre = { V, N, UV, OXM.Tris(ch) }
+end
+function OXM.Take(ch)
+    local p = ch.pre
+    if not p then OXM.Pre(ch); p = ch.pre end
+    ch.pre = nil
+    return p[1], p[2], p[3], p[4]
+end
+function OXM.Ready(name, s)                        -- one small step towards this piece; true = it can be built now
+    if BAKE.Geo(name, s) then return true end
+    if OXM.Need(name, s) then
+        if not pcall(OXM.Parse, name, s, 0.003) then OXM.failed[BAKE.Key(name, s)] = "read error" end
+        return false
+    end
+    local g = OxmCache[BAKE.Key(name, s)]
+    if not g or g.baked then return true end
+    if not g.chunks then OXM.SplitStep(g) return false end
+    if not g.chunks[1].pre then OXM.Pre(g.chunks[1]) return false end
+    return true
+end
+-- END READY
+
 local function BuildPiece(mesh, actor, cls, s, bone, geo)
     local loc = OX.Call(mesh, "GetSocketLocation", FName(bone))
     -- 2026-12-04: the TP cosmetic actor's rotation is NOT the facing direction (pack came out
@@ -1959,8 +1991,8 @@ local function BuildPiece(mesh, actor, cls, s, bone, geo)
         end
         if geo.baked then comp:SetStaticMesh(geo.baked) return end
         local first = GeoChunks(geo)[1]
-        local V, N, UV = Expand(first)
-        comp:CreateMeshSection_LinearColor(0, V, OXM.Tris(first), N, UV, {}, {}, {}, {}, {}, false, false)
+        local V, N, UV, T = OXM.Take(first)
+        comp:CreateMeshSection_LinearColor(0, V, T, N, UV, {}, {}, {}, {}, {}, false, false)
     end)
     if not ok then Log("model: build failed " .. tostring(e)) return end
     local mok, how = ModelMaterial(comp, geo.tex, s.material)
@@ -1975,10 +2007,11 @@ local function BuildPiece(mesh, actor, cls, s, bone, geo)
     local extra = {}
     for k = 2, #chunks do
         local ch = chunks[k]
+        table.insert(extra, function() if OX.Valid(comp) then OXM.Pre(ch) end end)
         table.insert(extra, function()
-            if not OX.Valid(comp) then return end
-            local V, N, UV = Expand(ch)
-            comp:CreateMeshSection_LinearColor(k - 1, V, OXM.Tris(ch), N, UV, {}, {}, {}, {}, {}, false, false)
+            if not OX.Valid(comp) then ch.pre = nil return end
+            local V, N, UV, T = OXM.Take(ch)
+            comp:CreateMeshSection_LinearColor(k - 1, V, T, N, UV, {}, {}, {}, {}, {}, false, false)
             local m = OX.Call(comp, "GetMaterial", 0)
             if OX.Valid(m) then pcall(function() comp:SetMaterial(k - 1, m) end) end
         end)
@@ -2037,15 +2070,18 @@ function TryFirstPerson()
     for _, pc in ipairs(s.parts or {}) do
         if pc.fp then
             if OX.Call(fp.comp, "DoesSocketExist", FName(pc.bone)) == true then
-                table.insert(jobs, function()
-                    local cp = HANDS.Copy(pc, fp.comp)
+                local cp
+                local function job()
+                    cp = cp or HANDS.Copy(pc, fp.comp)
                     cp.ref = body
+                    if not OXM.Ready(pc.model, cp) then return { job } end
                     local g2 = LoadOxm(pc.model, cp)
                     if g2 then
                         nfp = nfp + 1
                         return BuildPiece(fp.comp, fp.actor, cls, cp, pc.bone, g2)
                     end
-                end)
+                end
+                table.insert(jobs, job)
             else missing = missing + 1 end
         end
     end
@@ -2088,8 +2124,9 @@ local function AddModel()
         DumpBones(mesh)
         return
     end
-    local geo, err = LoadOxm(s.model, s)
-    if not geo then Log("model: " .. err) return end
+    local mf = io.open(MOD_DIR .. "models\\" .. s.model .. ".oxm", "r")
+    if not mf then Log("model: no file models\\" .. s.model .. ".oxm") return end
+    mf:close()
     local cls = StaticFindObject("/Script/ProceduralMeshComponent.ProceduralMeshComponent")
     if not OX.Valid(cls) then Log("model: ProceduralMeshComponent class missing") return end
     -- 2026-12-04: hot reloads forget ModelComps, leaving old copies stacked on the body.
@@ -2114,17 +2151,18 @@ local function AddModel()
     local gen, jobs = {}, {}
     ModelGen = gen
     for i, pc in ipairs(pieces) do
-        table.insert(jobs, function()
+        local function job()
             local pbone = (i == 1) and bone or pc.bone
             if OX.Call(mesh, "DoesSocketExist", FName(pbone)) ~= true then
                 Log("model: part '" .. pc.model .. "' bone '" .. tostring(pbone) .. "' not found")
             else
-                local pgeo, perr = geo, nil
-                if i > 1 then pgeo, perr = LoadOxm(pc.model, pc) end
+                if not OXM.Ready(pc.model, pc) then return { job } end
+                local pgeo, perr = LoadOxm(pc.model, pc)
                 if not pgeo then Log("model: " .. pc.model .. ": " .. tostring(perr))
                 else return BuildPiece(mesh, actor, cls, pc, pbone, pgeo) end
             end
-        end)
+        end
+        table.insert(jobs, job)
     end
     Staged(function() return ModelGen == gen and OX.Valid(actor) and OX.Valid(mesh) end, jobs, function(secs, worst)
         ShowPieces(ModelComps)
@@ -2338,30 +2376,41 @@ GUNFX = { names = { "MuzzleNiagaraComponent", "ChargeNiagaraComponent", "MuzzleS
 function GUNFX.Move(T, actors)
     local fp, tp = {}, {}
     for _, a in ipairs(actors) do
-        local m = OX.Valid(a) and OX.Prop(a, "MuzzleSocketName") ~= nil and OX.Prop(a, "Mesh") or nil
-        if OX.Valid(m) then
-            if OX.Bool(OX.Prop(m, "bOnlyOwnerSee")) then fp[#fp + 1] = { a = a, m = m } else tp[OX.ClassName(a)] = m end
+        if OX.Valid(a) and OX.Prop(a, "MuzzleSocketName") ~= nil then
+            -- the gun others see is a plain model (StaticMeshTPP) without the skeleton gun's sockets; its own flash sits at its muzzle
+            local m, st = OX.Prop(a, "Mesh"), OX.Prop(a, "StaticMeshTPP")
+            if OX.Valid(st) then tp[OX.ClassName(a)] = { st, OX.Prop(a, "MuzzleNiagaraComponent") }
+            elseif OX.Valid(m) then
+                if OX.Bool(OX.Prop(m, "bOnlyOwnerSee")) then fp[#fp + 1] = { a = a, m = m } else tp[OX.ClassName(a)] = { m } end
+            end
         end
     end
     T.fx = T.fx or {}
     for _, g in ipairs(fp) do
-        local to = tp[OX.ClassName(g.a)]
-        for _, n in ipairs(to and GUNFX.names or {}) do
+        local gun = tp[OX.ClassName(g.a)]
+        for _, n in ipairs(gun and GUNFX.names or {}) do
             local c = OX.Prop(g.a, n)
             local e = OX.Valid(c) and T.fx[OX.Addr(c)]
-            if OX.Valid(c) and (not e or (e.back and OX.Addr(OX.Call(c, "GetAttachParent")) ~= OX.Addr(to))) then
-                local ok = pcall(function()
+            if OX.Valid(c) and (not e or (e.back and OX.Addr(OX.Call(c, "GetAttachParent")) ~= e.to)) then
+                local how = "?"
+                local ok, why = pcall(function()
                     local from = OX.Call(c, "GetAttachSocketName")
-                    local sock = from
-                    if not sock or OX.Call(to, "DoesSocketExist", sock) ~= true then sock = g.a.MuzzleSocketName end
-                    if OX.Call(to, "DoesSocketExist", sock) ~= true then error("no socket") end
+                    local to, sock = gun[1], nil
+                    for _, x in ipairs({ from or false, g.a.MuzzleSocketName or false }) do
+                        if x and not sock and OX.Call(to, "DoesSocketExist", x) == true then sock, how = x, "its muzzle" end
+                    end
+                    if not sock then
+                        if not OX.Valid(gun[2]) then error("no socket, no flash of its own") end
+                        to, sock, how = gun[2], FName("None"), "its own flash"
+                    end
                     c:K2_AttachToComponent(to, sock, 0, 0, 0, false)
-                    T.fx[OX.Addr(c)] = e or { c = c, back = g.m, sock = from or sock }
+                    T.fx[OX.Addr(c)] = e or { c = c, back = g.m, sock = from or g.a.MuzzleSocketName }
+                    T.fx[OX.Addr(c)].to = OX.Addr(to)
                 end)
                 if not ok then T.fx[OX.Addr(c)] = { c = c }; pcall(function() c:SetOwnerNoSee(true) end) end    -- rather none than behind you
                 if GUNFX.said < 8 then
                     GUNFX.said = GUNFX.said + 1
-                    Log("third person: " .. n .. " of " .. OX.ClassName(g.a) .. (ok and " moved to the gun you see" or " hidden (couldn't be moved)"))
+                    Log("third person: " .. n .. " of " .. OX.ClassName(g.a) .. (ok and " moved to the gun you see (" .. how .. ")" or " hidden (couldn't be moved: " .. tostring(why) .. ")"))
                 end
             end
         end
@@ -3350,7 +3399,36 @@ OX.GameLoop(250, function()
     end
 end)
 -- third person for everyone (2026-12-08 user): F6 behind, F7 face. Factions on/off moved to F9.
-RegisterKeyBind(Key.F6, function() Run("third person", ToggleThirdPerson, "behind") end)
+-- 2026-12-25 (dubl hosting: "whenever he goes in 3rd person the lobby lags, everybody jitters"): SGLStatsPoC, a mod that isn't ours,
+-- stops that PC for 2.5 to 4 s after every F6 press (its "discover" line follows each time; nobody without it has the pause). While the
+-- host's game stands still nobody else's movement is confirmed. So where that mod is switched on, third person is on F2 instead.
+TPKEY = { name = "F6" }
+function TPKEY.Clash(dir)                          -- is SGLStatsPoC here and switched on? (enabled.txt, or "SGLStatsPoC : 1" in mods.txt)
+    local mods = tostring(dir):gsub("[^\\/]+[\\/]*$", "")
+    local f = io.open(mods .. "SGLStatsPoC\\Scripts\\main.lua", "r")
+    if not f then return false end
+    f:close()
+    f = io.open(mods .. "SGLStatsPoC\\enabled.txt", "r")
+    if f then f:close() return true end
+    f = io.open(mods .. "mods.txt", "r")
+    if not f then return false end
+    local on = false
+    for line in f:lines() do
+        local v = line:match("^%s*SGLStatsPoC%s*:%s*(%d)")
+        if v then on = v == "1" end
+    end
+    f:close()
+    return on
+end
+do
+    local ok, clash = pcall(TPKEY.Clash, MOD_DIR)
+    if ok and clash and Key.F2 then
+        TPKEY.name = "F2"
+        Log("third person: on F2 on this PC - the mod SGLStatsPoC freezes the game for some seconds on every F6 press")
+    end
+end
+RegisterKeyBind(Key[TPKEY.name], function() Run("third person", ToggleThirdPerson, "behind") end)
+-- END TPKEY
 RegisterKeyBind(Key.F7, function() Run("third person", ToggleThirdPerson, "front") end)
 -- shoulder swap key (2026-12-20): tpside.txt line 2, set from the launcher (Customize > Look); default N
 do
@@ -4443,12 +4521,15 @@ function SPEC.Arms(fp, prof, name)                         -- same steps as TryF
     end
     for _, pc in ipairs(s.parts or {}) do
         if pc.fp and OX.Call(fp.comp, "DoesSocketExist", FName(pc.bone)) == true then
-            jobs[#jobs + 1] = function()
-                local cp = HANDS.Copy(pc, fp.comp)
+            local cp
+            local function job()
+                cp = cp or HANDS.Copy(pc, fp.comp)
+                if not OXM.Ready(pc.model, cp) then return { job } end
                 local g = LoadOxm(pc.model, cp)
                 if not g then return end
                 return Own(function() return BuildPiece(fp.comp, fp.actor, cls, cp, pc.bone, g) end)
             end
+            jobs[#jobs + 1] = job
         end
     end
     if #jobs == 0 then Log("spectating " .. name .. ": no arm pieces in " .. prof.file) return end
@@ -4676,7 +4757,7 @@ OX.GameLoop(15, function()
     -- menus only: "no pawn" also means dead or watching in a match (2026-12-17 match log: 56-66 ms freezes while dead)
     if BAKE.off or not (look or BAKE.job or #BAKE.q > 0) or MyPawn() or OX.InMatch() then return end
     if look then BAKE.look = now + 3; pcall(BAKE.Players) end
-    BAKE.Tick(((BAKE.job and BAKE.job.mine) or (BAKE.q[1] and BAKE.q[1].mine)) and 0.007 or 0.003)       -- my own skin: be ready before the match
+    BAKE.Tick(((BAKE.job and BAKE.job.mine) or (BAKE.q[1] and BAKE.q[1].mine)) and 0.010 or 0.003)       -- my own skin: be ready before the match
 end)
 
 PICK.Poll = OX.ChatPoller(PICK.Hear)
