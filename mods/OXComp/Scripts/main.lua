@@ -87,6 +87,7 @@ local function ResetMatch(addr)
     Comp.ready, Comp.claims, Comp.warned = {}, {}, {}
     Comp.startedAt = nil
     Comp.on = false
+    Comp.tpban = false                                     -- 2026-12-26: it says "this match" but stayed on for all later ones
 end
 
 local function HumanPlayers(gs)
@@ -108,6 +109,9 @@ local function ReadyStatus(gs)
 end
 
 -- the same safe start as HostTools !start: shorten the CURRENT countdown, never skip phases
+-- 2026-12-26 BUG: comp:GetCurrentTime() is the time LEFT, not the time now (HostTools measured it live 12-15: end 188, "current" 68-120), so
+-- the countdown was set to a wrong moment. Now the game's server time; and HostTools, when it runs, does its own proven !start (it also
+-- knows Battle Royale on Onslaught maps, where the clock must not be touched).
 local function ShortenCountdown(gs)
     local cls = StaticFindObject("/Script/PortalWarsHangman.PortalWarsHangmanSequenceComponent")
     local comp = nil
@@ -116,12 +120,19 @@ local function ShortenCountdown(gs)
     local idx = tonumber(OX.Prop(comp, "SequenceIndex")) or -1
     if idx > 0 then return false, "match already underway" end
     local now, endT = nil, nil
-    pcall(function() now = comp:GetCurrentTime() end)
+    now = tonumber(OX.Call(gs, "GetServerWorldTimeSeconds"))
     pcall(function() endT = comp.TimerData.EndTime end)
     if type(now) ~= "number" or type(endT) ~= "number" or endT <= now + 3 then return false, "no countdown to shorten" end
     local ok = pcall(function() comp.TimerData.EndTime = math.floor(now) + 3 end)
     pcall(function() comp:OnRep_TimerData() end)
     return ok, ok and "starting in 3 seconds" or "could not change the countdown"
+end
+
+local function StartMatch(gs)
+    local addr = tostring(OX.Addr(gs))
+    if (tonumber(OX.ShGet("OX_HOST_BEAT") or "") or -99) < os.clock() - 5 then return ShortenCountdown(gs) end      -- no HostTools
+    OX.ShSet("OX_START", addr)
+    return true, "starting"
 end
 
 --------------------------------------------------------------------------------
@@ -145,12 +156,28 @@ local function SeriesText()
     if not Series then return "No series running. Host: !series bo3 TeamA TeamB" end
     return string.format("Series (Bo%d): %s %d - %d %s", Series.best, Series.a, Series.sa, Series.sb, Series.b)
 end
-local function RecordWin(name)
+-- 2026-12-26 BUG: "!series bo3 A B" (our own example) gave A every win of anybody with an "a" in the name. Now: the whole word first, then
+-- a part of the name from 3 letters on, and only if it fits one of the two.
+local function SideOf(winner, a, b)                        -- pure: "a", "b" or nil
+    local l = " " .. OX.Lower(winner or ""):gsub("[%+,]", " ") .. " "
+    local function word(t) return l:find(" " .. OX.Lower(t) .. " ", 1, true) ~= nil end
+    local function part(t) return #t >= 3 and l:find(OX.Lower(t), 1, true) ~= nil end
+    for _, has in ipairs({ word, part }) do
+        local x, y = has(a), has(b)
+        if x ~= y then return x and "a" or "b" end
+        if x then return nil end
+    end
+end
+local function RecordWin(name, typed)
     if not Series then return end
-    local l = OX.Lower(name or "")
-    if l:find(OX.Lower(Series.a), 1, true) then Series.sa = Series.sa + 1
-    elseif l:find(OX.Lower(Series.b), 1, true) then Series.sb = Series.sb + 1
-    else return end
+    local side = SideOf(name, Series.a, Series.b)
+    if side == "a" then Series.sa = Series.sa + 1
+    elseif side == "b" then Series.sb = Series.sb + 1
+    else
+        Log("series: winner '" .. tostring(name) .. "' fits neither " .. Series.a .. " nor " .. Series.b)
+        Say((typed and "That is neither " or "Series: the winner's name is neither ") .. Series.a .. " nor " .. Series.b .. ". Host: !win " .. Series.a .. " or !win " .. Series.b)
+        return
+    end
     local need = math.floor(Series.best / 2) + 1
     SaveSeries()
     if Series.sa >= need or Series.sb >= need then
@@ -259,7 +286,7 @@ local function OnCommand(text, sender, isLocal)
         Comp.ready[OX.Lower(sender)] = (cmd == "ready") or nil
         local r, n, waiting = ReadyStatus(gs)
         if r >= n and n > 0 then
-            local ok, why = ShortenCountdown(gs)
+            local ok, why = StartMatch(gs)
             Say("Everyone is ready - " .. why)
         else
             Say(r .. "/" .. n .. " ready. Waiting for: " .. table.concat(waiting, ", "))
@@ -268,7 +295,7 @@ local function OnCommand(text, sender, isLocal)
     end
     if cmd == "forcestart" then
         if not isLocal then return end
-        local ok, why = ShortenCountdown(gs)
+        local ok, why = StartMatch(gs)
         Say("Force start - " .. why)
         return
     end
@@ -286,7 +313,7 @@ local function OnCommand(text, sender, isLocal)
     end
     if cmd == "win" then
         if not isLocal or not Series then return end
-        RecordWin(OX.Trim(rest))
+        RecordWin(OX.Trim(rest), true)
         return
     end
     if cmd == "pois" then

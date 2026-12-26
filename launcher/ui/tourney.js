@@ -102,7 +102,7 @@
         ${t.size > 1 && t.state === "live" ? `<div class="row-actions ty-gap"><select name="tp">${opts(people)}</select><input type="number" name="tn" min="1" value="1"><button class="btn" data-org="team">Put in this team</button></div>` : ""}
         <div class="row-actions ty-gap"><select name="np">${opts(people)}</select><input type="text" name="nn" maxlength="64" placeholder="Correct in-game name"><button class="btn" data-org="add">Correct name</button></div>
         <div class="row-actions ty-gap"><button class="btn" data-org="recount">Recount and post the standings</button></div>`) +
-      more("pts", "What counts how much", `<div class="ty-form">${[["kill", "Kill"], ["assist", "Assist"], ["death", "Death (like -20)"], ["win", "Win"], ["second", "2nd place"], ["third", "3rd place"]].map(([k, n]) => `<label>${n}<input type="number" name="s_${k}" value="${P[k]}"></label>`).join("")}<button class="btn" data-org="scoring">Save and recount</button></div>`) +
+      more("pts", "What counts how much", `<div class="ty-form"><label>Ready-made scoring<select name="s_preset"><option value="">My own numbers below</option><option value="normal">Normal</option><option value="kills">Kills only</option><option value="placement">Placement first (Battle Royale)</option><option value="teamwork">Teamwork (assists = kills)</option></select></label>${[["kill", "Kill"], ["assist", "Assist"], ["death", "Death (like -20)"], ["win", "Win"], ["second", "2nd place"], ["third", "3rd place"], ["mvp", "MVP of a match"], ["max_kills", "Kills that count per match (0 = all)"], ["drop_worst", "Worst matches that don't count"], ["double_match", "Match number that counts double (0 = none)"]].map(([k, n]) => `<label>${n}<input type="number" name="s_${k}" value="${P[k] ?? 0}"></label>`).join("")}<button class="btn" data-org="scoring">Save and recount</button></div>`) +
       (t.state === "open" ? more("edit", "Change the tournament", form(t)) : "") + awards(t) + teams(t) + board(t) + matches(t, true) +
       `<div class="panel ty-gap"><div class="panel-head"><h2>Log</h2></div><div class="ty-log">${t.log.map((x) => `<div><span class="muted">${day(x.t)}</span> <b>${esc(x.by)}</b> ${esc(plain(x.text))}</div>`).join("") || "Nothing yet."}</div></div>`);
     const lg = $("#tyOrg").querySelector(".ty-log"); if (lg) lg.scrollTop = scroll;
@@ -144,7 +144,8 @@
     if (cmd === "points") { opt.player = q("pp"); opt.amount = Number(q("pa")); opt.reason = q("pw"); }
     if (cmd === "team") { opt.player = q("tp"); opt.number = Number(q("tn")); }
     if (cmd === "add") { opt.player = q("np"); opt.name = q("nn").trim(); if (!opt.name) return toast("Type the name first.", true); }
-    if (cmd === "scoring") for (const k of ["kill", "assist", "death", "win", "second", "third"]) opt[k] = Number(q("s_" + k)) || 0;
+    if (cmd === "scoring" && q("s_preset")) opt.preset = q("s_preset");      // only the point values; the rules below stay as typed
+    if (cmd === "scoring") for (const k of opt.preset ? ["mvp", "max_kills", "drop_worst", "double_match"] : ["kill", "assist", "death", "win", "second", "third", "mvp", "max_kills", "drop_worst", "double_match"]) opt[k] = Number(q("s_" + k)) || 0;
     const text = await run(b, cmd, opt);
     if (text) { toast(text); if (cmd === "create" && /is open/.test(text)) { orgId = /#(\d+)/.exec(text)?.[1] || ""; $("#tyOrg").querySelector('[data-d="new"]').open = false; } await loadOrg(true); }
   });

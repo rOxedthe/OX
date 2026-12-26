@@ -3813,8 +3813,9 @@ local function Install()
     -- 2026-12-16: each of these searches costs 20-30 ms in a full match, so this one runs once per match
     local here = OX.Addr(OX.GetGameState())
     -- 2026-12-25 (Plaiz + Dubl: 81-100 ms on maps without a slot): nothing to tidy next to a slot that isn't there
-    if container and RA.tidied ~= here then pcall(function()
-        RA.tidied = here
+    -- 2026-12-26 (owner's drop: 127 ms in one frame): this search runs a second later, on its own; the tile just placed sits in the right place
+    if container and RA.tidied ~= here then RA.tidied = here; OX.Later(1000, function() pcall(function()
+        if not OX.Valid(container) or OX.Addr(OX.GetGameState()) ~= here then return end
         local all = FindAllOf("WBP_HUD_Ability_C") or {}
         if #all > 0 then Log("realability: " .. #all .. " Q tile(s) exist; equipment slot " .. (container and "found" or "not found")) end
         for _, w in ipairs(all) do
@@ -3826,7 +3827,7 @@ local function Install()
                 end
             end
         end
-    end) end
+    end) end) end
     if not container then return false, "no equipment slot in this HUD (the Q tile waits for one)" end
     -- already there (e.g. after a mod reload)? reuse, never duplicate
     local n = tonumber(OX.Call(container, "GetChildrenCount")) or 0

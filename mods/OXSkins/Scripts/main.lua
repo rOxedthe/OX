@@ -1328,6 +1328,21 @@ end
 -- every ~20 s, felt as rubber banding): the parsed .oxm numbers are kept per (file, offset, scale, winding), and the Lua GC
 -- walks every array slot of them on its big passes. Built pieces live in the engine and don't need this copy. Every 5 s,
 -- when nothing is being read and the mod holds over 150 MB, drop the copy; a later build reads the files again in slices.
+-- 2026-12-26 (owner's logs: 120-140 MB from the first minute on, and 20-58 ms hitches on whatever line was running; dubl: 20 MB): do the
+-- big clean-up in the menu, where a short pause doesn't matter, so that it doesn't come by itself in a fight.
+function OXM.Clean(now, inMatch, mb)               -- pure: is this the moment?
+    if inMatch or mb < 60 or next(OXM.jobs) ~= nil or #OXM.toPack > 0 or BUILDQ.Busy() then return false end
+    return now - (OXM.cleanAt or -1e9) > 180
+end
+OX.GameLoop(5000, function()
+    if OXM.Clean(os.clock(), OX.InMatch() or MyPawn() ~= nil, collectgarbage("count") / 1024) then
+        local t0, was = os.clock(), collectgarbage("count") / 1024
+        OXM.cleanAt = t0
+        collectgarbage("collect")
+        Log(string.format("memory: cleaned up in the menu, %.0f -> %.0f MB in %.0f ms (%d model files kept, %d ready models)", was, collectgarbage("count") / 1024,
+            (os.clock() - t0) * 1000, OxmCacheN, BAKE.n))
+    end
+end)
 OX.GameLoop(5000, function()
     if OxmCacheN == 0 or next(OXM.jobs) ~= nil then return end
     -- 2026-12-20 (Dubl's log: in a match the copy was dropped at 150 MB, and the next respawn read all 68 Valk/other pieces
@@ -1618,6 +1633,18 @@ function HANDS.Hide(list, h)
             pcall(function() c:SetHiddenInGame(h, false) end)
         end
     end
+end
+-- 2026-12-25 (owner: "arms are still there when I'm flying in"): during the BR drop the GAME shows you from behind, and only the body
+-- and horns followed. third = the game shows your body right now, nil = not known. In our own third person (F6) that code decides.
+function HANDS.View(list, third, ours)
+    if ours then HANDS.byView = nil return end
+    if third == nil then
+        if not HANDS.byView then return end                -- only take back what was hidden here
+        third = false
+    end
+    if #list == 0 or (HANDS.hid == true) == third then return end
+    HANDS.byView = third or nil
+    HANDS.Hide(list, third)
 end
 function HANDS.Copy(pc, fpmesh)                    -- a first-person copy of one piece: the game's material, the gun's correction
     local cp = {}
@@ -2267,12 +2294,13 @@ end)
 
 -- Horns and models hide in first person and show in third person, the same way the body does.
 OX.GameLoop(200, function()
-    if (#HornComps == 0 and #ModelComps == 0) or not OX.Valid(HornMesh) then return end
+    if (#HornComps == 0 and #ModelComps == 0) or not OX.Valid(HornMesh) then HANDS.View(FPComps, nil, TPPlay ~= nil) return end
     -- 2026-12-25 (owner: "zooming in is causing a small freeze"): in F6 the game hides its body on every zoom and we followed, all 68
     -- pieces off and on. In F6 the body simply stays on.
     local noSee = not TPPlay and (OX.Bool(OX.Prop(HornMesh, "bOwnerNoSee"))
         or (not BodyHiddenByUs and OX.Bool(OX.Prop(HornMesh, "bHiddenInGame")))
         or OX.Bool(OX.Prop(HornMesh, "bVisible")) == false)
+    HANDS.View(FPComps, not noSee, TPPlay ~= nil)
     if noSee == lastNoSee then return end
     lastNoSee = noSee
     Log("horns: " .. (noSee and "hidden (first person)" or "shown (third person)"))

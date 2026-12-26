@@ -77,16 +77,23 @@ end
 -- Find kills/deaths/assists among unknown stat tag names.
 local EXCLUDE = { "streak", "multi", "double", "triple", "headshot", "melee", "portal",
                   "spree", "first", "longest", "best", "max", "team", "self", "suicide", "while" }
+-- 2026-12-26 (owner's log: 12-25 ms once a minute, "24 players 23 ms"): every name was split and compared with all the words again for
+-- every player, three times. A name never changes its meaning, so that is done once per name.
+local StatName = {}
 local function PickStat(stats, words)
     local best, bestLen = nil, math.huge
     for tag, v in pairs(stats) do
-        local low = OX.Lower(tag)
-        local last = low:match("([^%.]+)$") or low
-        local skip = false
-        for _, x in ipairs(EXCLUDE) do if last:find(x, 1, true) then skip = true break end end
-        if not skip then
+        local t = StatName[tag]
+        if t == nil then
+            local low = OX.Lower(tag)
+            local last = low:match("([^%.]+)$") or low
+            t = { last = last, len = #low }
+            for _, x in ipairs(EXCLUDE) do if last:find(x, 1, true) then t = false break end end
+            StatName[tag] = t
+        end
+        if t and t.len < bestLen then
             for _, w in ipairs(words) do
-                if last == w and #low < bestLen then best, bestLen = v, #low end
+                if t.last == w then best, bestLen = v, t.len break end
             end
         end
     end
@@ -478,7 +485,11 @@ local function Tier(rp, pos) local _, _, l = GameRank(rp, pos) return l end
 local Ratings = {}
 local function TierOf(r) return Tier(r.rating, RankPos[r.key]) end
 
-local function RKey(p) return "name:" .. OX.Lower(p.name) end
+-- 2026-12-26 BUG: names like "Name | clan tag" are real, and "|" separates the columns of our files. They are saved with "/", so they
+-- have to be looked up that way too.
+-- (the saved RP of these players was never found again: they started over in every session)
+local function Plain(n) return (tostring(n or ""):gsub("[|%c]", "/")) end
+local function RKey(p) return "name:" .. OX.Lower(Plain(p.name)) end
 
 local RP_HEADER = "# OX ranked RP v3"
 local function LoadRatings()
@@ -884,7 +895,7 @@ local function LiveTick(gs)
     else
         kills = (M.kd and M.kd[me] and M.kd[me].k) or 0
     end
-    local r = Ratings["name:" .. OX.Lower(me)]
+    local r = Ratings[RKey({ name = me })]
     local rp = r and r.rating or START_RATING
     if not M.live_pos then Sorted(); M.live_pos = (r and RankPos[r.key]) or 0 end
     local idx = GameRank(rp, M.live_pos > 0 and M.live_pos or nil)
@@ -923,8 +934,16 @@ local function FinishBody(reason)
 
     local units, isTeams, changes, breakdown = nil, nil, nil, nil
     local unfinished = false
-    local ladder = LadderOf(s)
-    if not s.br and (RANKED_BR_ONLY or not ladder) then
+    -- 2026-12-26: party modes (HostTools !mode) change the rules, so the match gives no RP. The host's own flag decides what is sent to the
+    -- server; the chat line only stops the friends' PCs from showing points that will never come.
+    local party = M.party or (OX.ShGet("OX_PARTY") or "") == tostring(M.gs_addr)
+    if s.host and party then party = OX.ShGet("OX_PARTY") == tostring(M.gs_addr) end      -- a guest typing !oxparty changes nothing here
+    if party and s.host then OX.ShSet("OX_PARTY", "") end
+    local ladder = not party and LadderOf(s) or nil
+    if party then
+        units, isTeams = Placements(s)
+        Log("Not rated: a party mode was on in this match.")
+    elseif not s.br and (RANKED_BR_ONLY or not ladder) then
         units, isTeams = Placements(s)
         Log(s.zbr and "Not rated: Battle Royale on an Onslaught map gives places and XP, no RP." or
             "Not rated: the game gave no final score (world " .. tostring(s.world) .. ").")
@@ -1036,7 +1055,7 @@ local function FinishBody(reason)
                     -- kills for the TEST leaderboard; they must never turn into real XP)
                     local xk = p.kills or 0
                     if TEST then xk = (M and M.kd and M.kd[p.name] and M.kd[p.name].k) or 0 end
-                    ev:write(string.format("%d | %s | %s | %d | %d | %d | %d | %s | %s | %d" .. string.char(10), ended, mid, p.name,
+                    ev:write(string.format("%d | %s | %s | %d | %d | %d | %d | %s | %s | %d" .. string.char(10), ended, mid, Plain(p.name),
                         placeOf[p.name], fieldSize, xk, p.deaths or 0, placeOf[p.name] == 1 and not s.nowin and "1" or "0",
                         s.br and "1" or "0", duration))
                 end
@@ -1103,7 +1122,7 @@ local function Finish(reason) pcall(MRFeed.End) return WithLadder(M and LadderOf
 local function PassPerks(name)
     local f = io.open(MOD_DIR .. "../OXPass/pass.txt", "r")
     if not f then return nil end
-    local want, lv = OX.Lower(name), nil
+    local want, lv = OX.Lower((name:gsub("[|%c]", "/"))), nil
     for line in f:lines() do
         local n, xp = line:match("^%s*(.-)%s*|%s*(%d+)")
         if n and line:sub(1, 1) ~= "#" and OX.Lower(n) == want then lv = math.min(50, 1 + math.floor(tonumber(xp) / 1000)) end
@@ -1137,7 +1156,7 @@ local function PassPerks(name)
 end
 
 local function Welcome(name)
-    local r = Ratings["name:" .. OX.Lower(name)]
+    local r = Ratings[RKey({ name = name })]
     local pk = PassPerks(name)
     local passTxt = pk and (" | OX Pass Lv " .. pk.level) or ""
     local who = (pk and pk.badge and ("[" .. pk.badge .. "] ") or "") .. name .. (pk and pk.title and (" (" .. pk.title .. ")") or "")
@@ -1405,6 +1424,7 @@ local function OnCommand(text, sender, isLocal)
     local cmd, rest = text:match("^!(%a+)%s*(.*)$")
     if not cmd then return end
     cmd = OX.Lower(cmd)
+    if cmd == "oxparty" then if M and not isLocal then M.party = true end return end
     if cmd == "rp" or cmd == "rpdel" or cmd == "rpreset" or cmd == "admin" or cmd == "admins" then
         if not OX.IsHost() then return end
         local ok, err = pcall(AdminCommand, cmd, rest, sender, isLocal)

@@ -1196,3 +1196,61 @@ do
     end
 end
 -- END HITPOSE
+
+-- WHAT DOES THE HOST SEND? (2026-12-26, owner's PC only: needs netcount.txt next to this mod.) Reads, changes nothing.
+-- UE source: a hosting player sends every frame (NetDriver.cpp TickFlush); NetServerMaxTickRate only sets how many frames lie between
+-- two checks of an object (rate / the object's own NetUpdateFrequency), so LOWERING it means MORE checks. The numbers that matter are
+-- how many objects there are and how often each kind asks to be checked. Once per hosted match, a minute in, 40 objects per pass.
+NETCOUNT = { from = 60, per = 40 }
+function NETCOUNT.One(a, by)
+    if not OX.Valid(a) or OX.Bool(OX.Prop(a, "bReplicates")) ~= true or tonumber(OX.Prop(a, "Role")) ~= 3 then return end
+    local hz, dorm = tonumber(OX.Prop(a, "NetUpdateFrequency")) or 0, tonumber(OX.Prop(a, "NetDormancy")) or 0
+    local k = OX.ClassName(a)
+    local e = by[k] or { name = k, n = 0, hz = 0, asleep = 0 }
+    by[k] = e
+    e.n = e.n + 1
+    if dorm >= 2 then e.asleep = e.asleep + 1 else e.hz = e.hz + math.min(hz, 60) end      -- 2 and up = asleep, not checked
+end
+function NETCOUNT.Report(by)
+    local list, n, hz, asleep = {}, 0, 0, 0
+    for _, e in pairs(by) do list[#list + 1] = e; n, hz, asleep = n + e.n, hz + e.hz, asleep + e.asleep end
+    table.sort(list, function(a, b) if a.hz ~= b.hz then return a.hz > b.hz end return a.name < b.name end)
+    Log(string.format("net count: %d sent objects, %d asleep, about %.0f checks a second at 60 FPS", n, asleep, hz))
+    for i = 1, math.min(15, #list) do
+        local e = list[i]
+        Log(string.format("net count: %5.0f a second: %d x %s (%d asleep)", e.hz, e.n, e.name, e.asleep))
+    end
+end
+function NETCOUNT.Tick()
+    local gs = OX.GetGameState()
+    if not OX.InMatch(gs) or not OX.IsHost(gs) then NETCOUNT.world, NETCOUNT.list = nil, nil return end
+    local w = OX.Addr(gs)
+    if NETCOUNT.world ~= w then NETCOUNT.world, NETCOUNT.at, NETCOUNT.list, NETCOUNT.done = w, os.clock(), nil, false end
+    if NETCOUNT.done or os.clock() - NETCOUNT.at < NETCOUNT.from then return end
+    if not NETCOUNT.list then
+        local gsl, cls, got = StaticFindObject("/Script/Engine.Default__GameplayStatics"), StaticFindObject("/Script/Engine.Actor"), {}
+        local pc = OX.LocalPC()
+        if not OX.Valid(gsl) or not OX.Valid(cls) or not OX.Valid(pc) then NETCOUNT.done = true return end
+        gsl:GetAllActorsOfClass(pc, cls, got)
+        NETCOUNT.list, NETCOUNT.i, NETCOUNT.by = {}, 0, {}
+        OX.EachObj(got, function(a) NETCOUNT.list[#NETCOUNT.list + 1] = a end)      -- now: the raw entries may point into memory that is gone next frame
+        return
+    end
+    local part = {}
+    for i = NETCOUNT.i + 1, math.min(NETCOUNT.i + NETCOUNT.per, #NETCOUNT.list) do part[#part + 1] = NETCOUNT.list[i] end
+    NETCOUNT.i = NETCOUNT.i + NETCOUNT.per
+    OX.EachObj(part, function(a) NETCOUNT.One(a, NETCOUNT.by) end)
+    if NETCOUNT.i >= #NETCOUNT.list then NETCOUNT.done, NETCOUNT.list = true, nil; NETCOUNT.Report(NETCOUNT.by) end
+end
+do
+    local f = io.open((debug.getinfo(1, "S").source:match("^@(.*[\\/])") or ""):gsub("[Ss]cripts[\\/]$", "") .. "netcount.txt", "r")
+    if f then
+        f:close(); Log("net count: on (netcount.txt), a minute into a match you host")
+        OX.GameLoop(100, function()
+            if NETCOUNT.err then return end
+            local ok, err = pcall(NETCOUNT.Tick)
+            if not ok then NETCOUNT.err, NETCOUNT.list = true, nil; Log("net count ERROR: " .. tostring(err)) end
+        end)
+    end
+end
+-- END NETCOUNT

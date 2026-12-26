@@ -199,7 +199,7 @@ local function MyName()
     if not f then return nil end
     local n = OX.Trim(f:read("*a") or "")
     f:close()
-    return n ~= "" and n or nil
+    return n ~= "" and (n:gsub("[|%c]", "/")) or nil      -- the way it stands in the files (2026-12-26)
 end
 
 local function ProgressLine(p)

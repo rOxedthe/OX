@@ -1,5 +1,21 @@
 [
   {
+    "version": "0.3.26",
+    "date": "2026-12-26",
+    "title": "Party modes, and fixes for bans, ranks and hosting",
+    "items": [
+      "OX is in beta testing: expect bugs and crashes, and press Send log when something breaks. The changes in this version passed our own checks but have not been tried in a real match yet.",
+      "Party modes: the host types !mode and a name on top of any match: juggernaut, potato, switch, roulette, vampire or bounty. !mode mix plays a new one every 4 minutes, !mode off ends it, !score shows the points. Friends don't need OX to play.",
+      "Party modes: players can vote with !votemode and a name in the first 3 minutes of a match. Party matches give no ranked points.",
+      "Names with a | in them: these players could lose their saved ranked points, get wrong pass XP, and bans on them didn't work. Fixed.",
+      "Bans: shared OX bans now also load on PCs that have no ban list of their own.",
+      "Hosting: !whitelist no longer kicks trusted players who are still loading in, !ready and !forcestart set the right countdown, !series counts the win for the right team, and !tpban ends with the match.",
+      "Hosting: less searching at the start of a match, which should shorten the freeze when the drop starts. Your arms should no longer show while you fly in.",
+      "Tournaments: the page has ready-made scoring and new rules (MVP bonus, kill limit, dropping the worst matches, a double match). They work once tournaments are switched on; that is not the case yet.",
+      "Known problems: hosting on Split Worlds still runs at a low frame rate. For players without OX the blue wall can still block them."
+    ]
+  },
+  {
     "version": "0.3.25",
     "date": "2026-12-25",
     "title": "Zone wall fix, and less stutter for hosts",

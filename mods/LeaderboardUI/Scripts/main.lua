@@ -427,7 +427,7 @@ local function PassFor(name)
     if not s or not name then return nil end
     for line in s:gmatch("[^" .. NL .. "]+") do
         local n, xp = line:match("^%s*(.-)%s*|%s*(%d+)")
-        if n and OX.Lower(n) == OX.Lower(name) then
+        if n and OX.Lower(n) == OX.Lower((name:gsub("[|%c]", "/"))) then
             xp = tonumber(xp)
             local lv = math.min(50, 1 + math.floor(xp / 1000))
             local title, nextR = nil, nil
