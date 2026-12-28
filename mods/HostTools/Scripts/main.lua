@@ -1018,6 +1018,7 @@ local function FallingTick()
             Log(string.format("br map: %s landed after %.0f s%s", OX.PSName(f.ps), t, f.dive and f.x and px
                 and string.format(", skydive: flew %.0f sideways, %.0f down", math.sqrt((px - f.x) ^ 2 + (py - f.y) ^ 2), f.z - pz) or ", no skydive"))
             Falling[k] = nil
+            BRX.landAt[k] = os.clock()
         else f.out = nil end
     end
 end
@@ -1586,11 +1587,34 @@ function BRX.FENCE.At(i, r)                                -- pure: piece i of a
     r = r * BRX.FENCE.fit                                  -- flat pieces on a round circle: half a percent in here, half a percent out there
     return math.cos(a) * r, math.sin(a) * r, math.deg(a) + 90, r * math.tan(math.pi / n) / BRX.FENCE.half
 end
+-- 2026-12-28 (dubl's match: players without OX rubberbanded at the wall and lost health outside it): the model has a solid shape inside and
+-- "no collision" is never sent, so a StaticMeshActor is solid on every PC without OX. The engine's LODActor is the same thing (one mesh,
+-- "StaticMeshComponent") but its part is made with "no collision" in the engine's own constructor (LODActor.cpp SetupComponent), so it is
+-- never solid on anybody's PC. Read back here before we touch it: what the host's game built is what every other game builds.
+function BRX.FENCE.Ghost(gs, gps, at, owner)
+    local F = BRX.FENCE
+    if F.noGhost then return nil end
+    local a, c = nil, nil
+    local ok, err = pcall(function()
+        a = gps:BeginDeferredActorSpawnFromClass(gs, StaticFindObject("/Script/Engine.LODActor"), at, 1, owner, 0)
+        c = OX.Valid(a) and OX.Prop(a, "StaticMeshComponent") or nil
+        if not OX.Valid(c) then error("no mesh part") end
+        local solid = tonumber(c:GetCollisionEnabled())
+        if solid ~= 0 then error("it is solid (" .. tostring(solid) .. ")") end
+    end)
+    if ok then
+        if not F.ghostSaid then F.ghostSaid = true; Log("zone: wall pieces are not solid for anybody (LODActor)") end
+        return a
+    end
+    F.noGhost = true
+    if a and OX.Valid(a) then pcall(function() a:K2_DestroyActor() end) end
+    Log("zone: non-solid wall piece FAILED, players without OX can't walk through the wall: " .. tostring(err))
+end
 function BRX.FENCE.Piece(gs, mesh, x, y, z, yaw, sc, owner)
     local gps, cls = StaticFindObject("/Script/Engine.Default__GameplayStatics"), StaticFindObject("/Script/Engine.StaticMeshActor")
     local h = math.rad(yaw) / 2
     local at = { Rotation = { X = 0, Y = 0, Z = math.sin(h), W = math.cos(h) }, Translation = { X = x, Y = y, Z = z }, Scale3D = sc }
-    local a = gps:BeginDeferredActorSpawnFromClass(gs, cls, at, 1, owner, 0)
+    local a = mesh and BRX.FENCE.Ghost(gs, gps, at, owner) or gps:BeginDeferredActorSpawnFromClass(gs, cls, at, 1, owner, 0)      -- the middle piece has no model: nothing solid, and older OX versions look for this class
     if not OX.Valid(a) then error("the game made no wall piece") end
     local c = OX.Prop(a, "StaticMeshComponent")
     a:SetReplicates(true)
@@ -1743,6 +1767,7 @@ function BRX.ZoneStatus()
         OX.Valid(Zone.ring) and "up" or "MISSING", Zone.why and (" (" .. Zone.why .. ")") or "", r, tostring(Zone.idx), (function()
             local n = 0 for _ in pairs(Zone.hurt or {}) do n = n + 1 end return n end)(), tostring(PhaseTag())))
 end
+BRX.landAt = {}                                          -- player state address -> when they touched the ground after flying in
 function BRX.HurtOutside(gs, cx, cy, r, level)            -- the storm on everyone outside the circle, off again inside
     for _, ps in ipairs(OX.PlayerStates(gs)) do
         local key = OX.Addr(ps)
@@ -1751,6 +1776,10 @@ function BRX.HurtOutside(gs, cx, cy, r, level)            -- the storm on everyo
         elseif not OX.Bool(OX.Prop(pawn, "bTearOff")) then
             local b = Zone.custom and Zone.born[key]       -- modes with respawns: 5 s before it hurts (BRX.AZ.Bodies moves them inside)
             local fresh = b and os.clock() - b.at < 5
+            -- 2026-12-28 (dubl's match: 12 of 18 lost health in the sky, 4 s after the jump began): flying in never hurts, nor the first 4 s
+            -- on the ground. 45 s at most, so nobody stays up there to be safe.
+            local f = Falling[key]
+            if f and os.clock() - f.at < 45 or BRX.landAt[key] and os.clock() - BRX.landAt[key] < 4 then fresh = true end
             local l, px, py = OX.Call(pawn, "K2_GetActorLocation"), nil, nil
             pcall(function() px, py = l.X, l.Y end)
             if px and py then
@@ -2439,8 +2468,12 @@ end
 -- the flat pieces without the host's pointer: the newest 600 models of the level; true = all 20 are here
 function BRX.FENCE.Gather(root)
     local F, list = BRX.FENCE, { root }
-    for _, a in ipairs(BRX.ActorsOf("/Script/Engine.StaticMeshActor", 600) or {}) do
-        if BRX.WallKind(a, false) == 4 then list[#list + 1] = a end
+    for _, cls in ipairs({ "LODActor", "StaticMeshActor" }) do          -- the second one: a host with 0.3.26 or older
+        if #list <= F.n then
+            for _, a in ipairs(BRX.ActorsOf("/Script/Engine." .. cls, 600) or {}) do
+                if BRX.WallKind(a, false) == 4 then list[#list + 1] = a end
+            end
+        end
     end
     F.list = list
     return F.View() >= F.n

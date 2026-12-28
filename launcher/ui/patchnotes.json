@@ -1,5 +1,18 @@
 [
   {
+    "version": "0.3.27",
+    "date": "2026-12-28",
+    "title": "Zone fixes for players without OX, and our Discord in chat",
+    "items": [
+      "OX is in beta testing: expect bugs and crashes, and press Send log when something breaks. The changes in this version passed our own checks but have not been tried in a real match yet.",
+      "Zone: the blue wall was solid for players without OX, so they could get stuck or thrown back at it. It is now built so that everyone should be able to walk and shoot through it. The host needs this version.",
+      "Zone: no more damage while you are still flying in, or in the first 4 seconds after you land.",
+      "Friends with OX should update too: on 0.3.26 you see the blue wall and the purple one at the same time when the host has this version.",
+      "Chat: the host's game shows the OX Discord invite twice a match, shortly after the start and at the end. Anyone can type !discord to see it. Hosts can turn it off with !discord off.",
+      "Known problems: hosting on Split Worlds still runs at a low frame rate, and there can be short hitches during a match."
+    ]
+  },
+  {
     "version": "0.3.26",
     "date": "2026-12-26",
     "title": "Party modes, and fixes for bans, ranks and hosting",

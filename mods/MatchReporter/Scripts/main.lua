@@ -1167,6 +1167,29 @@ local function Welcome(name)
     return string.format("Welcome %s - %s, %d RP (#%d)%s", name, TierOf(r), math.floor(r.rating + 0.5), pos, passTxt)
 end
 
+-- 2026-12-28 (owner: "add our discord invite link to the chat so that ppl would join"): the host's game says it twice a match, half a
+-- minute in (after the welcomes) and at the end, when somebody else is there to read it. Host: !discord off. Anyone: !discord
+OX_INVITE = "discord.gg/u5ZtppYxDP"
+OX_INVITE_OFF = MOD_DIR .. "invite_off.txt"
+function OX_InviteLine(over)
+    return over and "Good game! Join the OX Discord for the next match: " .. OX_INVITE or "This match runs on OX. Join our Discord: " .. OX_INVITE
+end
+function OX_InviteTick(m, gs, tag, inprog)
+    local over = tostring(tag):find("PostGame", 1, true) ~= nil
+    if over and m.invited2 or not over and (m.invited or not inprog) then return end
+    m.inviteAt = m.inviteAt or os.clock() + 30
+    if not over and os.clock() < m.inviteAt then return end
+    if over then
+        if not m.invited then m.invited2 = true return end      -- joined at the very end, or nobody was here
+        m.invited2 = true
+    else m.invited = true end
+    local f = io.open(OX_INVITE_OFF, "r")
+    if f then f:close() return end
+    local n = 0
+    for _, ps in ipairs(OX.PlayerStates(gs)) do if not OX.PSIsBot(ps) then n = n + 1 end end
+    if n >= 2 then Say(OX_InviteLine(over)) end
+end
+
 local function Tick()
     local gs = OX.GetGameState()
     if not OX.InMatch(gs) and OX_MenuRefreshAt and os.clock() >= OX_MenuRefreshAt then
@@ -1219,6 +1242,7 @@ local function Tick()
         table.insert(M.phases, { t = os.time(), experience = tag, match_state = ms, in_progress = inprog })
         Log("Phase: " .. key)
     end
+    if OX.IsHost(gs) then pcall(OX_InviteTick, M, gs, tag, inprog) end
 
     if inprog then
         if not M.named then M.named = true; pcall(MyName) end
@@ -1424,6 +1448,15 @@ local function OnCommand(text, sender, isLocal)
     local cmd, rest = text:match("^!(%a+)%s*(.*)$")
     if not cmd then return end
     cmd = OX.Lower(cmd)
+    if cmd == "discord" then
+        if not OX.IsHost() then return end                    -- the host's game answers, once
+        local w = OX.Lower(OX.Trim(rest))
+        if isLocal and (w == "off" or w == "on") then
+            if w == "off" then local f = io.open(OX_INVITE_OFF, "w"); if f then f:write("off"); f:close() end else os.remove(OX_INVITE_OFF) end
+            Say(w == "off" and "The Discord invite is no longer sent by itself. !discord on brings it back" or "The Discord invite is sent twice a match again")
+        elseif os.clock() >= (OX_InviteNext or 0) then OX_InviteNext = os.clock() + 10; Say("OX Discord: " .. OX_INVITE) end
+        return
+    end
     if cmd == "oxparty" then if M and not isLocal then M.party = true end return end
     if cmd == "rp" or cmd == "rpdel" or cmd == "rpreset" or cmd == "admin" or cmd == "admins" then
         if not OX.IsHost() then return end
