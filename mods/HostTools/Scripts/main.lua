@@ -3436,6 +3436,14 @@ function BRX.MakePrompt(y, action)                         -- hidden until it is
     return w
 end
 function BRX.Label(w, text) w["Update Label"](w, FText(text)) end
+function BRX.MenuUp() return OX.Bool(OX.Prop(OX.LocalPC(), "bShowMouseCursor")) end      -- a menu is open (loadout, ready, pause): no OX lines over it (owner 2026-12-29)
+function BRX.Clear(me, H)                                  -- may an OX line be drawn now? Not over a menu, and not over the READY sign before a round (no health yet)
+    if BRX.MenuUp() then return false end
+    if not OX.Valid(me) or not OX.Valid(OX.Prop(me, "PawnPrivate")) then return true end      -- dead or watching: the caller decides
+    local hp = HealthOf(me)
+    if hp then H.hpSeen = true end
+    return hp ~= nil or not H.hpSeen                         -- a mode without health: always
+end
 function BRX.OnScreen(w) return OX.Valid(w) and OX.Valid(OX.Call(w, "GetParent")) end
 function BRX.Screen(msg, secs, purple)
     local N = BRX.Note or {}
@@ -3815,34 +3823,135 @@ function BRX.Channel()
     pcall(function() n = OX.Str(OX.PDS().TextChatVM.OutgoingChannelVM.ChannelTag.TagName) end)
     return n
 end
+-- 2026-12-29 (a friend's log: 9 key presses, all "FAILED"): until somebody opens the chat, the game may not have a chat box at all, and the
+-- key's message goes through that box. Then OX makes one of its own, never shown.
+BRX.CHATBOX = "/Game/UI/Chat/WBP_TextChat.WBP_TextChat_C"
+-- The match's chat box sits INSIDE another screen (WBP_S_InGameTextChat.TextChatWidget), so IsInViewport is false for it: kept per match.
+function BRX.ChatBoxes()                                    -- every one, the likeliest first; walks over every object
+    local list, seen = {}, {}
+    local function add(w, plus)
+        if not OX.Valid(w) or OX.IsCDO(w) or seen[OX.Addr(w)] or (BRX.ownBox and OX.Addr(w) == OX.Addr(BRX.ownBox)) then return end
+        seen[OX.Addr(w)] = true
+        list[#list + 1] = { w = w, n = plus + (OX.Call(w, "IsVisible") == true and 2 or 0) + (OX.Call(w, "GetParent") and 1 or 0) }
+    end
+    for _, sc in ipairs(OX.FindAll({ "WBP_S_InGameTextChat_C" })) do add(OX.Prop(sc, "TextChatWidget"), 4) end
+    for _, w in ipairs(OX.FindAll({ "WBP_TextChat_C" })) do add(w, 0) end
+    table.sort(list, function(x, y) return x.n > y.n end)
+    local out = {}
+    for k, e in ipairs(list) do out[k] = e.w end
+    return out
+end
+function BRX.ChatBox()
+    local gs = OX.Addr(OX.GetGameState())
+    if BRX.chatGS == gs and OX.Valid(BRX.chatBox) then return BRX.chatBox end
+    BRX.chatBox, BRX.chatGS = BRX.ChatBoxes()[1], gs
+    return BRX.chatBox
+end
+function BRX.SendBy(box, text)                              -- raises when it can't
+    -- 2026-12-20 (a friend's log: 16 key presses went out on Team chat, the host in another squad heard none): the first channel that
+    -- isn't team/squad/party chat.
+    local function shared(c) c = OX.Lower(c) return c ~= "" and not c:find("team", 1, true) and not c:find("squad", 1, true) and not c:find("party", 1, true) end
+    local seen, turns = {}, 0
+    BRX.step = "change channel"
+    while turns < 6 and not shared(BRX.Channel()) do seen[#seen + 1] = BRX.Channel(); box:CycleChatChannel(); turns = turns + 1 end
+    if not BRX.chanSaid then BRX.chanSaid = true; Log("items: chat channels tried: " .. table.concat(seen, ", ") .. " -> " .. BRX.Channel()) end
+    BRX.step = "make text"
+    local msg = FText(text)
+    BRX.step = "send"
+    box:SendMessage(msg)
+end
+-- 2026-12-29 (owner: "add something so you can detect what is causing the actual issue"): everything the key's way to the host needs, in
+-- the log. Only after a failure, at most 3 times a match and 20 s apart (it walks over every object a few times).
+function BRX.ChatReport(why)
+    local gs = OX.Addr(OX.GetGameState())
+    local R = BRX.report
+    if not R or R.gs ~= gs then R = { gs = gs, n = 0, at = -99 }; BRX.report = R end
+    if R.n >= 3 or os.clock() - R.at < 20 then return end
+    R.n, R.at = R.n + 1, os.clock()
+    local function say(m) Log("chat report " .. R.n .. ": " .. m) end
+    local function part(name, f) local ok, e = pcall(f); if not ok then say(name .. " ERROR " .. tostring(e):gsub("[\r\n]+", " "):sub(1, 200)) end end
+    local function name(o) return OX.Valid(o) and OX.ClassName(o) or "none" end
+    say("why: " .. why .. " | last step: " .. tostring(BRX.step))
+    part("player", function()
+        local pds = OX.PDS()
+        local vm = pds and OX.Prop(pds, "TextChatVM")
+        say("player data " .. name(pds) .. ", chat data " .. name(vm) .. ", channel data " .. name(vm and OX.Prop(vm, "OutgoingChannelVM")) .. ", channel '" .. BRX.Channel() .. "'")
+    end)
+    for _, cls in ipairs({ "WBP_S_InGameTextChat_C", "WBP_TextChat_C", "PortalWarsUITextChatWidget", "WBP_TextChatInput_C" }) do
+        part(cls, function()
+            local ok, list = pcall(FindAllOf, cls)
+            local n = ok and list and #list or 0
+            say(cls .. ": " .. n .. (ok and "" or " ERROR " .. tostring(list):sub(1, 120)))
+            for i = 1, math.min(n, 4) do
+                local w = list[i]
+                local kinds = "?"
+                pcall(function() kinds = tostring(w.ActiveChatTypes:GetArrayNum()) end)
+                say("  " .. i .. ": valid " .. tostring(OX.Valid(w)) .. ", template " .. tostring(OX.IsCDO(w)) .. ", visible " .. tostring(OX.Call(w, "IsVisible"))
+                    .. ", parent " .. name(OX.Call(w, "GetParent")) .. ", inner " .. name(OX.Prop(w, "TextChatWidget")) .. ", player " .. name(OX.Prop(w, "CachedLocalPlayerSubsystem")) .. ", channels " .. kinds)
+            end
+        end)
+    end
+    part("functions", function()
+        local t = {}
+        for _, f in ipairs({ "SendMessage", "CycleChatChannel" }) do
+            local o = StaticFindObject("/Script/PortalWarsUI.PortalWarsUITextChatWidget:" .. f)
+            t[#t + 1] = f .. " " .. (OX.Valid(o) and "found" or "MISSING")
+        end
+        say(table.concat(t, ", "))
+    end)
+end
+function BRX.OwnBox()
+    if BRX.ownBox and OX.Valid(BRX.ownBox) then return BRX.ownBox end
+    if os.clock() < (BRX.ownBoxAt or 0) then return nil end
+    BRX.ownBoxAt = os.clock() + 5
+    local ok, w = pcall(BRX.Widget, BRX.CHATBOX)
+    w = ok and w or nil
+    if w then                                              -- an empty one could close the game when it sends: only a complete one is used
+        local pds, n = OX.Prop(w, "CachedLocalPlayerSubsystem"), 0
+        pcall(function() n = w.ActiveChatTypes:GetArrayNum() end)
+        if not OX.Valid(pds) or n < 1 then Log("items: own chat box isn't complete (" .. (OX.Valid(pds) and "player ok" or "no player") .. ", " .. n .. " channels), not used"); w = nil end
+    end
+    BRX.ownBox = w
+    Log("items: no chat box in the game yet, own one: " .. (w and "made" or "none"))
+    return BRX.ownBox
+end
+function BRX.Heard(text) if BRX.asked and text == BRX.asked.text then BRX.asked = nil end end      -- our own line came back: everybody has it
 function BRX.Ask(text)                                     -- in somebody else's match the host does the work: ask with a chat command
     if os.clock() - (BRX.askAt or -9) < 1 then return end
     BRX.askAt = os.clock()
     if not BRMap.card and not BRMap.oxHost then BRX.Screen("This host has no OX items", 2) return end
-    -- 2026-12-25 (friends' logs: 58 ms on every key press): finding the chat box walks over every object. It is kept while it is on screen.
-    local best, top = BRX.chatBox, -1
-    if not (OX.Valid(best) and OX.Call(best, "IsInViewport") == true) then
-        best = nil
-        for _, w in ipairs(OX.FindAll({ "WBP_TextChat_C" })) do
-            local score = (OX.Call(w, "IsVisible") == true and 2 or 0) + (OX.Call(w, "IsInViewport") == true and 1 or 0)
-            if score > top then best, top = w, score end
-        end
-        BRX.chatBox = best
+    local was, used, why = BRX.Channel(), "", {}
+    local function try(box)
+        local ok, err = pcall(BRX.SendBy, box, text)
+        used = BRX.Channel()
+        if was ~= "" then pcall(function() for _ = 1, 6 do if BRX.Channel() == was then break end box:CycleChatChannel() end end) end
+        if not ok then why[#why + 1] = tostring(BRX.step) .. ": " .. tostring(err):gsub("[\r\n]+", " "):sub(1, 160) end
+        return ok
     end
-    local was, turns = BRX.Channel(), 0
-    local ok = best ~= nil and pcall(function()
-        -- 2026-12-20 (Plaiz's log: 16 key presses went out on Team chat, the host in another squad heard none; typed "!big"
-        -- worked): in a match there is no "Lobby" channel. Take the first channel that isn't team/squad/party chat.
-        local function shared(c) c = OX.Lower(c) return c ~= "" and not c:find("team", 1, true) and not c:find("squad", 1, true) and not c:find("party", 1, true) end
-        local seen = {}
-        while turns < 6 and not shared(BRX.Channel()) do seen[#seen + 1] = BRX.Channel(); best:CycleChatChannel(); turns = turns + 1 end
-        if not BRX.chanSaid then BRX.chanSaid = true; Log("items: chat channels tried: " .. table.concat(seen, ", ") .. " -> " .. BRX.Channel()) end
-        best:SendMessage(FText(text))
+    local best = BRX.ChatBox()
+    local ok = best ~= nil and try(best)
+    if not ok then                                         -- look again, and try every box there is
+        BRX.chatBox = nil
+        local list = BRX.ChatBoxes()
+        why[#why + 1] = #list .. " box(es) in the game"
+        for _, w in ipairs(list) do if w ~= best and try(w) then ok, best = true, w; BRX.chatBox, BRX.chatGS = w, OX.Addr(OX.GetGameState()) break end end
+    end
+    if not ok then
+        local own = BRX.OwnBox()
+        if own and try(own) then ok, best = true, own end
+    end
+    Log("items: asked the host: " .. text .. (ok and "" or " - FAILED") .. ", channel " .. used .. " (was " .. was .. ")" .. (#why > 0 and " | " .. table.concat(why, " | ") or ""))
+    local typed = text:gsub("^!oxwarp go$", "!warp")
+    if not ok then BRX.Screen("Type " .. typed .. " in the chat", 2); BRX.ChatReport("the key could not send") return end
+    local a = { text = text }
+    BRX.asked = a
+    OX.Later(3000, function()
+        if BRX.asked ~= a then return end
+        BRX.asked = nil
+        Log("items: " .. text .. " never came back" .. (best == BRX.ownBox and " (own chat box)" or ""))
+        BRX.Screen("THE HOST DIDN'T HEAR YOU - TYPE " .. typed, 3)
+        BRX.ChatReport("sent, but it never came back")
     end)
-    local used = BRX.Channel()
-    if best and was ~= "" then pcall(function() for _ = 1, 6 do if BRX.Channel() == was then break end best:CycleChatChannel() end end) end
-    Log("items: asked the host: " .. text .. (ok and "" or " - FAILED") .. ", channel " .. used .. " (was " .. was .. ")")
-    if not ok then BRX.Screen("Type " .. text .. " in the chat", 2) end
 end
 -- THE CARD (2026-12-17): what a friend carries is only known to the host. The host hangs one empty, invisible point on each friend's player
 -- state; its place holds the numbers: X = running number, Y = count + 10 * most + 100 * seconds + 10000 * in use, Z = CARD + price.
@@ -4303,7 +4412,7 @@ function BRX.ZoneLine()
         local pawn = OX.Valid(me) and OX.Prop(me, "PawnPrivate") or nil
         local hp = OX.Valid(pawn) and HealthOf(me) or nil
         if hp then H.hp = true end
-        if BRX.Alive(pawn) and (hp or not H.hp) then       -- no health yet = the intro before a round: the line would cover the READY sign
+        if BRX.Alive(pawn) and not BRX.MenuUp() and (hp or not H.hp) then       -- no health yet = the intro before a round: the line would cover the READY sign
             pcall(function()
                 local l = pawn:K2_GetActorLocation()
                 text, out = BRX.ZoneText(math.sqrt((l.X - s.x) ^ 2 + (l.Y - s.y) ^ 2), s.r, H.shrunk ~= nil and now - H.shrunk < 3, BRX.ZoneLeft(now))
@@ -5854,7 +5963,7 @@ function BRX.PartyLine()
             H.hp, H.body = hp, body
         end
     end
-    local text = OX.Valid(me) and OX.InMatch(OX.GetGameState()) and not tostring(PhaseTag()):find("PostGame", 1, true) and BRX.PartyText(OX.PSName(me), os.clock()) or nil
+    local text = OX.Valid(me) and BRX.Clear(me, H) and OX.InMatch(OX.GetGameState()) and not tostring(PhaseTag()):find("PostGame", 1, true) and BRX.PartyText(OX.PSName(me), os.clock()) or nil
     if not text then
         if H.on and OX.Valid(H.w) then H.w:SetVisibility(1) end
         H.on = false
@@ -6077,7 +6186,7 @@ end
 function BRX.WP.Draw()
     local H = BRX.WP.hud or { tries = 0 }
     BRX.WP.hud = H
-    local text = BRX.WP.Line()
+    local text = BRX.Clear(OX.LocalPS(), H) and BRX.WP.Line() or nil
     if not text then
         if H.on and OX.Valid(H.w) then H.w:SetVisibility(1) end
         H.on = false
@@ -6120,8 +6229,16 @@ function BRX.WP.Learn()                                     -- host, every 2 s: 
     local W, gs = BRX.WP, BRX.WP.Live()
     if not gs or not OX.IsHost(gs) then return end
     local all = OX.PlayerStates(gs)
-    if W.count and #all > W.count then OX.SayRaw("!oxparty on"); OX.SayRaw("!oxwarp on " .. W.wait) end      -- somebody new
+    -- somebody new: told at once and again after 10, 20, 35 and 60 s. A friend's game that still loads misses the first ones
+    -- (owner live 2026-12-29: sent 17:47:42, the friend was in at 17:47:51 and never heard of it).
+    local now, tell = os.clock(), false
+    if W.count and #all > W.count then tell = true; W.again = { now + 10, now + 20, now + 35, now + 60 } end
     W.count = #all
+    if W.again and W.again[1] and now >= W.again[1] then
+        tell = true
+        while W.again[1] and now >= W.again[1] do table.remove(W.again, 1) end
+    end
+    if tell then OX.SayRaw("!oxparty on"); OX.SayRaw("!oxwarp on " .. W.wait .. " go") end
     for _, ps in ipairs(all) do
         local a = not Falling[OX.Addr(ps)] and W.At(ps) or nil
         if a then
@@ -6208,6 +6325,7 @@ function BRX.WP.Set(on, secs)                               -- host
     end
     if W.world ~= OX.Addr(gs) then
         W.world, W.ready, W.spots, W.count = OX.Addr(gs), {}, {}, nil
+        W.again = { os.clock() + 10, os.clock() + 30 }      -- also for who is loading right now
         for _, o in ipairs(OX.FindAll(START_CLASSES)) do
             local l = OX.Call(o, "K2_GetActorLocation")
             pcall(function() if l.X and l.Z then W.spots[#W.spots + 1] = { x = l.X, y = l.Y, z = l.Z } end end)
@@ -6219,7 +6337,7 @@ function BRX.WP.Set(on, secs)                               -- host
     W.ReadKey(true)
     W.wait = math.max(3, math.min(300, secs or W.WAIT))
     for k, t in pairs(W.ready) do W.ready[k] = math.min(t, os.clock() + W.wait) end
-    OX.SayRaw("!oxwarp on " .. W.wait)
+    OX.SayRaw("!oxwarp on " .. W.wait .. " go")
     BRX.Screen("WARP EVERY " .. W.wait .. " SECONDS - YOUR KEY IS " .. W.KeyWord(), 4)
     Say("WARP is on: press your Warp key (OX Launcher > Settings, J if you never changed it) or type !warp to jump to a random spot. Every " .. W.wait .. " seconds. No ranked points in this match.")
     Log("warp: on, " .. #W.spots .. " start points, every " .. W.wait .. " s")
@@ -6228,13 +6346,16 @@ function BRX.WP.Command(cmd, rest, sender, isLocal)
     local W = BRX.WP
     local w, n = OX.Lower(OX.Trim(rest)):match("^(%a*)%s*(%d*)")
     w = ({ disable = "off", disabled = "off", stop = "off", enable = "on", start = "on" })[w] or w
-    if cmd == "oxwarp" then                                 -- the host's news, for the other OX players
+    local go = cmd == "oxwarp" and w == "go"                -- a friend's Warp key: the same as a typed !warp
+    if cmd == "oxwarp" and not go then                      -- the host's news, for the other OX players
         if isLocal or OX.IsHost() then return end
         if w == "on" then
             local world = OX.Addr(OX.GetGameState())        -- it comes again when somebody joins: your own countdown goes on then
+            local news = W.world ~= world or W.wait ~= (tonumber(n) or W.WAIT)      -- the host repeats this line: say it once
             W.wait = tonumber(n) or W.WAIT
+            W.quiet = rest:find(" go", 1, true) ~= nil      -- this host understands the hidden line
             W.mineAt = W.world == world and W.mineAt and math.min(W.mineAt, os.clock() + W.wait) or nil
-            W.world = world; W.Warm(); W.ReadKey(true); BRX.Screen("WARP EVERY " .. W.wait .. " SECONDS - YOUR KEY IS " .. W.KeyWord(), 4)
+            W.world = world; W.Warm(); W.ReadKey(true); if news then BRX.Screen("WARP EVERY " .. W.wait .. " SECONDS - YOUR KEY IS " .. W.KeyWord(), 4) end
         elseif w == "off" then
             if W.world then BRX.Screen("THE HOST TURNED WARP OFF", 3) end
             W.world = nil
@@ -6245,19 +6366,61 @@ function BRX.WP.Command(cmd, rest, sender, isLocal)
         if isLocal and OX.IsHost() then W.Set(w ~= "off", tonumber(n)) elseif isLocal then Say("Only the host can switch warp on or off.") end
         return
     end
-    if not W.Live() then if isLocal then BRX.Screen(OX.IsHost() and "TYPE !WARP ON FIRST" or "WARP IS OFF IN THIS MATCH", 2) end return end
+    if not W.Live() then if isLocal and not go then BRX.Screen(OX.IsHost() and "TYPE !WARP ON FIRST" or "WARP IS OFF IN THIS MATCH", 2) end return end
     local ps = nil
     if isLocal then ps = OX.LocalPS() else for _, p in ipairs(OX.PlayerStates(OX.GetGameState())) do if OX.PSName(p) == sender then ps = p break end end end
     if not OX.Valid(ps) then return end
     if OX.IsHost() then W.Use(ps) else W.Watch(ps) end
 end
+-- 2026-12-29 (owner: "it keeps showing !warp whenever I warp ... hide that unless we actually type it"): the mods talk over the chat
+-- in lines that begin with "!ox". They are taken out of the chat LIST on this screen; the chat's own data stays, so every mod still
+-- reads them. Players without OX have the game's plain chat and still see them.
+BRX.Hush = { gap = 30 }
+function BRX.Hush.List()                                    -- the list on the screen; looked for at most every 30 s (it walks over every object)
+    local H = BRX.Hush
+    local known = BRX.chatGS == OX.Addr(OX.GetGameState()) and OX.Valid(BRX.chatBox)
+    if not known or (H.want and os.clock() - H.want > 2) then      -- an OX line came 2 s ago and wasn't in this list: the wrong box
+        if not H.want or os.clock() < (H.at or 0) then if not known then return nil end
+        else
+            H.want, H.at = nil, os.clock() + H.gap
+            BRX.chatBox = nil
+        end
+    end
+    local box = BRX.ChatBox()
+    local l = box and OX.Prop(box, "ChatEntriesList") or nil
+    return OX.Valid(l) and l or nil
+end
+function BRX.Hush.Tick()                                    -- 20 times a second: normally two cheap calls
+    local H = BRX.Hush
+    local l = H.List()
+    if not l then return end
+    local n = tonumber(OX.Call(l, "GetNumItems")) or 0
+    local last = n > 0 and OX.Call(l, "GetItemAt", n - 1) or nil
+    local key = n .. "|" .. OX.Addr(l) .. "|" .. OX.Addr(last) .. "|" .. (last and OX.Str(OX.Prop(last, "Message")) or "")
+    if key == H.key then return end
+    local out = {}
+    for i = 0, n - 1 do
+        local e = OX.Call(l, "GetItemAt", i)
+        if OX.Valid(e) and OX.Trim(OX.Str(OX.Prop(e, "Message"))):find("^!ox%a") then out[#out + 1] = e end
+    end
+    for _, e in ipairs(out) do l:RemoveItem(e) end
+    if #out > 0 then H.want = nil end
+    if #out > 0 and not H.said then H.said = true; Log("chat: OX's own lines are hidden on this screen (" .. #out .. " now)") end
+    H.key = #out == 0 and key or nil                        -- looked at once more after a removal
+end
 function BRX.WP.Press()
     local W = BRX.WP
-    if not W.Live() or BRX.Typing() then return end
+    local stop = not W.Live() and "this game doesn't know that Warp is on" or BRX.Typing() and "a text box or menu is open" or nil
+    if stop then
+        if OX.InMatch() and (W.stop ~= stop or os.clock() - (W.stopAt or -99) > 10) then W.stop, W.stopAt = stop, os.clock(); Log("warp key: pressed, stopped: " .. stop) end
+        return
+    end
     if OX.IsHost() then W.Use(OX.LocalPS()) return end
     local left = (W.mineAt or 0) - os.clock()
     if left > 0 then BRX.Screen("WARP READY IN " .. math.ceil(left), 1.5) return end
-    if W.At(OX.LocalPS()) then BRMap.oxHost = true; BRX.Ask("!warp") end
+    if not W.At(OX.LocalPS()) then Log("warp key: pressed, stopped: no living character") return end
+    BRMap.oxHost = true
+    BRX.Ask(W.quiet and "!oxwarp go" or "!warp")     -- a host before 0.3.32 only knows !warp
 end
 -- !kick all | blue | red | orange ... (2026-12-29, owner: "all the team colors"). The host's own team is always blue on the host's screen.
 -- With one other team that one is red; with more, each has the colour of its number (the game's DefaultGF1047.ini, TeamData).
@@ -6330,6 +6493,8 @@ local function OnCommand(text, sender, isLocal)
     local cmd, rest = text:match("^!(%a+)%s*(.*)$")
     if not cmd then return end
     cmd = OX.Lower(cmd)
+    if isLocal then BRX.Heard(text) end
+    if cmd:find("^ox") then BRX.Hush.want = BRX.Hush.want or os.clock() end
     if cmd == "resume" or cmd == "continue" then cmd = "unpause" end
     if cmd == "oxparty" then
         local p = rest:match("^line (.+)$")
@@ -7397,6 +7562,12 @@ OX.GameLoop(250, function()
     if not BRX.PLine and not (H and H.on) then return end
     local ok, err = BRX.Part("party line", BRX.PartyLine)
     if not ok then BRX.PHud = BRX.PHud or {}; BRX.PHud.err = true; Log("party: line ERROR: " .. tostring(err)) end
+end)
+OX.GameLoop(50, function()                                 -- hide OX's own chat lines on this screen
+    local H = BRX.Hush
+    if H.err or not OX.InMatch(OX.GetGameState()) then return end
+    local ok, err = BRX.Part("chat lines", H.Tick)
+    if not ok then H.err = true; Log("chat lines ERROR: " .. tostring(err)) end
 end)
 OX.GameLoop(250, function()                                -- the Warp line: also runs once more after "off", to hide it
     local W = BRX.WP

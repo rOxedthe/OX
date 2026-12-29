@@ -1,5 +1,18 @@
 [
   {
+    "version": "0.3.32",
+    "date": "2026-12-29",
+    "title": "Warp key fixes",
+    "items": [
+      "Warp key: the press is now sent in more ways when you play in a friend's match. If it still fails, send your log: it now shows exactly where it stopped.",
+      "Joining late: the host repeats that Warp is on, so your key works even if you were still loading.",
+      "Pressing your Warp key no longer fills your chat with !warp. A typed !warp still shows.",
+      "The Warp line stays hidden over menus and over the READY sign.",
+      "Your Warp key is now at the top of Settings.",
+      "Commands page: added !resume and !warp on 5."
+    ]
+  },
+  {
     "version": "0.3.31",
     "date": "2026-12-29",
     "title": "Warp works right away for everyone, and !kill all",

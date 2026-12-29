@@ -262,8 +262,6 @@
         <label class="switch"><input type="checkbox" class="br-set" data-br="items" checked><span></span></label>
       </div>
     </div>
-    <div class="page-head" style="margin-top:28px"><h1>Your Warp key</h1><div class="row-actions"><button class="btn" id="warpKeyReset">Reset</button><button class="btn primary" id="warpKey">J</button></div></div>
-    <div class="muted small">Warp jumps you to a random spot when the host turned it on. Click the button, then press a key or a mouse button you don't use in Splitgate. Only for you, saved on this PC, and it works in every match, also when somebody else hosts.</div>
     <div class="page-head" style="margin-top:28px"><h1>Your Big Shield key</h1><div class="row-actions"><button class="btn" id="bigKeyReset">Reset</button><button class="btn primary" id="bigKey">Not changed</button></div></div>
     <div class="muted small">Click the button, then press a key or a mouse button. This is only for you and is saved on this PC. Not changed means the key from the item list below (5 when you join someone else's match).</div>
     <div class="page-head" style="margin-top:28px"><h1>Items</h1><div class="row-actions"><button class="btn" id="addItem">Add item</button><button class="btn primary" id="saveItems">Save items</button></div></div>
@@ -367,6 +365,10 @@ end</pre></li>
   <section class="page" id="page-settings">
     <div class="page-head"><h1>Settings</h1></div>
     <div class="panel settings">
+      <div class="row">
+        <div><div class="label">Your Warp key</div><div class="muted small">Jumps you to a random spot when the host turned Warp on. Click the key, then press a key or mouse button you don't use in Splitgate.</div></div>
+        <div class="row-actions"><button class="btn primary" id="warpKey" style="min-width:90px">J</button><button class="btn ghost" id="warpKeyReset">Reset</button></div>
+      </div>
       <div class="row">
         <div><div class="label">Game folder</div><div class="muted small mono" id="gameDir">-</div></div>
         <div class="row-actions"><button class="btn" id="browseGame">Change</button><button class="btn ghost" id="openGame">Open</button></div>
