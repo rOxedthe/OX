@@ -1,5 +1,19 @@
 [
   {
+    "version": "0.3.31",
+    "date": "2026-12-29",
+    "title": "Warp works right away for everyone, and !kill all",
+    "items": [
+      "Warp and Switcheroo: friends were pulled back by their own game and jumped up to 2 seconds late. Now their game is told on the first try. This works as soon as the host has the update.",
+      "Warp: a line on your screen shows WARP READY with your key, or how many seconds are left.",
+      "Warp: the explosion could not be seen. It is a real one now, and you also see it where you land.",
+      "Warp key: the launcher no longer lets you pick a key that OX Factions uses (B, Z, H, Q, G, T, Y, U), because one press would do both.",
+      "Hosts: !kill all kills everybody except you, !kill red or !kill blue (and the other colours) one team. No ranked points in that match.",
+      "Hosts: !resume and !continue do the same as !unpause.",
+      "OX is in beta testing. Press Send log right after something goes wrong, then we can see why."
+    ]
+  },
+  {
     "version": "0.3.30",
     "date": "2026-12-29",
     "title": "Pick your own Warp key",

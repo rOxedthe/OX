@@ -45,6 +45,8 @@ const COMMANDS = [
     ["!timeleft", "How long the match still runs.", "host"],
     ["!rtv", "Votes to end the match. 60% of the players are needed.", "all"],
     ["!kill", "Kills your own character when you're stuck. Host: !kill name", "all"],
+    ["!kill all", "Kills everybody except you, bots too. No ranked points in that match.", "host"],
+    ["!kill red", "Kills one team: blue (your own), red, orange, pink, purple, violet, yellow, brown or teal.", "host"],
     ["!help", "The list in chat. For example !help addzone explains one command.", "all"],
   ]],
   ["Players and bots", "Part of a name is enough.", [

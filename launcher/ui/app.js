@@ -271,8 +271,10 @@ async function setWarpKey(k) {                             // true = saved
   catch (e) { warpKey = old; renderBigKey(); return false; }
 }
 // What another OX feature of this player uses already, or ""
+const FACTION_KEYS = { B: "slam", Z: "rush", H: "hack", Q: "wall", G: "frag", T: "smoke", Y: "heal", U: "stim" };      // OXFactions/abilities.txt
 function keyTaken(k) {
   if (pickingKey === "warp" && k === bigKey) return "your Big Shield";
+  if (pickingKey === "warp" && FACTION_KEYS[k]) return "the OX Factions " + FACTION_KEYS[k] + " ability";
   if (pickingKey === "big" && k === (warpKey || "J")) return "your Warp";
   if (k === ($("#tpSideKey").value.trim().toUpperCase() || "N")) return "the third-person camera";
   return "";
