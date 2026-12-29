@@ -1,5 +1,24 @@
 [
   {
+    "version": "0.3.29",
+    "date": "2026-12-29",
+    "title": "Warp, party modes on your screen, and the same rank for everyone",
+    "items": [
+      "OX is in beta testing: expect bugs and crashes, and press Send log when something breaks. Most of what is new here passed our own checks but has not been tried in a real match yet.",
+      "Warp: the host types !warp on, then everybody can jump to a random safe spot with J (or !warp in chat without OX). Works in every mode. !warp on 10 = every 10 seconds. No ranked points in these matches.",
+      "Party modes: every mode now shows what is happening on your screen (who has the bomb, the bounty, the Juggernaut), with a colour flash. Before, only the chat said it.",
+      "Party modes: vampire and Juggernaut did not heal. The host now fills your health directly, which also removes a short freeze at every heal.",
+      "Switcheroo: everybody trades places at the same moment, also with an odd number of players or somebody in a portal, and you see whose place you took.",
+      "Party modes: set the time with !mode switch 10s, or !mode 10s while it runs. Also for potato and roulette.",
+      "Zone: every player with OX sees a line with how far the wall is and a countdown to the next closing. The wall is easier to see.",
+      "Hosts: !kick all, !kick blue, !kick red (and the other team colours) remove whole teams after you type it twice. !r bots removes all bots.",
+      "Launcher: a new Commands page lists every chat command. Search, and click one to copy it.",
+      "Ranks: your RP was different on every PC, because each game only counted the matches it was in. Your game now takes RP from the OX leaderboard, so the game and the website show the same rank. Keep the OX Launcher open while you play. Your old numbers are kept in a file.",
+      "Ranks: only matches from hosts with a host key count on the leaderboard. After a match with another host, your RP goes back to the leaderboard's number. Hosts: paste your key in Settings > Host key.",
+      "Known problems: hosting on Split Worlds still runs at a low frame rate, there can be short hitches during a match, and in modes with three or more teams a colour in !kick may be a different one than you see (it shows the names first)."
+    ]
+  },
+  {
     "version": "0.3.28",
     "date": "2026-12-29",
     "title": "Zone wall fixes",

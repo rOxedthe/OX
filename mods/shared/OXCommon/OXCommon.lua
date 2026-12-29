@@ -725,7 +725,22 @@ local function DirectChatPoller(handler)
         if msg:sub(1, 1) == "/" then msg = "!" .. msg:sub(2) end
         if msg:find("The zone will close on this map", 1, true) then msg = "!oxzone ring" end      -- the host's wall is up
         -- 2026-12-25 !addzone: the start line, or any later circle line for somebody who joined in the middle
+        -- 2026-12-29: the circle lines carry the time, so every OX player's own zone line can count down
+        do
+            local i, n, how, m, s = msg:match("^%[?O?X?%]?%s*Circle (%d+) of (%d+) (%a+) closing %D-(%d+):(%d%d)")
+            if i and (how == "starts" or how == "is") then msg = string.format("!oxzone %s %s %s %d", how == "is" and "close" or "wait", i, n, tonumber(m) * 60 + tonumber(s)) end
+        end
+        if msg:find("^%[?O?X?%]?%s*Last circle %- it stays") then msg = "!oxzone last" end
         if msg:find("A closing zone is on this map", 1, true) or msg:find("^%[OX%] Circle %d of %d ") then msg = "!oxzone ring" end
+        do  -- 2026-12-29: party mode news also goes on every OX player's screen (HostTools BRX.PartyRead)
+            local p = msg:match("^%[OX%] (.+)$")
+            if p then
+                for _, f in ipairs({ "^.+ is the JUGGERNAUT %-", "^.+ has the BOMB! %d+ seconds", "^BOOM! ", "^.+ is worth %d+ points %-", "^.+ collected the bounty on .+: %+%d+$",
+                    "^The bounty on .+ is gone$", "^ROULETTE: ", "^SWITCHEROO in 5 seconds", "^[A-Z ]+ is ON[%.,]", "^[A-Z ]+ is off%.", "^[A-Z ]+ is over[:%.]", "^.+ wins [A-Z ]+ with %d+ points!" }) do
+                    if p:find(f) then msg = "!oxparty line " .. p break end
+                end
+            end
+        end
         do  -- 2026-12-20: the host's Big Shield card as a chat line (HostTools BRX.Share): "[OX] <name> carries N Big Shield ... #<y>"
             local who, y = msg:match("^(.-) carries %d+ Big Shield.-#(%d+)$")
             if who and y then msg = "!oxbig " .. y .. " " .. who end

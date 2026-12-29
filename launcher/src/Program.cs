@@ -42,7 +42,7 @@ namespace OXLauncher
 
     public partial class MainForm : Form
     {
-        public const string Version = "0.3.28";
+        public const string Version = "0.3.29";
         const string GameExe = "PortalWars2-Win64-Shipping";
         const string SteamAppId = "2918300";
 
@@ -71,6 +71,7 @@ namespace OXLauncher
             web.DefaultBackgroundColor = BackColor;
             Controls.Add(web);
             LoadSettings();
+            RankStart();                                      // shared ranks: one RP for everyone (SharedRank.cs)
             PresenceStart();                                  // Discord status while the game runs (DiscordPresence.cs)
             Load += async (s, e) => await InitWeb();
             poll.Tick += (s, e) =>
@@ -278,6 +279,7 @@ namespace OXLauncher
                 case "writeMod": WriteModFile(Str(a, "path"), Str(a, "text")); return null;
                 case "item.image.get": return ItemImageGet(Str(a, "file"));
                 case "item.image.set": ItemImageSet(Str(a, "file"), Str(a, "data")); return null;
+                case "host.key": HostKeySet(id, Str(a, "key")); return new NoReply();
                 case "log.send": SendLog(id, Str(a, "note")); return new NoReply();
                 case "tourney.state": return TourneyState();
                 case "tourney.check": TourneyCheck(id, Str(a, "code")); return new NoReply();

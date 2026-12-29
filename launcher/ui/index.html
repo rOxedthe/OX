@@ -32,6 +32,8 @@
     <svg viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg><span>Custom</span></button>
   <button class="nav" data-page="tourney" title="Tournament">
     <svg viewBox="0 0 24 24"><path d="M7 4h10v5a5 5 0 01-10 0zM7 6H4v1a3 3 0 003 3M17 6h3v1a3 3 0 01-3 3M12 14v4M8.500 20h7"/></svg><span>Tourney</span></button>
+  <button class="nav" data-page="commands" title="Commands">
+    <svg viewBox="0 0 24 24"><path d="M4 5h16v11H10l-4 4v-4H4zM8 9h8M8 12h5"/></svg><span>Commands</span></button>
   <div class="grow"></div>
   <button class="nav" data-page="settings" title="Settings">
     <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/></svg><span>Settings</span></button>
@@ -349,6 +351,17 @@ end</pre></li>
     </div>
   </section>
 
+  <!-- COMMANDS: commands.js -->
+  <section class="page" id="page-commands">
+    <div class="page-head">
+      <h1>Commands</h1>
+      <div class="seg" id="cmdSeg"><button class="on" data-who="">All</button><button data-who="everyone">For everyone</button><button data-who="host">Host</button></div>
+    </div>
+    <p class="muted">Type these in the game's chat. Click one to copy it.</p>
+    <input type="text" id="cmdSearch" placeholder="Search, for example zone or bot" spellcheck="false">
+    <div id="cmdList"></div>
+  </section>
+
   <section class="page" id="page-settings">
     <div class="page-head"><h1>Settings</h1></div>
     <div class="panel settings">
@@ -371,6 +384,10 @@ end</pre></li>
       <div class="row">
         <div><div class="label">Discord webhook</div><div class="muted small">OXDiscord posts match results here. Leave empty to turn off.</div></div>
         <div class="row-actions"><input type="password" id="webhook" placeholder="https://discord.com/api/webhooks/..." spellcheck="false"><button class="btn" id="saveWebhook">Save</button></div>
+      </div>
+      <div class="row">
+        <div><div class="label">Host key</div><div class="muted small" id="hostKeyNote">Only for hosts the OX team gave a key. Results of matches you host then count on the shared leaderboard.</div></div>
+        <div class="row-actions"><input type="password" id="hostKey" placeholder="oxh_..." spellcheck="false" aria-label="Host key"><button class="btn" id="saveHostKey">Save</button></div>
       </div>
       <div class="row">
         <div><div class="label">Keep OX mods updated</div><div class="muted small">When the launcher updates, install the new OX mods automatically (only while the game is closed).</div></div>
@@ -440,6 +457,7 @@ end</pre></li>
 <script src="boot.js"></script>
 <script src="app.js"></script>
 <script src="tourney.js"></script>
+<script src="commands.js"></script>
 <script src="music.js"></script>
 </body>
 </html>

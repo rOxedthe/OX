@@ -774,6 +774,87 @@ local function WithLadder(ladder, fn, ...)
 end
 
 --------------------------------------------------------------------------------
+-- ONE RP FOR EVERYONE (2026-12-29: players' ranks differed on every PC, each PC only counted the matches it was in).
+-- The site (ox-brain) is the truth. The launcher writes its boards to shared-<ladder>.txt next to this mod, or on a PC with
+-- OXBrain its helper writes them there. Format: "# at <unix time>", then pos | name | rp | ... Taken over outside matches only,
+-- and only a copy that is newer than the last match, so a fresh result isn't undone by an old copy.
+--------------------------------------------------------------------------------
+MRShared = { at = 0, last = 0, seen = {}, wait = 45 }
+function MRShared.Read(ladder)                             -- newest copy: rows, unix time, season
+    local best, when, season = nil, 0, nil
+    for _, path in ipairs({ MOD_DIR .. "shared-" .. ladder .. ".txt",
+        (MOD_DIR:gsub("MatchReporter\\?$", "")) .. "OXBrain\\leaderboard" .. (ladder == "br" and "" or "-" .. ladder) .. ".txt" }) do
+        local f = io.open(path, "r")
+        if f then
+            local rows, at, sn = {}, 0, nil
+            for line in f:lines() do
+                local t, q = line:match("^# at (%d+)%s*s?e?a?s?o?n?%s*(%d*)")
+                if t then at, sn = tonumber(t) or 0, tonumber(q)
+                elseif line:sub(1, 1) ~= "#" then
+                    local name, rp = line:match("^%s*%d+%s*|%s*(.-)%s*|%s*(%d+)%s*|")
+                    if name and name ~= "" then rows[#rows + 1] = { name = name, rp = tonumber(rp) } end
+                end
+            end
+            f:close()
+            if at > when and (#rows > 0 or sn) then best, when, season = rows, at, sn end      -- an empty board is real when it names its season
+        end
+    end
+    return best, when, season
+end
+function MRShared.Season(ladder, season)                  -- the site started a new season (ranks reset): true once per PC
+    local path = MOD_DIR .. "shared-season-" .. ladder .. ".txt"
+    local f, old = io.open(path, "r"), nil
+    if f then old = tonumber(f:read("*l") or ""); f:close() end
+    if not season or old == season then return false end
+    f = io.open(path, "w")
+    if f then f:write(tostring(season)); f:close() end
+    return f ~= nil and (old ~= nil or season > 1)         -- season 1 = the numbers from before; updating after a reset starts fresh too
+end
+function MRShared.Apply(rows)                              -- into the board that is loaded now; returns how many changed
+    local n = 0
+    for _, x in ipairs(rows) do
+        local k = RKey(x)
+        local r = Ratings[k]
+        if not r then
+            r = { key = k, name = x.name, rating = START_RATING, matches = 0, wins = 0, losses = 0, draws = 0, kills = 0,
+                  deaths = 0, peak = START_RATING, streak = 0, best_streak = 0, top3 = 0 }
+            Ratings[k] = r
+            n = n + 1
+        elseif math.floor(r.rating + 0.5) ~= x.rp then n = n + 1 end
+        r.rating, r.peak = x.rp, math.max(r.peak or 0, x.rp)
+    end
+    return n
+end
+function MRShared.Tick()
+    if TEST or os.clock() < MRShared.at then return end
+    MRShared.at = os.clock() + 10
+    for _, ladder in ipairs({ "br", "team", "ffa" }) do
+        local rows, when, season = MRShared.Read(ladder)
+        if rows and when ~= MRShared.seen[ladder] and when >= MRShared.last + (MRShared.last > 0 and MRShared.wait or 0) then
+            MRShared.seen[ladder] = when
+            WithLadder(ladder, function()
+                local keep = RATINGS_PATH:gsub("%.txt$", "") .. "-before-shared.txt"      -- this PC's own numbers, saved once
+                local old, f = io.open(keep, "r"), nil
+                if old then old:close() else
+                    f = io.open(RATINGS_PATH, "r")
+                    if f then local t = f:read("*a"); f:close(); local w = io.open(keep, "w"); if w then w:write(t); w:close() end end
+                end
+                local fresh = MRShared.Season(ladder, season)
+                if fresh then                              -- keep the old board in a file, start from the site's
+                    local a, t = io.open(RATINGS_PATH, "r"), nil
+                    if a then t = a:read("*a"); a:close() end
+                    a = t and io.open((RATINGS_PATH:gsub("%.txt$", "")) .. "-before-season-" .. season .. ".txt", "w")
+                    if a then a:write(t); a:close() end
+                    if a or not t then Ratings = {}; Log("shared ranks: " .. ladder .. ": new season " .. season .. ", everyone starts again") end
+                end
+                local n = MRShared.Apply(rows)
+                if n > 0 or fresh then SaveRatings(); Log(string.format("shared ranks: %s: %d of %d players updated from the site", ladder, n, #rows)) end
+            end)
+        end
+    end
+end
+
+--------------------------------------------------------------------------------
 -- LIVE RP (2026-11-29): during a BR, project what this player would get if the match
 -- ended now, and write it to live.txt for the in-match HUD (LeaderboardUI draws it).
 --   live|<rp>|<pos>|<delta>|<hplace>|<n>|<kills>|<placeRP>|<killRP>|<entry>|<alive 0/1>|<rated 0/1>
@@ -1000,8 +1081,9 @@ local function FinishBody(reason)
     -- 2026-12-10: the match host also hands BR results to OXBrain, whose helper sends them to the shared
     -- leaderboard (the brain re-checks and computes RP itself; only PCs with a host key are accepted).
     if s.host and ladder and not unfinished then
-        local ob = io.open((MOD_DIR:gsub("MatchReporter\\?$", "")) .. "OXBrain\\outbox\\" ..
-            os.date("%Y%m%d_%H%M%S", ended) .. "_" .. safeMap .. ".json", "w")
+        local fn = "outbox\\" .. os.date("%Y%m%d_%H%M%S", ended) .. "_" .. safeMap .. ".json"
+        local ob = io.open((MOD_DIR:gsub("MatchReporter\\?$", "")) .. "OXBrain\\" .. fn, "w")
+            or io.open(MOD_DIR .. fn, "w")                 -- 2026-12-29: the launcher sends these; it makes the folder on a PC with a host key
         if ob then ob:write(OX.Json(rec)); ob:close(); Log("Match queued for the OX brain") end
     end
 
@@ -1116,7 +1198,7 @@ local function FinishBody(reason)
     end
 end
 
-local function Finish(reason) pcall(MRFeed.End) return WithLadder(M and LadderOf(M.snapshot), FinishBody, reason) end
+local function Finish(reason) pcall(MRFeed.End); MRShared.last = os.time() return WithLadder(M and LadderOf(M.snapshot), FinishBody, reason) end
 
 -- OX Pass level + perks (latest title / badge) for the welcome line.
 local function PassPerks(name)
@@ -1214,6 +1296,8 @@ local function Tick()
             Finish("left_match"); M = nil
             OX_MenuRefreshAt = os.clock() + 8
         end
+        local ok, err = pcall(MRShared.Tick)
+        if not ok and not MRShared.err then MRShared.err = true; Log("shared ranks ERROR: " .. tostring(err)) end
         return
     end
     if not M or M.gs_addr ~= OX.Addr(gs) then

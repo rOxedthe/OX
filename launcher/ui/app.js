@@ -742,6 +742,16 @@ $("#showNotes").addEventListener("click", async () => {
 $("#autoOx").addEventListener("change", (e) => call("setSetting", { key: "autoUpdateOx", value: e.target.checked }));
 $("#discordStatus").addEventListener("change", (e) => call("setSetting", { key: "discordStatus", value: e.target.checked }));
 
+const hostKeyNote = (on) => { $("#hostKeyNote").textContent = on
+  ? "On: results of matches you host count on the shared leaderboard. Save an empty box to turn it off."
+  : "Only for hosts the OX team gave a key. Results of matches you host then count on the shared leaderboard."; };
+$("#saveHostKey").addEventListener("click", async () => {
+  const b = $("#saveHostKey"); b.disabled = true;
+  try { const r = await call("host.key", { key: $("#hostKey").value }); $("#hostKey").value = ""; hostKeyNote(r.on); toast(r.on ? "Host key saved" : "Host key removed"); }
+  catch (e) { /* call() has shown the reason */ }
+  finally { b.disabled = false; }
+});
+
 async function startup() {
   await refresh();
   loadPacks().then(() => { if (data.state && data.state.gameFound) loadCatalog(); });
@@ -749,6 +759,7 @@ async function startup() {
   if (!s) return;
   $("#autoOx").checked = !(s.settings && s.settings.autoUpdateOx === false);
   $("#discordStatus").checked = !(s.settings && s.settings.discordStatus === false);
+  hostKeyNote(!!(s.settings && s.settings.hostKey));
   // What's new: once per version, after an update (or on first run)
   if (vcmp(s.version, s.lastSeenVersion) > 0) {
     const notes = ((await host.call("update.notes").catch(() => null)) || [])
