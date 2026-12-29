@@ -3829,13 +3829,17 @@ BRX.CHATBOX = "/Game/UI/Chat/WBP_TextChat.WBP_TextChat_C"
 -- The match's chat box sits INSIDE another screen (WBP_S_InGameTextChat.TextChatWidget), so IsInViewport is false for it: kept per match.
 function BRX.ChatBoxes()                                    -- every one, the likeliest first; walks over every object
     local list, seen = {}, {}
-    local function add(w, plus)
+    local function add(w)
         if not OX.Valid(w) or OX.IsCDO(w) or seen[OX.Addr(w)] or (BRX.ownBox and OX.Addr(w) == OX.Addr(BRX.ownBox)) then return end
         seen[OX.Addr(w)] = true
-        list[#list + 1] = { w = w, n = plus + (OX.Call(w, "IsVisible") == true and 2 or 0) + (OX.Call(w, "GetParent") and 1 or 0) }
+        local kinds = 0
+        pcall(function() kinds = w.ActiveChatTypes:GetArrayNum() end)
+        if not OX.Valid(OX.Prop(w, "CachedLocalPlayerSubsystem")) or kinds < 1 then return end      -- a chat that isn't in use: takes a line, sends nothing
+        list[#list + 1] = { w = w, n = kinds * 4 + (OX.Call(w, "IsVisible") == true and 2 or 0) }
     end
-    for _, sc in ipairs(OX.FindAll({ "WBP_S_InGameTextChat_C" })) do add(OX.Prop(sc, "TextChatWidget"), 4) end
-    for _, w in ipairs(OX.FindAll({ "WBP_TextChat_C" })) do add(w, 0) end
+    -- 2026-12-29 (the chat report of a friend's PC): no WBP_TextChat_C there at all, but the line you type in (WBP_TextChatInput_C, the same
+    -- kind of widget) was visible, with a player and 2 channels. One search by the class they share finds both.
+    for _, w in ipairs(OX.FindAll({ "PortalWarsUITextChatWidget", "WBP_TextChatInput_C", "WBP_TextChat_C" })) do add(w) end
     table.sort(list, function(x, y) return x.n > y.n end)
     local out = {}
     for k, e in ipairs(list) do out[k] = e.w end
@@ -3916,10 +3920,19 @@ function BRX.OwnBox()
     return BRX.ownBox
 end
 function BRX.Heard(text) if BRX.asked and text == BRX.asked.text then BRX.asked = nil end end      -- our own line came back: everybody has it
-function BRX.Ask(text)                                     -- in somebody else's match the host does the work: ask with a chat command
-    if os.clock() - (BRX.askAt or -9) < 1 then return end
+-- 2026-12-29 (a friend's log on 0.3.31: 16 presses "sent", none arrived): a chat box can take a line and send nothing. A line that doesn't
+-- come back within 1.2 s marks that box as deaf for this match; the Warp line is then sent again through the next box (a second one can't
+-- do harm: the host's cooldown stops it). Other requests, like buying, are never repeated by themselves.
+function BRX.Deaf(box, set)
+    local gs = OX.Addr(OX.GetGameState())
+    if not BRX.deaf or BRX.deaf.gs ~= gs then BRX.deaf = { gs = gs } end
+    if set then BRX.deaf[OX.Addr(box)] = true end
+    return BRX.deaf[OX.Addr(box)] == true
+end
+function BRX.Ask(text, again)                                     -- in somebody else's match the host does the work: ask with a chat command
+    if not again and os.clock() - (BRX.askAt or -9) < 1 then return end
     BRX.askAt = os.clock()
-    if not BRMap.card and not BRMap.oxHost then BRX.Screen("This host has no OX items", 2) return end
+    if not BRMap.card and not BRMap.oxHost and not text:find("warp", 1, true) then BRX.Screen("This host has no OX items", 2) return end
     local was, used, why = BRX.Channel(), "", {}
     local function try(box)
         local ok, err = pcall(BRX.SendBy, box, text)
@@ -3929,26 +3942,28 @@ function BRX.Ask(text)                                     -- in somebody else's
         return ok
     end
     local best = BRX.ChatBox()
-    local ok = best ~= nil and try(best)
+    local ok = best ~= nil and not BRX.Deaf(best) and try(best)
     if not ok then                                         -- look again, and try every box there is
         BRX.chatBox = nil
         local list = BRX.ChatBoxes()
         why[#why + 1] = #list .. " box(es) in the game"
-        for _, w in ipairs(list) do if w ~= best and try(w) then ok, best = true, w; BRX.chatBox, BRX.chatGS = w, OX.Addr(OX.GetGameState()) break end end
+        for _, w in ipairs(list) do if w ~= best and not BRX.Deaf(w) and try(w) then ok, best = true, w; BRX.chatBox, BRX.chatGS = w, OX.Addr(OX.GetGameState()) break end end
     end
     if not ok then
         local own = BRX.OwnBox()
-        if own and try(own) then ok, best = true, own end
+        if own and not BRX.Deaf(own) and try(own) then ok, best = true, own end
     end
     Log("items: asked the host: " .. text .. (ok and "" or " - FAILED") .. ", channel " .. used .. " (was " .. was .. ")" .. (#why > 0 and " | " .. table.concat(why, " | ") or ""))
     local typed = text:gsub("^!oxwarp go$", "!warp")
     if not ok then BRX.Screen("Type " .. typed .. " in the chat", 2); BRX.ChatReport("the key could not send") return end
     local a = { text = text }
     BRX.asked = a
-    OX.Later(3000, function()
+    OX.Later(1200, function()
         if BRX.asked ~= a then return end
         BRX.asked = nil
+        BRX.Deaf(best, true)
         Log("items: " .. text .. " never came back" .. (best == BRX.ownBox and " (own chat box)" or ""))
+        if text == "!oxwarp go" and (again or 0) < 3 then BRX.Ask(text, (again or 0) + 1) return end
         BRX.Screen("THE HOST DIDN'T HEAR YOU - TYPE " .. typed, 3)
         BRX.ChatReport("sent, but it never came back")
     end)
@@ -6376,19 +6391,30 @@ end
 -- in lines that begin with "!ox". They are taken out of the chat LIST on this screen; the chat's own data stays, so every mod still
 -- reads them. Players without OX have the game's plain chat and still see them.
 BRX.Hush = { gap = 30 }
-function BRX.Hush.List()                                    -- the list on the screen; looked for at most every 30 s (it walks over every object)
-    local H = BRX.Hush
-    local known = BRX.chatGS == OX.Addr(OX.GetGameState()) and OX.Valid(BRX.chatBox)
-    if not known or (H.want and os.clock() - H.want > 2) then      -- an OX line came 2 s ago and wasn't in this list: the wrong box
-        if not H.want or os.clock() < (H.at or 0) then if not known then return nil end
-        else
-            H.want, H.at = nil, os.clock() + H.gap
-            BRX.chatBox = nil
-        end
+-- 0.3.32 live: never found, the chat screen isn't WBP_TextChat_C in this game version. So: any list on the screen that holds chat lines.
+function BRX.Hush.Find()                                    -- the chat list with the most lines; walks over every object
+    local best, most, all = nil, 0, 0
+    for _, l in ipairs(OX.FindAll({ "ListView" })) do
+        all = all + 1
+        local n = tonumber(OX.Call(l, "GetNumItems")) or 0
+        local e = n > most and OX.Call(l, "GetItemAt", 0) or nil
+        if OX.Valid(e) and OX.ClassName(e):find("TextChatEntry", 1, true) then best, most = l, n end
     end
-    local box = BRX.ChatBox()
-    local l = box and OX.Prop(box, "ChatEntriesList") or nil
-    return OX.Valid(l) and l or nil
+    return best, most, all
+end
+function BRX.Hush.List()                                    -- looked for at most every 30 s
+    local H, gs = BRX.Hush, OX.Addr(OX.GetGameState())
+    local known = H.gs == gs and OX.Valid(H.list)
+    local wrong = H.want and os.clock() - H.want > 2         -- an OX line came 2 s ago and wasn't in this list
+    if H.want and (not known or wrong) and os.clock() >= (H.at or 0) then
+        H.at = os.clock() + H.gap
+        local n, all
+        H.list, n, all = H.Find()
+        H.gs, H.want = gs, nil
+        if H.told ~= gs then H.told = gs; Log("chat: list on this screen " .. (H.list and "found, " .. n .. " lines" or "NOT found") .. " (" .. all .. " lists)") end
+        known = OX.Valid(H.list)
+    end
+    return known and H.list or nil
 end
 function BRX.Hush.Tick()                                    -- 20 times a second: normally two cheap calls
     local H = BRX.Hush
@@ -6419,7 +6445,7 @@ function BRX.WP.Press()
     local left = (W.mineAt or 0) - os.clock()
     if left > 0 then BRX.Screen("WARP READY IN " .. math.ceil(left), 1.5) return end
     if not W.At(OX.LocalPS()) then Log("warp key: pressed, stopped: no living character") return end
-    BRMap.oxHost = true
+    -- (not BRMap.oxHost = true: that started the search for a zone wall before there was a zone, live 2026-12-29 18:09)
     BRX.Ask(W.quiet and "!oxwarp go" or "!warp")     -- a host before 0.3.32 only knows !warp
 end
 -- !kick all | blue | red | orange ... (2026-12-29, owner: "all the team colors"). The host's own team is always blue on the host's screen.
@@ -6502,7 +6528,11 @@ local function OnCommand(text, sender, isLocal)
         return
     end
     if cmd == "oxzone" then
-        if not isLocal then BRMap.oxHost = true end
+        if not isLocal then
+            BRMap.oxHost = true
+            local G = BRMap.gz
+            if G and not G.ring and rest:find("^ring") then G.n, G.at = 0, os.clock() + 1 end      -- the wall is up now: all looks from the start
+        end
         local part, i, n, secs = rest:match("^(%a+)%s+(%d+)%s+(%d+)%s+(%d+)")
         if part == "wait" or part == "close" then BRX.ZTime = { world = BRMap.world, part = part, i = tonumber(i), n = tonumber(n), till = os.clock() + math.min(3600, tonumber(secs)) }
         elseif rest:find("^last") then BRX.ZTime = { world = BRMap.world, part = "done" } end

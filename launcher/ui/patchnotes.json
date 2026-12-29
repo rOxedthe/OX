@@ -1,5 +1,16 @@
 [
   {
+    "version": "0.3.33",
+    "date": "2026-12-29",
+    "title": "Warp key works for more players",
+    "items": [
+      "Warp key: on some PCs the game keeps its chat in a different place, so the key press never reached the host. OX now finds it there.",
+      "If a press doesn't reach the host, OX tries another way by itself.",
+      "Added zones: pressing your Warp key before the zone started could make its wall show up late on your screen. Fixed.",
+      "OX's own chat lines (like !oxwarp) are now looked for in a different way, because hiding them didn't work in 0.3.32."
+    ]
+  },
+  {
     "version": "0.3.32",
     "date": "2026-12-29",
     "title": "Warp key fixes",
