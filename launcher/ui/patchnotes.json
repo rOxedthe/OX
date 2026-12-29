@@ -1,5 +1,19 @@
 [
   {
+    "version": "0.3.28",
+    "date": "2026-12-29",
+    "title": "Zone wall fixes",
+    "items": [
+      "OX is in beta testing: expect bugs and crashes, and press Send log when something breaks. The changes in this version passed our own checks but have not been tried in a real match yet.",
+      "Zone: parts of the wall disappeared when you got close to them. The wall is much taller now, which should keep it visible. The host needs this version.",
+      "Zone: when the host removed a zone and added a new one, other players could wait up to a minute to see it. It should now show up within a few seconds.",
+      "Zone: on big maps like Drought, players with OX could see loose blue panels next to the purple wall. The game now searches the whole map for them so it can hide them. If you still see them, press Send log.",
+      "Battle Royale: after one error, Big Shields stopped working for the rest of the match. Now they try again.",
+      "Hosts: if your zone does no damage, its damage is set to 0. Type !addzone damage 10 while the zone is up to change it.",
+      "Known problems: hosting on Split Worlds still runs at a low frame rate, and there can be short hitches during a match."
+    ]
+  },
+  {
     "version": "0.3.27",
     "date": "2026-12-28",
     "title": "Zone fixes for players without OX, and our Discord in chat",

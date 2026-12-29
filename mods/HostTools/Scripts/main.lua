@@ -636,9 +636,16 @@ local LootTick
 local BRX = { set = {}, world = nil }
 -- WHAT IS SLOW (2026-12-16): times a named part like pcall. Once a minute the log names the parts that took over 8 ms.
 BRX.parts = {}
+function BRX.Where(err)                                    -- the error plus the lines it came through (2026-12-28: an error out of a
+    local t = {}                                           -- UE4SS call names no line, "items ERROR" could not be found)
+    pcall(function()
+        for l in debug.traceback("", 2):gmatch("main%.lua:(%d+)") do if #t < 5 then t[#t + 1] = l end end
+    end)
+    return tostring(err) .. (#t > 0 and " (lines " .. table.concat(t, " < ") .. ")" or "")
+end
 function BRX.Part(name, fn, ...)
     local t0 = os.clock()
-    local ok, a, b = pcall(fn, ...)
+    local ok, a, b = xpcall(fn, BRX.Where, ...)
     local d, p = os.clock() - t0, BRX.parts[name]
     if not p then p = { n = 0, sum = 0, max = 0, over = 0 }; BRX.parts[name] = p end
     p.n, p.sum, p.max = p.n + 1, p.sum + d, math.max(p.max, d)
@@ -1644,8 +1651,10 @@ function BRX.FENCE.Up(gs, z)                               -- host: the centre p
     F.list = {}
     local qz, _, share = BRX.Aim(z.fx - z.cx, z.fy - z.cy, z.r0)
     z.unit, z.tall = F.unit, 1 + share                     -- the height scale carries the way to the last circle (see BRX.GuestRing)
-    z.down, z.high = 1500, math.max(5000, math.min(20000, z.r0))
-    if not z.custom then z.down, z.high = 3500, 20000 end  -- the big Onslaught maps have hills and valleys
+    -- 2026-12-28 ("we don't see the zone", 0.3.27): a LODActor's part is not drawn while its MIDDLE is closer than 50 m (LODDrawDistance
+    -- 5000, never sent to the others). A wall this high has its middle 80 m and more above the ground, so it is always drawn.
+    z.down, z.high = 1500, 20000
+    if not z.custom then z.down, z.high = 3500, 26000 end  -- the big Onslaught maps have hills and valleys
     local root, comp
     local ok, err = pcall(function()
         -- 2026-12-25 (owner as a guest: "I can't fly high, I hang there, it's like a wall, I couldn't shoot"): "no collision" is never sent,
@@ -1725,7 +1734,11 @@ function BRX.FENCE.View()                                  -- on this screen onl
     for i, a in ipairs(F.list or {}) do
         if OX.Valid(a) then pcall(function() a:SetActorEnableCollision(false) end) end      -- solid on a guest's PC until it is said here
         local c = i > 1 and OX.Valid(a) and OX.Prop(a, "StaticMeshComponent") or nil
-        if OX.Valid(c) then seen = seen + 1; pcall(function() c:SetHiddenInGame(not plain, false) end) end
+        if OX.Valid(c) then
+            seen = seen + 1
+            pcall(function() if (tonumber(c.MinDrawDistance) or 0) > 0 then c.MinDrawDistance = 0.0 end end)      -- before the line below, which passes it on
+            pcall(function() c:SetHiddenInGame(not plain, false) end)
+        end
     end
     for _, c in ipairs({ F.own or false, Look.inner or false }) do
         if c and OX.Valid(c) then pcall(function() c:SetHiddenInGame(plain, false) end) end
@@ -2467,15 +2480,24 @@ function BRX.FindWall(all, tail)
 end
 -- the flat pieces without the host's pointer: the newest 600 models of the level; true = all 20 are here
 function BRX.FENCE.Gather(root)
-    local F, list = BRX.FENCE, { root }
-    for _, cls in ipairs({ "LODActor", "StaticMeshActor" }) do          -- the second one: a host with 0.3.26 or older
+    local F, list, said = BRX.FENCE, { root }, {}
+    -- 2026-12-28 (owner on Drought: "the zone is like a rectangle split into 5", log "0 blue pieces"): only the last 600 of each kind were
+    -- looked at, but a big map has its own and the host's need not be last. All LODActors now, and as many StaticMeshActors as FindWall.
+    for _, k in ipairs({ { "LODActor", nil }, { "StaticMeshActor", 1500 } }) do          -- the second one: a host with 0.3.26 or older
         if #list <= F.n then
-            for _, a in ipairs(BRX.ActorsOf("/Script/Engine." .. cls, 600) or {}) do
-                if BRX.WallKind(a, false) == 4 then list[#list + 1] = a end
+            local got, total = BRX.ActorsOf("/Script/Engine." .. k[1], k[2])
+            local sent = 0
+            for _, a in ipairs(got or {}) do
+                if tonumber(OX.Prop(a, "Role")) ~= 0 then  -- cheap, and rules out the map's own
+                    sent = sent + 1
+                    if #list <= F.n and BRX.WallKind(a, false) == 4 then list[#list + 1] = a end
+                end
             end
+            said[#said + 1] = string.format("%s %s here, %d looked at, %d sent by the host", k[1], tostring(total or "failed"), #(got or {}), sent)
         end
     end
     F.list = list
+    if #list <= F.n and F.missSaid ~= #list then F.missSaid = #list; Log("zone: " .. (#list - 1) .. " of " .. F.n .. " wall pieces found: " .. table.concat(said, " | ")) end
     return F.View() >= F.n
 end
 -- for the log: do the pieces stand where the circle is? (2026-12-25, owner: "it's like on the default spot, I don't see it move")
@@ -2576,6 +2598,14 @@ function BRX.GuestRing(comp)
         x, y, z, r, tall, yaw = l.X, l.Y, l.Z, sc.X * (G.fence and BRX.FENCE.unit or RING_UNIT), sc.Z, G.ring:K2_GetActorRotation().Yaw
     end)
     if not x or not r then return end
+    -- 2026-12-28 (three players without the host's pointers: "we don't see the zone"): the host took the zone away and added a new one. The old wall was
+    -- destroyed but still "valid" here for up to a minute, at 0,0 with size 0, so nobody looked for the new one. Size 0 = gone.
+    if r <= 0 then
+        BRMap.gz, BRMap.wallFound = { n = 0, at = now + 1, idx = idx }, nil
+        BRMap.safe, BRMap.nextRing, BRMap.event, BRX.FENCE.list = nil, nil, nil, nil
+        Log("zone: the host took the wall away, looking for a new one")
+        return
+    end
     if not G.r0 and idx >= 1 then G.r0 = r / math.max(ZONE_STEPS[math.min(idx, #ZONE_STEPS)], 0.05) end
     BRMap.safe = { x = x, y = y, r = r, z = z }
     RingParams(x, y, z, r)
@@ -2593,8 +2623,9 @@ function BRX.GuestRing(comp)
             if G.fence and not G.fenceAll and last then      -- the pieces can arrive a moment later than the pointer
                 G.fenceAll = BRX.FENCE.Collect(last, G.ring)
                 if G.fenceAll then Log("zone: all " .. BRX.FENCE.n .. " wall pieces of the host are here") end
-            elseif G.fence and not G.fenceAll and (G.gathers or 0) < 8 then
+            elseif G.fence and not G.fenceAll and now >= (G.gatherAt or 0) then
                 G.gathers = (G.gathers or 0) + 1
+                G.gatherAt = now + (G.gathers < 8 and 0 or 20)      -- never gives up: a piece that isn't found stays visible in blue
                 G.fenceAll = BRX.FENCE.Gather(G.ring)
                 if G.fenceAll then Log("zone: all " .. BRX.FENCE.n .. " wall pieces of the host are here (found without pointer)") end
             end
@@ -3680,8 +3711,8 @@ function BRX.Place(gs)
     for _, l in ipairs(BRMap.loot or {}) do if l.path == STATION and not l.moved then table.insert(spots, l.s) end end
     if #spots == 0 then for _, l in ipairs(BRMap.loot or {}) do if not l.moved and #spots < 8 then table.insert(spots, l.s) end end end
     for n, st in ipairs(spots) do
-        local b = BRX.Lay(gs, st.x, st.y, st.z + 210, 4, found[(n - 1) % #found + 1])
-        if b then b.home = true end
+        local ok, b = xpcall(BRX.Lay, BRX.Where, gs, st.x, st.y, st.z + 210, 4, found[(n - 1) % #found + 1])      -- one that fails must not stop the rest
+        if ok and b then b.home = true elseif not ok and not BRMap.layErr then BRMap.layErr = true; Log("items: one was not placed: " .. tostring(b)) end
     end
     Log("items: " .. #BRMap.lying .. " placed above the buy stations" .. (#BRMap.lying == 0 and " (model not found?)" or ""))
 end
@@ -6666,8 +6697,13 @@ OX.GameLoop(250, function()
     if not BRMap.isCase then return end
     local gs = OX.GetGameState()
     if not gs or OX.Addr(gs) ~= BRMap.world or not tostring(PhaseTag()):find("Primary", 1, true) then return end
+    if os.clock() < (BRMap.itemAt or 0) then return end
     local ok, err = BRX.Part("items", BRX.ItemTick, gs)
-    if not ok then BRMap.itemErr = true; Log("items ERROR: " .. tostring(err)) end
+    if not ok then                                         -- 2026-12-28: one error took the Big Shields away for the whole match
+        BRMap.itemFails, BRMap.itemAt = (BRMap.itemFails or 0) + 1, os.clock() + 2
+        BRMap.itemErr = BRMap.itemFails >= 10 or nil
+        Log("items ERROR " .. BRMap.itemFails .. " of 10: " .. tostring(err))
+    end
 end)
 OX.GameLoop(50, function()                                 -- the shield prompt: 20 times a second, it has to be there at once
     if not BRMap.since or BRMap.itemErr or BRX.hudErr or not BRX.Has() then
