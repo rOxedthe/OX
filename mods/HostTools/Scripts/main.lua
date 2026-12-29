@@ -1955,7 +1955,7 @@ BRX.HELP = {
     limit = { "!limit 8 allows at most 8 players, !limit 0 = no limit (host)." },
     rtv = { "Anyone: !rtv votes to end the match. It ends when 60% of the players have typed it." },
     warp = { "!warp on = everybody can jump to a random safe spot, in any mode (host). !warp on 10 = every 10 seconds, !warp off ends it.",
-        "Then: press J (needs OX) or type !warp. No ranked points in these matches." },
+        "Then: press your Warp key (J, or the one you picked in the OX Launcher) or type !warp. No ranked points in these matches." },
     kill = { "Anyone: !kill kills your own character, for when you're stuck. Host: !kill <player> for somebody else." },
     unstuck = { "Anyone, in Battle Royale on Onslaught maps: !unstuck frees you. Stand still for 3 seconds. Once a minute." },
     giveitem = { "!giveitem <item> <number> puts an item in your own bag to try it (host, Battle Royale). Example: !giveitem big shield 2",
@@ -6013,6 +6013,23 @@ end
 -- The host types !warp on (or !warp on 15 = every 15 seconds); then everybody has it: J with OX, or !warp in the chat without. The host's
 -- game does the move. Spots: the map's own start points, and ground where players really stood in this match, so nobody lands in a wall.
 BRX.WP = { KEY = "J", WAIT = 20, MAX = 80 }
+function BRX.WP.ParseKey(text)                              -- pure: everybody's own key, the line warpkey=G in brsettings.txt (the launcher asks for it)
+    for line in (text .. "\n"):gmatch("([^\r\n]*)[\r\n]") do
+        local v = line:match("^%s*[wW]arp[kK]ey%s*=%s*(%w+)%s*$")
+        if v and BRX.KEYS[v:upper()] then return v:upper() end
+    end
+end
+function BRX.WP.ReadKey(now)
+    local W = BRX.WP
+    if not now and os.clock() < (W.keyAt or 0) then return end
+    W.keyAt = os.clock() + 5
+    local f = io.open(MOD_DIR .. "brsettings.txt", "r")
+    local key = f and W.ParseKey(f:read("*a") or "") or "J"
+    if f then f:close() end
+    if key ~= W.KEY then Log("warp: your key is " .. key) end
+    W.KEY = key
+end
+function BRX.WP.KeyWord() return (BRX.WP.KEY:gsub("^MOUSE", "MOUSE ")) end
 function BRX.WP.Pick(list, me, others, safe)                -- pure: a random spot away from here, from other players and inside the zone
     for _, need in ipairs({ { 2500, 1200 }, { 1500, 600 }, { 800, 300 } }) do
         local good = {}
@@ -6115,7 +6132,7 @@ function BRX.WP.Set(on, secs)                               -- host
     if not gs or not OX.IsHost(gs) or not OX.InMatch(gs) then Say("Start a match first, then type !warp on") return end
     if not on then
         if W.world ~= OX.Addr(gs) then Say("Warp is not on.") return end
-        W.world = nil; OX.SayRaw("!oxwarp off"); Say("WARP is off.") return
+        W.world = nil; OX.SayRaw("!oxwarp off"); BRX.Screen("YOU TURNED WARP OFF", 3); Say("The host turned WARP off. No more random jumps in this match.") return
     end
     if W.world ~= OX.Addr(gs) then
         W.world, W.ready, W.spots, W.count = OX.Addr(gs), {}, {}, nil
@@ -6127,19 +6144,24 @@ function BRX.WP.Set(on, secs)                               -- host
         W.Warm()
         BRX.PM.Flag(gs)                                     -- not a normal match any more: no ranked points
     end
+    W.ReadKey(true)
     W.wait = math.max(3, math.min(300, secs or W.WAIT))
     for k, t in pairs(W.ready) do W.ready[k] = math.min(t, os.clock() + W.wait) end
     OX.SayRaw("!oxwarp on " .. W.wait)
-    Say("WARP is on: press " .. W.KEY .. " (needs OX) or type !warp to jump to a random spot. Every " .. W.wait .. " seconds. No ranked points in this match.")
+    BRX.Screen("WARP IS ON - YOUR KEY IS " .. W.KeyWord(), 4)
+    Say("WARP is on: press your Warp key (OX Launcher > Settings, J if you never changed it) or type !warp to jump to a random spot. Every " .. W.wait .. " seconds. No ranked points in this match.")
     Log("warp: on, " .. #W.spots .. " start points, every " .. W.wait .. " s")
 end
 function BRX.WP.Command(cmd, rest, sender, isLocal)
     local W = BRX.WP
     local w, n = OX.Lower(OX.Trim(rest)):match("^(%a*)%s*(%d*)")
+    w = ({ disable = "off", disabled = "off", stop = "off", enable = "on", start = "on" })[w] or w
     if cmd == "oxwarp" then                                 -- the host's news, for the other OX players
         if isLocal or OX.IsHost() then return end
-        if w == "on" then W.world, W.wait, W.mineAt = OX.Addr(OX.GetGameState()), tonumber(n) or W.WAIT, nil; W.Warm()
-        elseif w == "off" then W.world = nil
+        if w == "on" then W.world, W.wait, W.mineAt = OX.Addr(OX.GetGameState()), tonumber(n) or W.WAIT, nil; W.Warm(); W.ReadKey(true); BRX.Screen("WARP IS ON - YOUR KEY IS " .. W.KeyWord(), 4)
+        elseif w == "off" then
+            if W.world then BRX.Screen("THE HOST TURNED WARP OFF", 3) end
+            W.world = nil
         elseif w == "by" and W.Live() then W.Watch((BRX.FindPS(sender))) end
         return
     end
@@ -7300,6 +7322,7 @@ OX.GameLoop(250, function()
 end)
 OX.GameLoop(2000, function()
     if not BRX.WP.world or BRX.WP.err then return end
+    pcall(BRX.WP.ReadKey)
     local ok, err = BRX.Part("warp", BRX.WP.Learn)
     if not ok then BRX.WP.err = true; Log("warp ERROR: " .. tostring(err)) end
 end)
@@ -7332,14 +7355,15 @@ for name, word in pairs(BRX.KEYS) do                        -- all are registere
                 if not ok then Log("zone map: key ERROR: " .. tostring(err)) end
             end)
         end
-        if BRX.WP and BRX.WP.world and name == BRX.WP.KEY then
+        local warp = BRX.WP and BRX.WP.world and name == BRX.WP.KEY
+        if warp then
             ExecuteInGameThread(function()
                 local ok, err = pcall(BRX.WP.Press)
                 if not ok then Log("warp: key ERROR: " .. tostring(err)) end
             end)
         end
         if BRX.DROPKEYS[name] and not (BRX.live and BRX.live[name]) then BRX.Click(false) end      -- your own key keeps meaning "use"
-        if not (BRX.live and BRX.live[name]) then return end
+        if warp or not (BRX.live and BRX.live[name]) then return end      -- the own Warp key never also uses an item
         ExecuteInGameThread(function()
             local ok, err = pcall(BRX.Press, name)
             if not ok then Log("items: key ERROR: " .. tostring(err)) end

@@ -246,34 +246,63 @@ function renderMods() {
 
 const BR_FILE = "HostTools\\brsettings.txt";
 // The player's own Big Shield key: a line in the same file, read by the mod every 5 seconds. "" = the key from the item list.
-let bigKey = "", pickingKey = false;
+// The player's own Warp key (2026-12-29) is a line in it too; as long as there is none, the launcher asks for it when it opens.
+let bigKey = "", warpKey = "", pickingKey = "";             // pickingKey: "", "big" or "warp"
 const KEY_OK = /^([B-CE-RT-VX-Z]|[0-9]|MOUSE[345])$/;       // not W A S D
-const readBigKey = (text) => { const m = /^\s*bigshieldkey\s*=\s*(\w+)\s*$/im.exec(text || ""); return m && KEY_OK.test(m[1].toUpperCase()) ? m[1].toUpperCase() : ""; };
+const readKey = (name, text) => { const m = new RegExp("^\\s*" + name + "\\s*=\\s*(\\w+)\\s*$", "im").exec(text || ""); return m && KEY_OK.test(m[1].toUpperCase()) ? m[1].toUpperCase() : ""; };
 const keyLabel = (k) => k.startsWith("MOUSE") ? "Mouse " + k.slice(5) : k;
 function renderBigKey() {
-  $("#bigKey").textContent = pickingKey ? "Press a key..." : bigKey ? keyLabel(bigKey) : "Not changed";
+  $("#bigKey").textContent = pickingKey === "big" ? "Press a key..." : bigKey ? keyLabel(bigKey) : "Not changed";
+  $("#warpKey").textContent = $("#warpAskKey").textContent = pickingKey === "warp" ? "Press a key..." : keyLabel(warpKey || "J");
+  $("#warpKeyReset").disabled = !warpKey || warpKey === "J";
   $("#bigKeyReset").disabled = !bigKey;
 }
-const brText = () => [...document.querySelectorAll(".br-set")].map((b) => b.dataset.br + "=" + (b.checked ? "on" : "off")).join("\n") + "\n" + (bigKey ? "bigshieldkey=" + bigKey + "\n" : "");
+const brText = () => [...document.querySelectorAll(".br-set")].map((b) => b.dataset.br + "=" + (b.checked ? "on" : "off")).join("\n") + "\n" + (bigKey ? "bigshieldkey=" + bigKey + "\n" : "") + (warpKey ? "warpkey=" + warpKey + "\n" : "");
 async function setBigKey(k) {
   const old = bigKey;
-  bigKey = k; pickingKey = false; renderBigKey();
+  bigKey = k; pickingKey = ""; renderBigKey();
   try { await call("writeMod", { path: BR_FILE, text: brText() }); toast(k ? "Big Shield key: " + keyLabel(k) + ". Works within 5 seconds, even in a match." : "Big Shield uses the key from the item list again."); }
   catch (e) { bigKey = old; renderBigKey(); }
+}
+async function setWarpKey(k) {                             // true = saved
+  const old = warpKey;
+  warpKey = k; pickingKey = ""; renderBigKey();
+  try { await call("writeMod", { path: BR_FILE, text: brText() }); toast("Warp key: " + keyLabel(k) + ". It works when the host turns Warp on."); return true; }
+  catch (e) { warpKey = old; renderBigKey(); return false; }
+}
+// What another OX feature of this player uses already, or ""
+function keyTaken(k) {
+  if (pickingKey === "warp" && k === bigKey) return "your Big Shield";
+  if (pickingKey === "big" && k === (warpKey || "J")) return "your Warp";
+  if (k === ($("#tpSideKey").value.trim().toUpperCase() || "N")) return "the third-person camera";
+  return "";
 }
 function pickedKey(e, k) {
   if (!pickingKey) return;
   e.preventDefault(); e.stopPropagation();
-  if (k === "ESCAPE") { pickingKey = false; renderBigKey(); return; }
+  if (k === "ESCAPE") { pickingKey = ""; renderBigKey(); return; }
   if (!KEY_OK.test(k)) { toast("Use a letter (not W, A, S or D), a number, or mouse button 3, 4 or 5.", true); return; }
-  setBigKey(k);
+  if (keyTaken(k)) { toast(keyLabel(k) + " is already the key for " + keyTaken(k) + ". Pick another one.", true); return; }
+  if (pickingKey === "warp") setWarpKey(k); else setBigKey(k);
 }
-$("#bigKey").addEventListener("click", () => { pickingKey = true; renderBigKey(); });
+$("#bigKey").addEventListener("click", () => { pickingKey = "big"; renderBigKey(); });
+for (const id of ["#warpKey", "#warpAskKey"]) $(id).addEventListener("click", () => { pickingKey = "warp"; renderBigKey(); });
+$("#warpKeyReset").addEventListener("click", () => setWarpKey("J"));
+// Asked once, when the launcher opens: OX is installed, no key chosen yet, no other window in the way
+let warpAsked = false;
+function askWarpKey() {
+  const s = data.state;
+  if (warpAsked || warpKey || !s || !s.gameFound || !(s.oxInstalled || s.oxPresent) || !modal.el.hidden) return;
+  warpAsked = true; renderBigKey();
+  $("#warpAsk").hidden = false; $("#warpAskKey").focus();
+}
+$("#warpAskLater").addEventListener("click", () => { pickingKey = ""; renderBigKey(); $("#warpAsk").hidden = true; });
+$("#warpAskSave").addEventListener("click", async () => { if (await setWarpKey(warpKey || "J")) $("#warpAsk").hidden = true; });
 $("#bigKeyReset").addEventListener("click", () => setBigKey(""));
 window.addEventListener("keydown", (e) => pickedKey(e, /^(Digit|Numpad)\d$/.test(e.code) ? (e.code.startsWith("Digit") ? e.code.slice(5) : "NUMPAD") : e.key.toUpperCase()), true);
 window.addEventListener("mousedown", (e) => { if (e.button === 1 || e.button > 2) pickedKey(e, e.button === 1 ? "MOUSE3" : "MOUSE" + (e.button + 1)); }, true);
 window.addEventListener("mouseup", (e) => { if (e.button > 2) e.preventDefault(); }, true);      // mouse 4 is also "back"
-window.addEventListener("blur", () => { if (pickingKey) { pickingKey = false; renderBigKey(); } });
+window.addEventListener("blur", () => { if (pickingKey) { pickingKey = ""; renderBigKey(); } });
 
 // ------------------------------------------------------------------ own Battle Royale items (HostTools\items.txt, read by the mod)
 const ITEM_FILE = "HostTools\\items.txt";
@@ -442,7 +471,7 @@ async function refresh() {
     $("#tpWall").checked = /^\s*on/i.test(wall);
     const br = (await host.call("readMod", { path: BR_FILE }).catch(() => null)) || "";
     document.querySelectorAll(".br-set").forEach((x) => { x.checked = !new RegExp("^\\s*" + x.dataset.br + "\\s*=\\s*off", "mi").test(br); });
-    if (!pickingKey) { bigKey = readBigKey(br); renderBigKey(); }
+    if (!pickingKey) { bigKey = readKey("bigshieldkey", br); warpKey = readKey("warpkey", br); renderBigKey(); }
     const fxText = await host.call("readMod", { path: FX_FILE }).catch(() => null);
     if (document.activeElement !== $("#fxText") && !fxDirty) { $("#fxText").value = fxText || ""; ownEffects(fxText); }
     const zc = ((await host.call("readMod", { path: ZONE_FILE }).catch(() => null)) || "").trim();
@@ -700,6 +729,7 @@ function openModal(mode, eyebrow, title, list) {
 function closeModal() {
   modal.el.hidden = true;
   if (modal.mode === "whatsnew") host.call("update.seen").catch(() => {});
+  setTimeout(askWarpKey, 300);
 }
 $("#modalLater").addEventListener("click", closeModal);
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !modal.el.hidden && !$("#modalGo").disabled) closeModal(); });
@@ -768,6 +798,7 @@ async function startup() {
     else host.call("update.seen").catch(() => {});
   }
   await autoUpdateOx();
+  askWarpKey();
   if (modal.el.hidden) checkUpdates(false); else setTimeout(() => checkUpdates(false), 4000);
 }
 startup();

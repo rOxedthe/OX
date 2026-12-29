@@ -16,9 +16,10 @@ const COMMANDS = [
     ["!mode random", "Picks a mode for you.", "host"],
     ["!mode off", "Ends the party mode.", "host"],
     ["!score", "Shows the points.", "all"],
-    ["!warp on", "Everybody can jump to a random safe spot, in any mode. !warp off ends it.", "host"],
+    ["!warp on", "Everybody can jump to a random safe spot, in any mode.", "host"],
+    ["!warp off", "Turns the random jumps off for everybody. !warp disable does the same.", "host"],
     ["!warp on 10", "The same, every 10 seconds instead of 20.", "host"],
-    ["!warp", "Jumps to a random spot. With OX you can also press J.", "all"],
+    ["!warp", "Jumps to a random spot. With OX you can also press your Warp key (Settings, normally J).", "all"],
     ["!votemode potato", "Votes for a mode. It starts when 60% of the players want it.", "all"],
   ]],
   ["Zone", "A closing zone for any mode. Battle Royale already has one.", [

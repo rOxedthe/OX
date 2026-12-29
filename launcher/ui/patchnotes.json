@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.3.30",
+    "date": "2026-12-29",
+    "title": "Pick your own Warp key",
+    "items": [
+      "Warp: the launcher asks you once which key you want, so it doesn't get in the way of your own Splitgate keys. Letters, numbers and mouse buttons 3, 4 and 5 work. Change it any time in Settings > Your Warp key.",
+      "Warp: when the host turns it on, your screen shows which key is yours. The cooldown is 20 seconds, or what the host picks: !warp on 10. The host can disable it for everybody with !warp off, and then everybody with OX sees that on the screen.",
+      "OX is in beta testing: Warp is new and has not been tried in many real matches. Press Send log when something breaks."
+    ]
+  },
+  {
     "version": "0.3.29",
     "date": "2026-12-29",
     "title": "Warp, party modes on your screen, and the same rank for everyone",

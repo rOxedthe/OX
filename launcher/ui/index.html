@@ -262,6 +262,8 @@
         <label class="switch"><input type="checkbox" class="br-set" data-br="items" checked><span></span></label>
       </div>
     </div>
+    <div class="page-head" style="margin-top:28px"><h1>Your Warp key</h1><div class="row-actions"><button class="btn" id="warpKeyReset">Reset</button><button class="btn primary" id="warpKey">J</button></div></div>
+    <div class="muted small">Warp jumps you to a random spot when the host turned it on. Click the button, then press a key or a mouse button you don't use in Splitgate. Only for you, saved on this PC, and it works in every match, also when somebody else hosts.</div>
     <div class="page-head" style="margin-top:28px"><h1>Your Big Shield key</h1><div class="row-actions"><button class="btn" id="bigKeyReset">Reset</button><button class="btn primary" id="bigKey">Not changed</button></div></div>
     <div class="muted small">Click the button, then press a key or a mouse button. This is only for you and is saved on this PC. Not changed means the key from the item list below (5 when you join someone else's match).</div>
     <div class="page-head" style="margin-top:28px"><h1>Items</h1><div class="row-actions"><button class="btn" id="addItem">Add item</button><button class="btn primary" id="saveItems">Save items</button></div></div>
@@ -436,6 +438,19 @@ end</pre></li>
       <button class="btn ghost" id="modalLater">Later</button>
       <button class="btn primary" id="modalGo">Update now</button>
     </div>
+  </div>
+</div>
+<!-- the Warp key, asked once -->
+<div class="modal-bg" id="warpAsk" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="warpAskTitle">
+    <div class="modal-head"><div class="eyebrow">New ability</div><h1 id="warpAskTitle">Pick your Warp key</h1></div>
+    <div class="form" style="padding:4px 27px 8px">
+      <div>Warp jumps you to a random spot on the map. It works when the host turns it on, with a cooldown (normally 20 seconds).</div>
+      <div>Which key do you want? Click the button, then press a key or a mouse button you don't already use in Splitgate.</div>
+      <div><button class="btn" id="warpAskKey" style="min-width:140px;font-size:18px">J</button></div>
+      <div class="muted small">You can change it later in Settings.</div>
+    </div>
+    <div class="modal-actions"><button class="btn ghost" id="warpAskLater">Ask me later</button><button class="btn primary" id="warpAskSave">Use this key</button></div>
   </div>
 </div>
 <!-- create a pack -->
