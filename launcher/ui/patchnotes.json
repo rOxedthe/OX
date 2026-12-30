@@ -1,5 +1,18 @@
 [
   {
+    "version": "0.3.34",
+    "date": "2026-12-30",
+    "title": "Warp key without the chat, and zones for everyone",
+    "items": [
+      "Warp key: if the game's chat box isn't ready, OX now tries to send the press by itself. Still not working? Type !chattest and send your log.",
+      "Added zones: players who join late, or are still loading, are now told about the zone. Their wall and countdown show up too.",
+      "The purple wall is stronger by default (8 instead of 5), so it is easier to see on bright maps. The host can still change their own with !zonelook 3 5.",
+      "If the wall isn't on your screen yet, every zone message now makes OX look for it right away.",
+      "Fewer short freezes: turning Warp on, a Warp press that fails, and hiding chat lines no longer do all their work in one go.",
+      "New: !chattest checks if OX can send your key presses to the host."
+    ]
+  },
+  {
     "version": "0.3.33",
     "date": "2026-12-29",
     "title": "Warp key works for more players",

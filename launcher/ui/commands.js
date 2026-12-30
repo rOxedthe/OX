@@ -47,6 +47,7 @@ const COMMANDS = [
     ["!kill", "Kills your own character when you're stuck. Host: !kill name", "all"],
     ["!kill all", "Kills everybody except you, bots too. No ranked points in that match.", "host"],
     ["!kill red", "Kills one team: blue (your own), red, orange, pink, purple, violet, yellow, brown or teal.", "host"],
+    ["!chattest", "Checks if OX can send your key presses to the host.", "all"],
     ["!help", "The list in chat. For example !help addzone explains one command.", "all"],
   ]],
   ["Players and bots", "Part of a name is enough.", [
