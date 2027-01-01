@@ -1,5 +1,19 @@
 [
   {
+    "version": "0.3.35",
+    "date": "2027-01-01",
+    "title": "The real Battle Royale zone, for everyone",
+    "items": [
+      "Added zones now use the game's real Battle Royale zone wall. Players without OX see it too.",
+      "Your Zone color from the launcher is a clean wall in front of the real zone. Try the other looks with !zonelook 1 to 7.",
+      "Outside the zone you get the game's own storm effect on your screen, in your color. Players without OX get their screen tinted in the host's zone color.",
+      "The zone hits once a second instead of twice. The damage per second is the same.",
+      "The zone moves smoothly while it closes, and its wall is in the right place for everyone once it stops.",
+      "New: a welcome message when players join. The host can change it in the launcher's Settings or with !welcome <text>, and !welcome off turns it off.",
+      "Ranked: Season 2 has started. Ranks now reset every 45 days, next on February 15."
+    ]
+  },
+  {
     "version": "0.3.34",
     "date": "2026-12-30",
     "title": "Warp key without the chat, and zones for everyone",

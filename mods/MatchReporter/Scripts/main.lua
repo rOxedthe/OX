@@ -1256,6 +1256,54 @@ OX_INVITE_OFF = MOD_DIR .. "invite_off.txt"
 function OX_InviteLine(over)
     return over and "Good game! Join the OX Discord for the next match: " .. OX_INVITE or "This match runs on OX. Join our Discord: " .. OX_INVITE
 end
+-- 2027-01-01 (owner: "add a custom message when they enter, for now: Welcome to OX Ranked, and have the discord link"): the host's own line,
+-- once for everybody who came in the last seconds, not once per player. welcome.txt = the text or "off"; no file = the line below.
+-- Host: !welcome <text>, !welcome off / on / default. The launcher writes the same file.
+OX_WELCOME = { FILE = MOD_DIR .. "welcome.txt", TEXT = "Welcome to OX Ranked!", MAX = 150, WAIT = 4 }
+function OX_WELCOME.Clean(t)                               -- one line, no command, not too long for the chat
+    t = OX.Trim((tostring(t or ""):gsub("^\239\187\191", ""):gsub("%c+", " "))):gsub("^[!%s]+", "")
+    if #t > OX_WELCOME.MAX then
+        t = t:sub(1, OX_WELCOME.MAX)
+        t = t:gsub("[\192-\255][\128-\191]*$", function(c) return utf8.len(c) and c or "" end)      -- no half letter at the end
+    end
+    return t
+end
+function OX_WELCOME.Read()                                 -- the host's text; nil = switched off
+    local f = io.open(OX_WELCOME.FILE, "r")
+    local t = f and OX_WELCOME.Clean(f:read("*a")) or ""
+    if f then f:close() end
+    if OX.Lower(t) == "off" then return nil end
+    return t ~= "" and t or OX_WELCOME.TEXT
+end
+function OX_WELCOME.Line()
+    local t = OX_WELCOME.Read()
+    if not t then return nil end
+    local f = io.open(OX_INVITE_OFF, "r")                  -- !discord off: no link here either
+    if f then f:close() return t end
+    return OX.Lower(t):find("discord.gg/", 1, true) and t or t .. " Join our Discord: " .. OX_INVITE
+end
+function OX_WELCOME.Tick(m)
+    if not m.welcomeAt or os.clock() < m.welcomeAt then return end
+    m.welcomeAt = nil
+    local t = OX_WELCOME.Line()
+    if not t then return end
+    if OX.Lower(t):find("discord.gg/", 1, true) then m.invited = true end      -- the link was just said: not again half a minute later
+    Say(t)
+end
+function OX_WELCOME.Command(rest)
+    local W, w = OX_WELCOME, OX.Lower(OX.Trim(rest))
+    if w == "" then Say(W.Line() and "Welcome message: " .. W.Line() or "The welcome message is off. !welcome on brings it back") return end
+    if w == "on" or w == "default" or w == "reset" then
+        if w ~= "on" or not W.Read() then os.remove(W.FILE) end
+        Say("Welcome message: " .. W.Line()) return
+    end
+    local t = w == "off" and "off" or W.Clean(rest)
+    if t == "" then Say("Type it like this: !welcome Welcome to my lobby") return end
+    local f = io.open(W.FILE, "w")
+    if not f then Say("The welcome message could not be saved") return end
+    f:write(t); f:close()
+    Say(t == "off" and "The welcome message is off. !welcome on brings it back" or "Welcome message saved: " .. W.Line())
+end
 function OX_InviteTick(m, gs, tag, inprog)
     local over = tostring(tag):find("PostGame", 1, true) ~= nil
     if over and m.invited2 or not over and (m.invited or not inprog) then return end
@@ -1313,6 +1361,7 @@ local function Tick()
                 local name = OX.PSName(ps)
                 if name ~= "" and not M.greeted[name] then
                     M.greeted[name] = true
+                    M.welcomeAt = os.clock() + OX_WELCOME.WAIT      -- after the last one of a group
                     pcall(function() Say(Welcome(name)) end)
                 end
             end
@@ -1326,7 +1375,7 @@ local function Tick()
         table.insert(M.phases, { t = os.time(), experience = tag, match_state = ms, in_progress = inprog })
         Log("Phase: " .. key)
     end
-    if OX.IsHost(gs) then pcall(OX_InviteTick, M, gs, tag, inprog) end
+    if OX.IsHost(gs) then pcall(OX_WELCOME.Tick, M); pcall(OX_InviteTick, M, gs, tag, inprog) end
 
     if inprog then
         if not M.named then M.named = true; pcall(MyName) end
@@ -1541,6 +1590,7 @@ local function OnCommand(text, sender, isLocal)
         elseif os.clock() >= (OX_InviteNext or 0) then OX_InviteNext = os.clock() + 10; Say("OX Discord: " .. OX_INVITE) end
         return
     end
+    if cmd == "welcome" then if isLocal and OX.IsHost() then OX_WELCOME.Command(rest) end return end
     if cmd == "oxparty" then if M and not isLocal then M.party = true end return end
     if cmd == "rp" or cmd == "rpdel" or cmd == "rpreset" or cmd == "admin" or cmd == "admins" then
         if not OX.IsHost() then return end

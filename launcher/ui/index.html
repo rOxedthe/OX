@@ -94,7 +94,7 @@
     <div class="page-head">
       <h1>Ranked BR</h1>
       <div class="seg" id="boardSeg">
-        <button class="on" data-board="real">Season 1</button>
+        <button class="on" data-board="real">This season</button>
         <button data-board="test">Test mode</button>
       </div>
     </div>
@@ -384,6 +384,10 @@ end</pre></li>
       <div class="row">
         <div><div class="label">Ranked test mode</div><div class="muted small">Bot matches count, into a separate test leaderboard. Real ranks are untouched.</div></div>
         <label class="switch"><input type="checkbox" id="testMode"><span></span></label>
+      </div>
+      <div class="row">
+        <div><div class="label">Welcome message</div><div class="muted small">Your game says this in chat when players join a match you host. The OX Discord link is added by itself. Empty = the normal one, off = none.</div></div>
+        <div class="row-actions"><input type="text" id="welcomeText" maxlength="150" placeholder="Welcome to OX Ranked!" aria-label="Welcome message"><button class="btn ghost" id="welcomeSave">Save</button></div>
       </div>
       <div class="row">
         <div><div class="label">Discord webhook</div><div class="muted small">OXDiscord posts match results here. Leave empty to turn off.</div></div>

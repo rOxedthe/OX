@@ -641,6 +641,11 @@ function BRX.Where(err)                                    -- the error plus the
     pcall(function()
         for l in debug.traceback("", 2):gmatch("main%.lua:(%d+)") do if #t < 5 then t[#t + 1] = l end end
     end)
+    if type(err) == "table" then                           -- 2026-12-30 live: "items ERROR 1 of 10: table: 000...": say what is in it
+        local w = {}
+        pcall(function() for k, v in pairs(err) do if #w < 6 then w[#w + 1] = tostring(k) .. "=" .. tostring(v) end end end)
+        err = "table {" .. table.concat(w, ", ") .. "}"
+    end
     return tostring(err) .. (#t > 0 and " (lines " .. table.concat(t, " < ") .. ")" or "")
 end
 function BRX.Part(name, fn, ...)
@@ -1284,7 +1289,7 @@ end
 -- The real wall (BP_Hangman_SafeZone_Base) sets these from code; without them it is drawn invisible (live test 2026-12-15).
 -- The older, simpler storm material goes on top as an overlay: it needs no settings, so the wall shows even if the first doesn't.
 local RING_MAT2 = "/MOD_Hangman/Hazards/Common/MI_HangmanZone.MI_HangmanZone"
-local Look = { mid = nil, n = 3, s = 8 }                  -- s = how strong the purple is, 1 (barely there) to 10 (solid)
+local Look = { mid = nil, n = 3, s = 8, real = true, mix = true }                  -- s = how strong the purple is, 1 (barely there) to 10 (solid)
 -- 1047's own storm settings for these maps (BP_<map>_SafeZone_Circle in the 2025 files). The storm material follows the ground with
 -- this height picture; without it the wall was drawn nowhere (2026-12-15 "I can't see the zone").
 local STORM_MAP = {
@@ -1308,7 +1313,11 @@ do
     local f = io.open(MOD_DIR .. "zonelook.txt", "r")
     if f then
         Look.n = math.max(1, math.min(5, tonumber(f:read("*l") or "") or 3))
-        Look.s = math.max(1, math.min(10, tonumber(f:read("*l") or "") or 8))      -- 2026-12-29: 3 (17 %) could not be seen on Simulation; 8 is what the owner hosts with
+        Look.s = math.max(1, math.min(10, tonumber(f:read("*l") or "") or 8))
+        local which = f:read("*l")
+        Look.real, Look.mix = which ~= "ours", which ~= "ours" and which ~= "real"      -- mix (2027-01-01, owner, screenshot 12-30 16:36): the real zone and a clean wall of the own colour
+        Look.see, Look.flow = tonumber(f:read("*l") or ""), tonumber(f:read("*l") or "")
+        Look.tint = math.max(1, math.min(10, tonumber(f:read("*l") or "") or 5))      -- 2026-12-29: 3 (17 %) could not be seen on Simulation; 8 is what the owner hosts with
         f:close()
     end
 end
@@ -1351,6 +1360,183 @@ function BRX.InnerWall(comp, pm)
     Look.inner = c
     Log("zone: inside wall added (mirrored, no collision)")
 end
+-- THE STORM IN ANY COLOUR (2026-12-30, owner about a colour laid over the wall: "you can kinda see the real zone, yuk, I want the whole
+-- thing red"). The storm material has its purple picture built in, so its picture is drawn once more without colour (the game's own
+-- simple material can take the colour out and lets it flow), and our wall shows that grey storm in the player's colour. The purple wall is hidden.
+-- Tried live 2026-12-30: the game's moving materials don't work here. Drawn into a picture they are black (DF_Pan, HologramWaterCaustic), and
+-- DF_Pan on the wall itself is invisible (16:43, "i can walk inside of it but it isn't showing"). So the wall keeps the engine's plain glass
+-- (always seen so far) and WE move the storm inside its picture: two layers of it, drawn 30 times a second, sliding over each other.
+BRX.STORM = { pic = "/MOD_Hangman/Hazards/Common/T_Hangman_TheRing.T_Hangman_TheRing", SIZE = 2048, W = 8192, H = 1024, GAIN = 4.2, SEE = 0.8, TURN = 1.2, LAST = 2,
+    PLAIN = "/Game/VFX/Materials/Basics/M_BasicTransparentSprite.M_BasicTransparentSprite",
+    -- 2027-01-01 (owner: "it's like the first old zone"): 4 pictures around a 470 m wall = one blurred patch on the screen, and two layers
+    -- ADDED wash the dark parts out. The wall model shows the picture once around and once over 60 m of height (read from its file), so
+    -- now 16 x 2 pictures, and the second layer MULTIPLIES the first: dark streaks stay dark.
+    -- { times around (whole numbers, else there is a seam), times up, speed around, speed up (pictures a second), brightness }
+    -- 19:04 (owner: "looks there but no flow"): the streaks stand upright, sliding slowly along themselves they seem to stand still. So: shorter,
+    -- much faster up, and the two layers drift sideways against each other. !zonelook flow 1-10 (5 = as written here) changes it live.
+    LAYERS = { { 16, 3.0, 0.060, 0.24, 6.0 }, { 11, 1.8, -0.085, 0.36, 8.5 } }, FLOW = 5 }
+if Look.see then BRX.STORM.SEE = math.max(1, math.min(10, Look.see)) / 10 end
+if Look.flow then BRX.STORM.FLOW = math.max(1, math.min(10, Look.flow)) end
+function BRX.STORM.Want() return Look.real and not Look.mix and Look.n == 3 and (Look.hex or "") ~= "" and not BRX.STORM.bad end
+function BRX.STORM.On() return BRX.STORM.Want() and BRX.STORM.up == true end
+function BRX.STORM.Lib() return StaticFindObject("/Script/Engine.Default__KismetRenderingLibrary") end
+function BRX.STORM.New(gs, path)                           -- a paint from one of the game's materials
+    local base = LoadObj(path)
+    if not base then error(path:match("[^%.]+$") .. " not found") end
+    local m = OX.Call(StaticFindObject("/Script/Engine.Default__KismetMaterialLibrary"), "CreateDynamicMaterialInstance", gs, base, FName("None"), 0)
+    if not OX.Valid(m) then error("no paint") end
+    return m
+end
+function BRX.STORM.Target(gs, w, h)
+    local rt = BRX.STORM.Lib():CreateRenderTarget2D(gs, w, h, 2, { R = 0, G = 0, B = 0, A = 1 }, false, false)
+    if not OX.Valid(rt) then error("no picture to draw on") end
+    pcall(function() rt.AddressX, rt.AddressY = 0, 0 end)  -- repeats at the edges
+    return rt
+end
+-- Live 2026-12-30: every picture drawn in the moment the zone starts was black (16:14, 16:23, 16:36), the ones drawn a second later were
+-- fine: the game hasn't loaded the storm yet. So: draw, look, draw again until the storm is on it; the wall has the plain own colour so long.
+function BRX.STORM.Grey(gs)                                -- the storm without its colour
+    local S = BRX.STORM
+    local pic = LoadObj(S.pic)
+    if not pic then error("storm picture not found") end
+    if not OX.Valid(S.grey) then S.grey = S.Target(gs, S.SIZE, S.SIZE) end
+    local m = S.New(gs, S.PLAIN)
+    m:SetTextureParameterValue(FName("MainTexture"), pic)
+    for k, v in pairs({ TextureColorDesaturation = 1.0, TextureOpacityPower = 1.0, TextureOpacityScalar = 1.0 }) do m:SetScalarParameterValue(FName(k), v) end
+    S.Lib():DrawMaterialToRenderTarget(gs, S.grey, m)
+    return S.grey
+end
+function BRX.STORM.Flow(gs)                                -- one moment of the moving storm, in the own colour
+    local S = BRX.STORM
+    if not OX.Valid(S.grey) then S.Grey(gs) end
+    local lib, c, now = S.Lib(), S.rgb, os.clock()
+    S.t = (S.t or 0) + math.min(0.25, math.max(0, now - (S.at or now))) * S.FLOW / 5       -- own clock: a new speed doesn't make it jump
+    S.at, S.drawn = now, (S.drawn or 0) + 1
+    local t = S.t
+    local world = gs:GetOuter():GetOuter()                 -- never GetWorld(): it crashes this build
+    if not OX.Valid(world) then error("no world") end
+    lib:BeginDrawCanvasToRenderTarget(gs, S.flow, {}, {}, {})
+    local ok, err = pcall(function()
+        local cv = world.CanvasForRenderingToTarget
+        if not OX.Valid(cv) then error("no canvas") end
+        for i, l in ipairs(S.LAYERS) do                    -- the first (grey) covers the old picture, the second (own colour) multiplies it
+            local r, g, b = 1, 1, 1
+            if i == 2 then r, g, b = c[1], c[2], c[3] end
+            cv:K2_DrawTexture(S.grey, { X = 0, Y = 0 }, { X = S.W, Y = S.H }, { X = t * l[3] % 1, Y = t * l[4] % 1 }, { X = l[1], Y = l[2] },
+                { R = r * l[5], G = g * l[5], B = b * l[5], A = 1 }, i == 1 and 0 or 4, 0, { X = 0.5, Y = 0.5 })
+        end
+    end)
+    lib:EndDrawCanvasToRenderTarget(gs, { RenderTarget = S.flow })      -- always, also after an error
+    if not ok then error(err) end
+end
+function BRX.STORM.Get(r, g, b)                            -- the picture for the wall and how much to brighten it, or nil
+    local S, gs = BRX.STORM, OX.GetGameState()
+    S.up = false
+    if not S.Want() or not gs then return nil end
+    if S.world ~= OX.Addr(gs) then S.world, S.grey, S.ready, S.waiting = OX.Addr(gs), nil, false, false end
+    S.rgb = { r, g, b }
+    if not S.ready then
+        S.up = true                                        -- the purple wall stays away meanwhile
+        if not S.waiting then S.waiting = true; S.Wait(gs, S.world, 1) end
+        if not S.ready then return nil end
+    end
+    while not S.bad do
+        local way = S.try or 1                             -- 1 = the moving storm, 2 = a still one and the wall turns
+        local ok, err = pcall(function()
+            if not OX.Valid(S.grey) then S.Grey(gs) end
+            if way == 1 then
+                if not OX.Valid(S.flow) then S.flow = S.Target(gs, S.W, S.H) end
+                S.Flow(gs)
+            end
+        end)
+        if ok then
+            S.up = true
+            if S.said ~= S.world .. "/" .. way then
+                S.said = S.world .. "/" .. way
+                Log("zone: storm in own colour: " .. (way == 1 and "moving picture" or "still picture, the wall turns"))
+                if way == 1 then OX.Later(700, function() pcall(S.Check, gs, S.world) end) end
+            end
+            if way == 1 then return S.flow, 1.0 end
+            return S.grey, S.GAIN
+        end
+        S.Next(err)
+    end
+end
+function BRX.STORM.Next(why)
+    local S = BRX.STORM
+    Log("zone: storm in own colour, way " .. (S.try or 1) .. " FAILED: " .. tostring(why))
+    S.try, S.flow = (S.try or 1) + 1, nil
+    S.bad = S.try > S.LAST
+end
+function BRX.STORM.Check(gs, world, first)                 -- is the moving picture there, and does it move? (two looks, a second apart)
+    local S = BRX.STORM
+    if S.world ~= world or world ~= OX.Addr(OX.GetGameState()) or not S.On() or (S.try or 1) ~= 1 or not OX.Valid(S.flow) then return end
+    local ok, hi, _, all = pcall(S.Look, gs, S.flow, S.W, S.H)
+    if not ok then Log("zone: storm in own colour: can't look at the picture: " .. tostring(hi)) return end
+    if not first then OX.Later(1000, function() pcall(S.Check, gs, world, all) end) return end
+    local moved = 0
+    for i, v in ipairs(all) do moved = math.max(moved, math.abs(v - first[i])) end
+    Log("zone: storm in own colour: moving picture, brightest " .. hi .. ", changed by " .. moved .. " in a second")
+    if hi < 8 then S.Next("black"); if OX.Valid(Look.comp) then pcall(BRX.Restyle) end return end
+    local n = S.drawn or 0                                 -- does it go on? (for the log)
+    OX.Later(20000, function()
+        if S.world == world and S.On() and (S.try or 1) == 1 then Log("zone: storm in own colour: " .. ((S.drawn or 0) - n) .. " drawings in 20 s, flow " .. S.FLOW) end
+    end)
+end
+function BRX.STORM.Look(gs, rt, w, h)                      -- a few points: the brightest, how far from grey, and all of them
+    local S, hi, off, all = BRX.STORM, 0, 0, {}
+    for i = 1, 6 do
+        local c = S.Lib():ReadRenderTargetPixel(gs, rt, math.floor((w or S.SIZE) * (i - 0.5) / 6), math.floor((h or S.SIZE) * (0.15 + 0.1 * i)))
+        all[i] = math.max(c.R, c.G, c.B)
+        hi, off = math.max(hi, all[i]), math.max(off, math.abs(c.R - c.G))
+    end
+    return hi, off, all
+end
+function BRX.STORM.Wait(gs, world, n)                      -- draw and look until the storm is on the picture (10 s at most)
+    local S = BRX.STORM
+    if S.world ~= world or world ~= OX.Addr(OX.GetGameState()) or S.ready or S.bad then return end
+    if not S.Want() then S.waiting = false return end
+    local why, hi, off = nil, nil, nil
+    if n > 1 and OX.Valid(S.grey) then                     -- looks at the drawing from half a second ago
+        local ok, h, o = pcall(S.Look, gs, S.grey)
+        if ok then hi, off = h, o else hi, off = 255, 0; Log("zone: storm in own colour: can't look at the picture: " .. tostring(h)) end
+    end
+    if hi and off > 60 then why = "still purple"
+    elseif hi and hi >= 8 then
+        S.ready = true
+        Log("zone: storm in own colour: picture ready after " .. (n - 1) .. " drawing(s), brightest " .. hi)
+        if OX.Valid(Look.comp) then pcall(BRX.Restyle) end
+        return
+    elseif n > 20 then why = "still black after 10 s"
+    else
+        local ok, err = pcall(S.Grey, gs)
+        if not ok then why = tostring(err) end
+    end
+    if why then
+        S.bad = true
+        Log("zone: storm in own colour FAILED: " .. why)
+        if n > 1 and OX.Valid(Look.comp) then pcall(BRX.Restyle) end
+        S.up = false
+        return
+    end
+    OX.Later(500, function() S.Wait(gs, world, n + 1) end)
+end
+function BRX.STORM.Order(...)                              -- the see-through parts in a fixed order, after windows and other glass
+    for i, c in ipairs({ ... }) do if c and OX.Valid(c) then pcall(function() c:SetTranslucentSortPriority(19 + i) end) end end
+end
+function BRX.STORM.Tick()                                  -- 30 times a second while a zone in an own colour is up
+    local S, F, gs = BRX.STORM, BRX.FENCE, OX.GetGameState()
+    if not S.On() or not S.ready or not gs or S.world ~= OX.Addr(gs) or not OX.Valid(Look.comp) then return end
+    if (S.try or 1) == 1 then
+        if not OX.Valid(S.flow) then return end
+        local ok, err = pcall(S.Flow, gs)
+        if not ok then S.Next(err); pcall(BRX.Restyle) end
+        return
+    end
+    if S.noTurn or not OX.Valid(F.own) then return end     -- still picture: a round wall that turns only moves its pattern
+    local ok, e = pcall(function() F.own:K2_SetWorldRotation({ Pitch = 0, Yaw = (os.clock() * S.TURN) % 360, Roll = 0 }, false, {}, true) end)
+    if not ok then S.noTurn = true; Log("zone: the wall can't turn: " .. tostring(e)) end
+end
 local function StyleRing(comp)
     if OX.Valid(Look.inner) then pcall(function() Look.inner:K2_DestroyComponent(Look.inner) end) end
     Look.inner = nil
@@ -1378,10 +1564,19 @@ local function StyleRing(comp)
         local wm = LoadObj("/Engine/EngineMaterials/Widget3DPassThrough_Translucent.Widget3DPassThrough_Translucent")
         local white = LoadObj("/Engine/EngineResources/WhiteSquareTexture.WhiteSquareTexture")
         local pm = wm and white and OX.Call(comp, "CreateDynamicMaterialInstance", 0, wm, FName("OX_Glass"))
+        local storm, bright = nil, nil
+        if OX.Valid(pm) then storm, bright = BRX.STORM.Get(zr, zg, zb) end
         local ok = OX.Valid(pm) and pcall(function()
-            pm:SetTextureParameterValue(FName("SlateUI"), white)
-            pm:SetScalarParameterValue(FName("OpacityFromTexture"), 1.0)
-            pm:SetVectorParameterValue(FName("TintColorAndOpacity"), { R = zr, G = zg, B = zb, A = 0.02 + 0.05 * Look.s })
+            pm:SetTextureParameterValue(FName("SlateUI"), storm or white)
+            pm:SetScalarParameterValue(FName("OpacityFromTexture"), storm and 0.0 or 1.0)
+            if storm then
+                -- the moving picture is in the own colour already, the still one is grey
+                local still = (BRX.STORM.try or 1) ~= 1
+                pm:SetVectorParameterValue(FName("TintColorAndOpacity"), { R = still and zr * bright or 1, G = still and zg * bright or 1, B = still and zb * bright or 1, A = BRX.STORM.SEE })
+                pm:SetTextureParameterValue(FName("OX_Keep"), BRX.STORM.grey)      -- not used by the paint, it only keeps the game from deleting it
+                return
+            end
+            pm:SetVectorParameterValue(FName("TintColorAndOpacity"), { R = zr, G = zg, B = zb, A = 0.02 + 0.05 * (BRX.REAL.On() and (Look.tint or 5) or Look.s) })      -- over the real wall: only a tint
         end)
         -- 2026-12-20 (owner, hosting a BR: "inside the zone we can't see the outside", strength 3 = 17 %): only slot 0 was
         -- see-through; the wall model's other slots kept the game's solid storm. Every slot gets the same glass now.
@@ -1394,6 +1589,8 @@ local function StyleRing(comp)
         Log("zone: see-through wall strength " .. Look.s .. " on " .. slots .. " material slot(s) " .. (ok and "ON" or ("FAILED (material " .. tostring(wm ~= nil) .. ", white " .. tostring(white ~= nil) .. ")")))
         if not ok and old then pcall(function() comp:SetMaterial(0, old) end) end
         pcall(function() comp:SetOverlayMaterial(nil) end)
+        -- 2026-12-30 (owner's screenshot: no zone behind windows; "a flickering issue inside the zone")
+        BRX.STORM.Order(comp, Look.inner)
         Look.mid = nil
     elseif Look.n == 5 and old then
         local pm = OX.Call(comp, "CreateDynamicMaterialInstance", 0, old, FName("OX_Purple"))
@@ -1417,20 +1614,37 @@ local function StyleRing(comp)
     Log("zone: wall look " .. Look.n .. " (" .. LOOK_NAME[Look.n] .. "): storm=" .. tostring(Look.mid ~= nil) .. " overlay=" .. tostring(over))
     return Look.mid ~= nil or over or Look.n == 3 or Look.n == 5
 end
+function BRX.Restyle() StyleRing(Look.comp); BRX.FENCE.View() end
 -- the colour may change while the match runs (looked at every 2 s)
 local function ZoneColorTick()
     if not OX.Valid(Look.comp) then return end
     local was = Look.hex
     ZoneColor()
-    if was ~= Look.hex then pcall(StyleRing, Look.comp); Log("zone: colour is now " .. (Look.hex ~= "" and "#" .. Look.hex or "purple")) end
+    if was ~= Look.hex then pcall(StyleRing, Look.comp); pcall(BRX.FENCE.View); Log("zone: colour is now " .. (Look.hex ~= "" and "#" .. Look.hex or "purple")) end
+end
+local function SaveLook()
+    local f = io.open(MOD_DIR .. "zonelook.txt", "w")
+    if f then f:write(Look.n .. "\n" .. Look.s .. "\n" .. (Look.mix and "mix" or Look.real and "real" or "ours") .. "\n" .. math.floor(BRX.STORM.SEE * 10 + 0.5) .. "\n" .. BRX.STORM.FLOW .. "\n" .. (Look.tint or 5)); f:close() end
+end
+function BRX.STORM.Speed(n)                                -- !zonelook flow 1-10
+    n = tonumber(n)
+    if n then BRX.STORM.FLOW = math.max(1, math.min(10, math.floor(n))); SaveLook() end
+    return BRX.STORM.FLOW
 end
 local function SetLook(n, strength)
+    Look.real, Look.mix = n == 6 or n == 7, n == 7
+    if Look.real then
+        n = 3
+        if strength and Look.mix then Look.tint = math.max(1, math.min(10, math.floor(strength)))
+        elseif strength then BRX.STORM.SEE = math.max(1, math.min(10, math.floor(strength))) / 10 end      -- how solid the storm in an own colour is
+        strength = nil
+    end
     Look.n = n
     if strength then Look.s = math.max(1, math.min(10, math.floor(strength))) end
-    local f = io.open(MOD_DIR .. "zonelook.txt", "w")
-    if f then f:write(tostring(n) .. "\n" .. tostring(Look.s)); f:close() end
+    SaveLook()
     if OX.Valid(Look.comp) then pcall(StyleRing, Look.comp) end
-    return LOOK_NAME[n]
+    pcall(BRX.FENCE.View)
+    return Look.mix and "the real zone and a clean wall of your colour" or Look.real and "the real Battle Royale zone" or LOOK_NAME[n]
 end
 
 -- pure: direction as a turn around the up axis, and the distance as a share of the radius
@@ -1559,12 +1773,34 @@ local function SpawnRing(gs, z)
     return a, comp
 end
 
+-- 2027-01-01 (owner: "I think the zone is ticking 2 times"): the game's storm hits twice a second with half the damage each. Twice the time
+-- between hits and twice the damage per hit = one hit a second, the same health lost per second. Both or none.
+function BRX.OneHit()
+    local G = BRX.OneHit_ or {}
+    BRX.OneHit_ = G
+    local cdo = StaticFindObject((STORM_GE:gsub("%.(.-)$", ".Default__%1")))
+    if not OX.Valid(cdo) or G.at == OX.Addr(cdo) then return end
+    G.at = OX.Addr(cdo)
+    local per, mag
+    local ok, err = pcall(function()
+        per = cdo.Period
+        mag = cdo.Executions[1].CalculationModifiers[1].ModifierMagnitude.ScalableFloatMagnitude
+        if per.Value ~= 1 or mag.Value ~= 1 then error("other numbers than expected: " .. tostring(per.Value) .. ", " .. tostring(mag.Value)) end
+        mag.Value = 2.0
+        per.Value = 2.0
+        if cdo.Period.Value ~= 2 or cdo.Executions[1].CalculationModifiers[1].ModifierMagnitude.ScalableFloatMagnitude.Value ~= 2 then
+            per.Value = 1.0; mag.Value = 1.0
+            error("the game did not take it")
+        end
+    end)
+    Log("zone: one hit a second: " .. (ok and "on" or "NOT possible, two half hits stay (" .. tostring(err) .. ")"))
+end
 local function StormOn(ps, on, level)
     local pawn = OX.Prop(ps, "PawnPrivate")
     if not OX.Valid(pawn) or OX.Bool(OX.Prop(pawn, "bTearOff")) then return false end       -- never touch a dying character
     local asl = StaticFindObject("/Script/GameplayAbilities.Default__AbilitySystemBlueprintLibrary")
     -- 2026-12-17 (25-player match, zone step up to 49 ms): this was looked up by name for every player crossing the line
-    if not OX.Valid(Zone.ge) then Zone.ge = LoadObj(STORM_GE) end
+    if not OX.Valid(Zone.ge) then Zone.ge = LoadObj(STORM_GE); pcall(BRX.OneHit) end
     local ge = Zone.ge
     local asc = OX.Valid(asl) and OX.Call(asl, "GetAbilitySystemComponent", pawn) or nil
     if not ge or not OX.Valid(asc) then return false, "storm effect not found" end
@@ -1588,6 +1824,129 @@ end
 -- OX players find them that way, hide them on their own screen and see their own purple wall instead. !zoneview shows the plain one.
 -- Not used, checked in the files: SM_FTUESideBounds (round) and SM_UnitCylinder (creator) are solid blocks for players without OX.
 BRX.FENCE = { name = "SM_CaptureHillSideBoundsRectv2", mesh = "/Game/VFX/Meshes/CaptureHill/SM_CaptureHillSideBoundsRectv2.SM_CaptureHillSideBoundsRectv2", n = 20, half = 100.69, high = 30, unit = 100, fit = 0.994 }
+-- THE REAL BATTLE ROYALE WALL (2026-12-30, owner: "I want the original zone that we have for BR to replace ours"). BP_CircleHazard only draws
+-- this object and moves it; which one it draws is set in each BR map, so a hazard made by us would draw nothing for friends. The object
+-- itself has model and storm paint in its own file: the host makes it, sends it to everybody and moves it with our circle. Read in the exe:
+-- its start and frame code cope without an owner (+0xb12f860, +0xb12f8f0). Never seen on a map without BR ground data before this day.
+-- Not its child BP_Hangman_SafeZone_Circle_Base: that one is abstract, the game refuses to make it (live 2026-12-30 15:51).
+BRX.REAL = { class = "/MOD_Hangman/Hazards/Common/BP_Hangman_SafeZone_Base.BP_Hangman_SafeZone_Base_C", v = 1, TALL = { 1, 10, 60 } }
+function BRX.REAL.On() return Look.real and not BRX.FENCE.plain and OX.Valid(BRX.REAL.a) or false end
+-- THE CHOSEN COLOUR (2026-12-30, owner: "the recolouring should also change it"). The storm's purple is baked into its picture; its only
+-- setting is a brightness. So with an own colour the storm is dimmed and our glass in that colour lies over it. No colour = untouched.
+function BRX.REAL.Paint()
+    local R, m = BRX.REAL, nil
+    if not OX.Valid(R.a) then return end
+    pcall(function() m = R.a.DMI_Ring end)
+    if not OX.Valid(m) then return end
+    local own = (Look.hex or "") ~= "" and not BRX.STORM.On()
+    if not own and not R.dim then return end               -- never touched: leave it as the game made it
+    local ok, err = pcall(function()
+        local p = FName("BiomeBrightnessCompensation")
+        R.bright = R.bright or tonumber(m:K2_GetScalarParameterValue(p)) or 1
+        m:SetScalarParameterValue(p, R.bright * (own and 0.35 or 1))
+    end)
+    if R.dim ~= own then Log("zone: real wall " .. (own and "dimmed for the chosen colour" or "back to its own purple") .. (ok and "" or " FAILED: " .. tostring(err)) .. ", brightness was " .. tostring(R.bright)) end
+    R.dim = own
+end
+-- pure: the game's colour c in the new hue r, g, b, as bright as before; nil = c is grey or white, that is no colour to change
+function BRX.REAL.Hue(c, r, g, b)
+    local hi, lo, top = math.max(c.R, c.G, c.B), math.min(c.R, c.G, c.B), math.max(r, g, b)
+    if hi <= 0 or (hi - lo) / hi < 0.15 or top <= 0 then return nil end
+    return { R = r / top * hi, G = g / top * hi, B = b / top * hi, A = c.A or 1 }
+end
+function BRX.REAL.Drop()
+    local R = BRX.REAL
+    if R.mine and OX.Valid(R.a) then pcall(function() R.a:K2_DestroyActor() end) end
+    R.a, R.mine, R.key, R.dim, R.bright = nil, nil, nil, nil, nil
+end
+function BRX.REAL.Hit(c, z)                                -- does a line through the wall hit it? from inside and from outside, on two sides
+    for _, d in ipairs({ { 1, 0.13 }, { -0.37, 1 } }) do
+        local near, far = { X = z.cx, Y = z.cy, Z = z.cz + 7 }, { X = z.cx + d[1] * z.r0 * 2, Y = z.cy + d[2] * z.r0 * 2, Z = z.cz + 7 }
+        for _, p in ipairs({ { near, far }, { far, near } }) do
+            local hit = c:K2_LineTraceComponent(p[1], p[2], true, false, false, {}, {}, {}, {})
+            if type(hit) ~= "boolean" then error("no answer from the game") end
+            if hit then return true end
+        end
+    end
+    return false
+end
+function BRX.REAL.Up(gs, z)                                -- host
+    local R = BRX.REAL
+    R.Drop()
+    if not Look.real then return end
+    local ok, err = pcall(function()
+        local cls = LoadObj(R.class)
+        if not cls then error("not in this mode") end
+        BRX.Keep(cls)
+        local gps = StaticFindObject("/Script/Engine.Default__GameplayStatics")
+        local at = { Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Translation = { X = z.cx, Y = z.cy, Z = z.cz }, Scale3D = { X = z.r0, Y = z.r0, Z = R.TALL[R.v] } }
+        local a = gps:BeginDeferredActorSpawnFromClass(gs, cls, at, 1, nil, 0)
+        if not OX.Valid(a) then error("the game made none") end
+        gps:FinishSpawningActor(a, at, 0)
+        R.a, R.mine, R.born = a, true, { z.cx, z.cy }
+        local c, root = OX.Prop(a, "SM_Hangman_Ring_NEW1"), a:K2_GetRootComponent()
+        local solid = OX.Valid(c) and tonumber(c:GetCollisionEnabled()) or -1
+        -- "no collision" is never sent, so what was just built is what every friend gets: a solid wall stays on this PC only
+        local pass, why = solid == 0, "off in its own file"
+        if solid ~= 0 then
+            local okt, hit = pcall(R.Hit, c, z)
+            pass, why = okt and hit == false, okt and (hit and "SOLID" or "on, but nothing in it to hit") or ("not known: " .. tostring(hit))
+        end
+        pcall(function() c:SetCollisionEnabled(0) end)
+        if pass then
+            a.bAlwaysRelevant = true
+            a.NetUpdateFrequency = 30.0
+            a:SetReplicates(true)
+            root:SetIsReplicated(true)                     -- place and size travel with this part (see FENCE.Piece: never SetReplicateMovement)
+        end
+        pcall(function() c:SetTranslucentSortPriority(19) end)      -- under our coloured wall, over windows
+        Log("zone: REAL BR wall is up, height " .. R.TALL[R.v] .. ", collision " .. why .. (pass and ", sent to everybody" or ", NOT sent: friends keep the other wall"))
+    end)
+    if not ok then Log("zone: REAL BR wall FAILED, ours stays: " .. tostring(err)); R.Drop() end
+end
+function BRX.REAL.Move(x, y, z, r)                         -- host, up to 30 times a second while it closes
+    local R = BRX.REAL
+    if not R.mine or not OX.Valid(R.a) then return end
+    local key = string.format("%.0f %.0f %.0f %d", x, y, r, R.v)
+    if key == R.key then return end
+    R.key = key
+    R.a:K2_SetActorLocation({ X = x, Y = y, Z = z }, false, {}, true)
+    R.a:SetActorScale3D({ X = r, Y = r, Z = R.TALL[R.v] })
+end
+-- 2027-01-01 (owner, a friend playing without OX: "they can see the zone, but from their view the distance is a few metres off"). The wall's paint
+-- is told the middle of the zone ONCE, when it is built on each PC ("Object Position BP", its construction script), and our middle wanders
+-- while it closes. Without OX nobody can correct that over there, so when the zone stands still the host sends a new wall, built at the
+-- right place; the old one goes a moment later, so there is never none.
+function BRX.REAL.Again(x, y, z, r)
+    local R, gs = BRX.REAL, OX.GetGameState()
+    if not R.mine or not OX.Valid(R.a) or not R.born or not gs then return end
+    if math.abs(x - R.born[1]) + math.abs(y - R.born[2]) < 50 then return end
+    local old, was = R.a, R.born
+    R.a, R.mine = nil, nil                                 -- Up must not delete it yet
+    R.Up(gs, { cx = x, cy = y, cz = z, r0 = r })
+    if not OX.Valid(R.a) then R.a, R.mine, R.born = old, true, { x, y } return end      -- keep the old one, don't try again here
+    if Look.mix then                                       -- the host's own two-part look comes from the old middle: it stays as it was
+        pcall(function() R.a.DMI_Ring:SetVectorParameterValue(FName("Object Position BP"), { R = was[1], G = was[2], B = z, A = 0 }) end)
+    end
+    BRX.FENCE.View()
+    Log(string.format("zone: real wall sent again, its middle had moved %.1f m", math.sqrt((x - was[1]) ^ 2 + (y - was[2]) ^ 2) / 100))
+    OX.Later(1500, function() if OX.Valid(old) then pcall(function() old:K2_DestroyActor() end) end end)
+end
+function BRX.REAL.Find()                                   -- a friend with OX: the host's real wall, then our own purple one goes
+    local R = BRX.REAL
+    if OX.Valid(R.a) or os.clock() < (R.at or 0) then return end
+    R.at, R.a, R.dim, R.bright = os.clock() + 5, nil, nil, nil
+    if not OX.Valid(StaticFindObject(R.class)) then return end      -- it arrives with the host's wall
+    for _, a in ipairs(BRX.ActorsOf(R.class) or {}) do
+        if tonumber(OX.Prop(a, "Role")) ~= 0 then R.a = a end
+    end
+    if OX.Valid(R.a) then
+        Log("zone: the host's REAL BR wall is here")
+        pcall(function() R.a.SM_Hangman_Ring_NEW1:SetTranslucentSortPriority(19) end)
+        if OX.Valid(Look.comp) then pcall(StyleRing, Look.comp) end
+        BRX.FENCE.View()
+    end
+end
 function BRX.FENCE.At(i, r)                                -- pure: piece i of a circle with radius r: x, y from the middle, its yaw, its length scale
     local n = BRX.FENCE.n
     local a = (i - 1) * 2 * math.pi / n
@@ -1641,6 +2000,7 @@ function BRX.FENCE.Drop()
     local F = BRX.FENCE
     for _, a in ipairs(F.list or {}) do if OX.Valid(a) then pcall(function() a:K2_DestroyActor() end) end end
     F.list = nil
+    BRX.REAL.Drop()
     BRX.PointAt(nil, nil, 4)
 end
 function BRX.FENCE.Up(gs, z)                               -- host: the centre piece (invisible, carries place and size for OX) and the 20 visible ones
@@ -1667,6 +2027,7 @@ function BRX.FENCE.Up(gs, z)                               -- host: the centre p
     end)
     if not ok then F.Drop(); return nil, tostring(err) end
     F.moved = z.r0
+    BRX.REAL.Up(gs, z)
     F.Dress(root, z.tall)
     BRX.PointAt(gs, root, z.custom and 5 or 6)
     F.Rest(gs, mesh, z, F.list, 2)
@@ -1720,6 +2081,7 @@ function BRX.FENCE.Dress(root, tall)                       -- any OX player: the
         c:SetCollisionEnabled(0)                           -- a new model can bring its own setting
         local unit, mn, mx = 50, {}, {}
         pcall(function() c:GetLocalBounds(mn, mx); if mx.X and mx.X - mn.X > 10 then unit = (mx.X - mn.X) / 2 end end)
+        F.ownUnit = unit
         c:SetRelativeScale3D({ X = F.unit / unit, Y = F.unit / unit, Z = RING_TALL / tall })
         pcall(function() c:SetCastShadow(false) end)
         StyleRing(c)
@@ -1740,9 +2102,12 @@ function BRX.FENCE.View()                                  -- on this screen onl
             pcall(function() c:SetHiddenInGame(not plain, false) end)
         end
     end
+    local real = BRX.REAL.On()                             -- with the real wall ours is only a tint, and only if this player chose a colour
     for _, c in ipairs({ F.own or false, Look.inner or false }) do
-        if c and OX.Valid(c) then pcall(function() c:SetHiddenInGame(plain, false) end) end
+        if c and OX.Valid(c) then pcall(function() c:SetHiddenInGame(plain or real and (Look.hex or "") == "", false) end) end
     end
+    BRX.REAL.Paint()
+    if OX.Valid(BRX.REAL.a) then pcall(function() BRX.REAL.a.SM_Hangman_Ring_NEW1:SetHiddenInGame(not real or BRX.STORM.On(), false) end) end      -- own colour: our wall is the storm, the purple one goes
     return seen
 end
 function BRX.FENCE.Collect(last, root)                     -- friend with OX: from the last piece back to the centre piece; true = all here
@@ -1758,7 +2123,45 @@ function BRX.FENCE.Collect(last, root)                     -- friend with OX: fr
     F.list = list
     return F.View() == F.n
 end
+-- 2027-01-01 (owner, a friend playing without OX: "the zone is accurate now but there are no effects for them"): the storm's screen effect is
+-- drawn by OX on each PC. The engine lets a host colour another player's screen without any mod there (ClientSetCameraFade), so whoever
+-- stands outside sees the zone's colour over the whole picture until they are back inside. The host has the real effect.
+BRX.TINT = { a = 0.28, again = 4 }
+function BRX.TINT.Send(ps, on, r, g, b)
+    local pc = OX.Prop(ps, "Owner")
+    if not OX.Valid(pc) then return false end
+    local function byte(v) return math.floor(math.max(0, math.min(1, v)) * 255 + 0.5) end
+    local a = on and BRX.TINT.a or 0
+    local ok, err = pcall(function()
+        pc:ClientSetCameraFade(on, { B = byte(b), G = byte(g), R = byte(r), A = 255 }, { X = -1.0, Y = a }, on and 0.3 or 0.0, false, on)
+    end)
+    if not ok and not BRX.TINT.err then BRX.TINT.err = true; Log("zone: screen colour for the others FAILED: " .. tostring(err)) end
+    return ok
+end
+function BRX.TINT.Sync(gs, off)                            -- host: everybody who is hurt by the storm right now, nobody else
+    local T = BRX.TINT
+    T.on = T.on or {}
+    if off and not next(T.on) then return end
+    local now, r, g, b = os.clock(), nil, nil, nil
+    for _, ps in ipairs(OX.PlayerStates(gs)) do
+        local key = OX.Addr(ps)
+        local had = T.on[key]
+        local want = not off and Zone.hurt[key] ~= nil and BRX.Alive(OX.Prop(ps, "PawnPrivate"))
+        if (want or had) and not BRX.Mine(ps) and not OX.PSIsBot(ps) then
+            if want and (not had or now - had >= T.again) then      -- again now and then: the game's own fades (respawn) end ours
+                if not r then r, g, b = ZoneColor() end
+                if T.Send(ps, true, r, g, b) and not had then Log("zone: screen colour sent to " .. OX.PSName(ps)) end
+                T.on[key] = now
+            elseif not want and had then
+                T.Send(ps, false, 0, 0, 0)
+                T.on[key] = nil
+            end
+        end
+    end
+    if off then T.on = {} end
+end
 local function ZoneEnd(gs)
+    pcall(BRX.TINT.Sync, gs, true)
     if Zone.hurt then for _, ps in ipairs(OX.PlayerStates(gs)) do if Zone.hurt[OX.Addr(ps)] then pcall(StormOn, ps, false, 1) end end end
     if Zone.ring and OX.Valid(Zone.ring) then pcall(function() Zone.ring:K2_DestroyActor() end) end
     if OX.Valid(BRX.marker) then pcall(function() BRX.marker:K2_DestroyActor() end) end
@@ -1816,6 +2219,7 @@ function BRX.HurtOutside(gs, cx, cy, r, level)            -- the storm on everyo
             end
         end
     end
+    pcall(BRX.TINT.Sync, gs)
 end
 local function ZoneTick(gs, comp)
     local a = OX.Addr(gs)
@@ -1930,7 +2334,8 @@ BRX.HELP = {
     zone = { "!zone off removes the zone of this match, !zone on brings it back at full size (host).",
         "Damage per second outside the wall: !zone damage 10 for every circle, !zone damage 5 10 15 20 30 for circle 1 to 5, !zone damage normal = as before." },
     zonespeed = { "!zonespeed fast or !zonespeed normal: how quickly the Battle Royale zone closes (host)." },
-    zonelook = { "!zonelook 1 to 5: how the wall looks. 1 storm, 2 taller storm, 3 see-through, 4 both, 5 old purple. Example: !zonelook 3 (host)." },
+    zonelook = { "!zonelook 1 to 7: how the wall looks. 6 real BR zone, 7 that and a wall of your colour, 1 storm, 2 taller, 3 see-through, 4 both, 5 old purple (host).",
+        "With your own Zone color: !zonelook 6 1 to !zonelook 6 10 = how solid the storm is. !zonelook flow 1 to 10 = how fast it moves." },
     zoneview = { "!zoneview shows you the zone's wall the way players without OX see it (blue). Again = your own wall. Only on your screen." },
     zonewhere = { "!zonewhere: tells the host how far they are inside or outside the wall." },
     start = { "!start skips the wait before the match (host). Stuck with no countdown? Type !start force" },
@@ -2210,6 +2615,124 @@ function BRX.AZ.Place(st)                                  -- pure: middle, size
     table.sort(keep, function(a, b) return far(a, x, y) < far(b, x, y) end)
     local e = keep[math.random(1, math.max(1, math.floor(#keep / 5)))]
     return { cx = x, cy = y, cz = z, r0 = r * 1.2 + 1500, fx = e.x, fy = e.y, starts = keep, last = e }
+end
+-- THE GAME'S OWN ZONE (2026-12-30, owner: "I want the actual zone being in our control, not some random element we create"): tried live.
+-- NEVER activate BP_CircleHazard on a map without the game's own zones: it asks its map zone (OwningZone) for its size without checking
+-- that there is one (crash 2026-12-30 15:33, reading 0x4d8 of nothing), and the other players would have no such zone either.
+-- So the place and size stay ours, and everything one sees and feels is the game's own: its wall model, storm damage and, from here on,
+-- its screen effect outside the ring (material M_PP_Hangman_OutofRing). Only on this player's own screen.
+BRX.ZFX = { paint = "/MOD_Hangman/GameplayAbilities/GameplayCues/Hazards/VFX/PlayerVFX/postProcess/M_PP_Hangman_OutofRing.M_PP_Hangman_OutofRing",
+    class = "/MOD_Hangman/Hazards/Common/BP_CameraModifier_HangmanRing.BP_CameraModifier_HangmanRing_C" }
+function BRX.ZFX.Ring()                                    -- the zone OX runs or the host sent; nil = none (the game's own zones have their own effect)
+    if Zone.ring and not Zone.off and OX.Valid(Zone.ring) then return Zone.ring end
+    local G = BRMap.gz
+    return G and OX.Valid(G.ring) and G.ring or nil
+end
+function BRX.ZFX.Off()
+    local X = BRX.ZFX
+    local m, cm = X.mod, X.cm
+    X.mod, X.cm, X.painted, X.was = nil, nil, nil, nil
+    if OX.Valid(m) and OX.Valid(cm) then pcall(function() cm:RemoveCameraModifier(m) end); Log("zone: screen effect off") end
+end
+function BRX.ZFX.Paint()                                   -- the effect in the player's own zone colour; its paint exists one frame after it went on
+    local X, hex = BRX.ZFX, Look.hex or ""
+    if hex == "" and not X.was or X.painted == hex or not OX.Valid(X.mod) then return end
+    local m = OX.Prop(X.mod, "DynamicMaterialInstance")
+    if not OX.Valid(m) then return end
+    X.painted = hex
+    local ok, err = pcall(function()
+        X.was = X.was or {}
+        local r, g, b = ZoneColor()
+        for _, k in ipairs({ "EdgeCOlor", "EmissiveColor", "TintColor" }) do      -- the first one is spelled like that in the game
+            if not X.was[k] then local v = m:K2_GetVectorParameterValue(FName(k)); X.was[k] = { R = v.R, G = v.G, B = v.B, A = v.A } end
+            local c = hex == "" and X.was[k] or BRX.REAL.Hue(X.was[k], r, g, b)
+            if c then m:SetVectorParameterValue(FName(k), c) end
+        end
+    end)
+    local w = {}
+    for k, v in pairs(X.was or {}) do w[#w + 1] = string.format("%s %.2f/%.2f/%.2f", k, v.R, v.G, v.B) end
+    Log("zone: screen effect colour " .. (hex == "" and "normal" or "#" .. hex) .. (ok and "" or " FAILED: " .. tostring(err)) .. " (game: " .. table.concat(w, ", ") .. ")")
+end
+function BRX.ZFX.Tick()                                    -- 5 times a second
+    local X, s = BRX.ZFX, BRMap.safe
+    if not X.Ring() or not s or (s.r or 0) <= 0 then if X.mod then X.Off() end return end
+    if not X.cls or not OX.Valid(X.cls) then               -- loaded when the zone starts, not at the moment somebody steps out
+        if X.none == BRMap.world then return end
+        X.cls = LoadObj(X.class)
+        if not X.cls then X.none = BRMap.world; Log("zone: the game's screen effect isn't in this mode") return end
+        BRX.Keep(X.cls)
+    end
+    local me = OX.LocalPS()
+    local pawn = OX.Valid(me) and OX.Prop(me, "PawnPrivate") or nil
+    local out = false
+    if BRX.Alive(pawn) then
+        pcall(function() local l = pawn:K2_GetActorLocation(); out = (l.X - s.x) ^ 2 + (l.Y - s.y) ^ 2 > s.r ^ 2 end)
+    end
+    if X.mod and out then
+        X.Paint()
+        -- a guest with OX has the real effect: the plain colour the host sends to everybody goes
+        if Zone.guest and OX.Valid(X.cm) then pcall(function() if math.abs(X.cm.FadeAmount - BRX.TINT.a) < 0.02 then X.cm:StopCameraFade() end end) end
+    end
+    if out == (X.mod ~= nil) then return end
+    if not out then X.Off() return end
+    local pc = OX.LocalPC()
+    local cm = OX.Valid(pc) and OX.Prop(pc, "PlayerCameraManager") or nil
+    if not OX.Valid(cm) then return end
+    local m = cm:AddNewCameraModifier(X.cls)
+    if OX.Valid(m) and (Look.hex or "") ~= "" then         -- 2026-12-30 (owner: "a brief moment the zone is purple, then it switches")
+        local okp, e = pcall(function()
+            local base = LoadObj(X.paint)
+            if not base then error("effect paint not found") end
+            m.DynamicMaterialInstance = StaticFindObject("/Script/Engine.Default__KismetMaterialLibrary"):CreateDynamicMaterialInstance(m, base, FName("None"), 0)
+        end)
+        if not okp then Log("zone: screen effect starts purple: " .. tostring(e)) end
+    end
+    if OX.Valid(m) then X.mod, X.cm = m, cm; X.Paint(); Log("zone: screen effect on (outside the ring)")
+    else X.none, X.cls = BRMap.world, nil; Log("zone: the game made no screen effect") end
+end
+-- THE WALL GLIDES (2026-12-30, owner: "its movement is a little sluggish"): the zone is worked out once a second (Battle Royale) or 4 times
+-- (!addzone), and the purple wall jumped with it. Between two steps it now goes on at the same speed, on this screen only.
+BRX.GLIDE = {}
+function BRX.GLIDE.Step(S, now, x, y, r)                   -- pure: S = memory; the last known place -> where to draw the wall now
+    if not S.r or math.abs(r - S.r) > math.max(3000, S.r * 0.25) or (x - S.x) ^ 2 + (y - S.y) ^ 2 > 10000 ^ 2 then      -- first time, or another zone
+        S.x, S.y, S.r, S.at, S.gap, S.vx, S.vy, S.vr, S.t = x, y, r, now, 1, 0, 0, 0, now
+        S.dx, S.dy, S.dr = x, y, r
+        return x, y, r, true
+    end
+    if x ~= S.x or y ~= S.y or r ~= S.r then
+        local gap = now - S.at
+        if gap >= 0.02 and gap < 2.5 then S.vx, S.vy, S.vr, S.gap = (x - S.x) / gap, (y - S.y) / gap, (r - S.r) / gap, gap
+        else S.vx, S.vy, S.vr, S.gap = 0, 0, 0, 1 end      -- it stood still until now: the speed is known at the next step
+        S.x, S.y, S.r, S.at = x, y, r, now
+    end
+    local t = now - S.at
+    if t > S.gap * 1.6 then t = 0 end                      -- no news: it stopped, so back to where it really is
+    local k = 1 - math.exp(-math.min(0.25, math.max(0, now - S.t)) * 9)
+    S.t = now
+    local ox, oy, od = S.dx, S.dy, S.dr
+    S.dx, S.dy, S.dr = ox + (x + S.vx * t - ox) * k, oy + (y + S.vy * t - oy) * k, od + (r + S.vr * t - od) * k
+    return S.dx, S.dy, math.max(1, S.dr), math.abs(S.dx - ox) + math.abs(S.dy - oy) + math.abs(S.dr - od) > 0.5
+end
+function BRX.GLIDE.Tick()                                  -- 30 times a second: two reads, two more calls only while it moves
+    local F, W, ring = BRX.FENCE, BRX.GLIDE, BRX.ZFX.Ring()
+    if not ring or not OX.Valid(F.own) or not F.ownUnit then W.S = nil return end
+    local key = OX.Addr(F.own)
+    if not W.S or W.S.key ~= key then W.S = { key = key } end
+    local l, sc = ring:K2_GetActorLocation(), ring:GetActorScale3D()
+    if not l or not sc or not l.X or (sc.X or 0) <= 0 then return end      -- the host took it away
+    local first, now = W.S.r == nil, os.clock()
+    local x, y, r = W.Step(W.S, now, l.X, l.Y, sc.X * F.unit)
+    local d = W.S.drawn                                    -- against what is on the screen: one frame alone can be less than half a centimetre
+    local moved = not d or math.abs(x - d[1]) + math.abs(y - d[2]) + math.abs(r - d[3]) > 0.5
+    if moved then W.S.drawn, W.busy = { x, y, r }, now + 1 end
+    if first then F.own:SetAbsolute(true, true, true) end  -- from now on it doesn't jump with the middle piece
+    if not BRX.STORM.On() or now - (W.sent or -1) >= 0.03 then W.sent = now; BRX.REAL.Move(x, y, l.Z, r) end      -- own colour: it is hidden here, friends get 30 a second
+    if first or moved then
+        F.own:K2_SetWorldLocation({ X = x, Y = y, Z = l.Z }, false, {}, true)
+        F.own:SetWorldScale3D({ X = r / F.ownUnit, Y = r / F.ownUnit, Z = RING_TALL })
+    end
+    if not first and now > (W.busy or 0) then BRX.REAL.Again(l.X, l.Y, l.Z, sc.X * F.unit) end      -- it stands still
+    if first then Log("zone: wall glides on this screen") end
 end
 -- SPAWN INSIDE (2026-12-25, owner: "whenever people spawn back they spawn inside the zone too"). The game picks its own start points,
 -- which are outside once the circle is smaller. The host moves such a new body at once to a safe place inside: a start point of the map,
@@ -2638,6 +3161,7 @@ function BRX.GuestRing(comp)
     end
     if not G.r0 and idx >= 1 then G.r0 = r / math.max(ZONE_STEPS[math.min(idx, #ZONE_STEPS)], 0.05) end
     BRMap.safe = { x = x, y = y, r = r, z = z }
+    if G.fence then BRX.REAL.Find() end
     RingParams(x, y, z, r)
     local share = tall - (G.fence and 1 or RING_TALL)
     if not G.custom and G.r0 and idx >= 1 and share > 0.0005 and share < 5 then       -- an older host doesn't send it: then only the wall itself is drawn
@@ -6868,7 +7392,7 @@ local function OnCommand(text, sender, isLocal)
     if not where then Say("Not in a lobby or match.") return end
 
     if cmd == "help" then
-        Say("Match: !start [force] !restart !endmatch !timeleft !time <set|add|remove> <m:ss> !zonelook <1-4> !zonespeed <fast|normal>")
+        Say("Match: !start [force] !restart !endmatch !timeleft !time <set|add|remove> <m:ss> !zonelook <1-6> !zonespeed <fast|normal>")
         Say("How does a command work? Type !help and its name, like !help addzone")
         Say("Party modes: !modes shows them, !mode juggernaut | potato | switch | roulette | vampire | bounty | mix, !mode off, !score. Players can vote: !votemode <name>")
         Say("Zone in any mode: !addzone (asks you how many circles, the times and the damage) | !addzone damage 10 | !addzone again | !addzone off")
@@ -7066,7 +7590,10 @@ local function OnCommand(text, sender, isLocal)
     if cmd == "zonelook" then
         local n = tonumber(rest:match("%d+") or "")
         if not authority then Say("Only the host can !zonelook.")
-        elseif not n or n < 1 or n > 5 then Say("Zone wall: !zonelook 1 storm, 2 taller storm, 3 see-through, 4 both, 5 old purple (now " .. Look.n .. "). See-through: !zonelook 3 <1-10>")
+        elseif OX.Lower(rest):match("^%s*flow") or OX.Lower(rest):match("^%s*speed") then
+            local was = rest:match("%d+")
+            Say("Storm flow: " .. BRX.STORM.Speed(was) .. " of 10" .. (was and "" or ". !zonelook flow 1 to !zonelook flow 10") .. (BRX.STORM.Want() and "" or " (only seen with your own Zone color)"))
+        elseif not n or n < 1 or n > 7 then Say("Zone wall: !zonelook 6 the real BR zone, 7 the real zone and a wall of your colour, 1 storm, 2 taller storm, 3 see-through, 4 both, 5 old purple (now " .. (Look.mix and 7 or Look.real and 6 or Look.n) .. "). See-through: !zonelook 3 <1-10>")
         else
             local name = SetLook(math.floor(n), tonumber(rest:match("%d+%s+(%d+)") or ""))
             Say("Zone wall look " .. math.floor(n) .. ": " .. name .. (n == 3 and (", strength " .. Look.s .. " of 10") or ""))
@@ -7591,6 +8118,25 @@ OX.GameLoop(300, function()
     if not ok then BRX.Warm.q = nil; Log("warm-up ERROR: " .. tostring(err)) end
 end)
 
+OX.GameLoop(33, function()
+    if BRX.FENCE.own then BRX.Part("storm colour", BRX.STORM.Tick) end
+end)
+-- The wall between two steps of the zone. 2026-12-30 (owner: "stutters whenever the zone closes", at 145 FPS): 30 steps a second are seen as
+-- jumps of the wall's edge. While it moves it goes with every frame now, standing still 30 looks a second as before.
+OX.GameLoop(1, function()
+    local W = BRX.GLIDE
+    if W.err or not BRX.FENCE.own then return end
+    local now = os.clock()
+    if now > (W.busy or 0) and now - (W.looked or -1) < 0.03 then return end
+    W.looked = now
+    local ok, err = BRX.Part("wall glide", W.Tick)
+    if not ok then W.err = true; Log("zone: glide ERROR: " .. tostring(err)) end
+end)
+OX.GameLoop(200, function()                                -- the game's own screen effect outside the ring
+    if BRX.ZFX.err or not BRMap.safe and not BRX.ZFX.mod then return end
+    local ok, err = BRX.Part("zone screen", BRX.ZFX.Tick)
+    if not ok then BRX.ZFX.err = true; Log("zone: screen effect ERROR: " .. tostring(err)); pcall(BRX.ZFX.Off) end
+end)
 OX.GameLoop(250, function()                                -- party modes
     if not BRX.PM.def then return end
     local ok, err = BRX.Part("party mode", BRX.PM.Tick)

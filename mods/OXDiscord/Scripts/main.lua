@@ -106,7 +106,7 @@ end
 
 local function Embed(title, desc, color, fields)
     local e = { title = title, description = desc, color = color, fields = fields,
-                footer = { text = "OX Ranked  -  Season 1" }, timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ") }
+                footer = { text = "OX Ranked" }, timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ") }
     return { embeds = { e } }
 end
 

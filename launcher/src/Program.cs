@@ -42,7 +42,7 @@ namespace OXLauncher
 
     public partial class MainForm : Form
     {
-        public const string Version = "0.3.34";
+        public const string Version = "0.3.35";
         const string GameExe = "PortalWars2-Win64-Shipping";
         const string SteamAppId = "2918300";
 
@@ -489,10 +489,11 @@ namespace OXLauncher
             File.WriteAllBytes(p, b);
         }
         // Writes are limited to a few config files the page edits.
-        static readonly string[] Writable = { @"OXDiscord\config.txt", @"MatchReporter\testmode.txt", BrSettings, BrItems, BrEffects, ZoneColor, BannedSongs, OthersSkins, TpFov, TpSide, TpWall };
+        static readonly string[] Writable = { @"OXDiscord\config.txt", @"MatchReporter\testmode.txt", BrSettings, BrItems, BrEffects, ZoneColor, BannedSongs, OthersSkins, TpFov, TpSide, TpWall, WelcomeText };
+        const string WelcomeText = @"MatchReporter\welcome.txt";   // the host's chat line when players join (2027-01-01); "off" = none
         const string TpSide = @"OXSkins\tpside.txt", TpWall = @"OXSkins\tpwall.txt";   // F6 shoulder + swap key, wall camera (2026-12-20)
         const string BrEffects = @"HostTools\effects.txt", ZoneColor = @"HostTools\zonecolor.txt", BannedSongs = @"OXMusic\banned_songs.txt";
-        static readonly string[] WritableInGame = { BrSettings, BrItems, BrEffects, ZoneColor, BannedSongs, OthersSkins, TpFov, TpSide, TpWall };
+        static readonly string[] WritableInGame = { BrSettings, BrItems, BrEffects, ZoneColor, BannedSongs, OthersSkins, TpFov, TpSide, TpWall, WelcomeText };
         const string TpFov = @"OXSkins\tpfov.txt";          // third-person field of view (OXSkins reads it every second while F6 is on)
         const string OthersSkins = @"OXSkins\others.txt";     // "off" = other players' OX looks hidden (OXSkins, from the next match)
         const string BrItems = @"HostTools\items.txt";

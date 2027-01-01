@@ -55,6 +55,8 @@ const COMMANDS = [
     ["!r 3", "Removes 3 bots.", "host"],
     ["!r bots", "Removes every bot.", "host"],
     ["!players", "Lists everybody.", "host"],
+    ["!welcome Hi everyone", "Your own message when players join. The OX Discord link is added by itself.", "host"],
+    ["!welcome off", "No welcome message. !welcome on brings it back, !welcome default uses the normal one.", "host"],
     ["!kick name", "Removes a player.", "host"],
     ["!kick all", "Removes everybody but you. Type it twice.", "host"],
     ["!kick blue", "Removes your own team, but not you. Type it twice.", "host"],

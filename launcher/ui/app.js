@@ -328,6 +328,7 @@ const OTHERS_FILE = "OXSkins\\others.txt";
 const TPFOV_FILE = "OXSkins\\tpfov.txt", TPSIDE_FILE = "OXSkins\\tpside.txt", TPWALL_FILE = "OXSkins\\tpwall.txt";
 // keys the shoulder swap may use: a letter, a digit word or F1-F12 (names as UE4SS Key.* knows them)
 const TP_KEY_OK = /^([A-Z]|F([1-9]|1[0-2])|ZERO|ONE|TWO|THREE|FOUR|FIVE|SIX|SEVEN|EIGHT|NINE|MIDDLE_MOUSE_BUTTON|THUMB_MOUSE_BUTTON|THUMB_MOUSE_BUTTON2|TAB|CAPS_LOCK)$/;
+const WELCOME_FILE = "MatchReporter\\welcome.txt";
 const FX_FILE = "HostTools\\effects.txt", ZONE_FILE = "HostTools\\zonecolor.txt", ZONE_DEFAULT = "#b340ff";
 const FX_BUILTIN = { shield: ITEM_FX.shield, heal: ITEM_FX.heal, speed: ITEM_FX.speed, damage: ["Shoots, reloads and runs faster", "Seconds it lasts", 30],
   storm: ["The zone can't hurt you", "Seconds it lasts", 30], jump: ["Big jump", "How high (1 to 8)", 8], ice: ["Slides very fast", "Seconds it lasts", 30] };
@@ -479,6 +480,8 @@ async function refresh() {
     const zc = ((await host.call("readMod", { path: ZONE_FILE }).catch(() => null)) || "").trim();
     if (document.activeElement !== $("#zoneColor")) $("#zoneColor").value = /^#[0-9a-f]{6}$/i.test(zc) ? zc.toLowerCase() : ZONE_DEFAULT;
     if (!itemsDirty) { items = parseItems(await host.call("readMod", { path: ITEM_FILE }).catch(() => null)); renderItems(); }
+    const hello = (await host.call("readMod", { path: WELCOME_FILE }).catch(() => null)) || "";
+    if (document.activeElement !== $("#welcomeText")) $("#welcomeText").value = hello.trim();
     const cfg = await host.call("readMod", { path: "OXDiscord\\config.txt" }).catch(() => null);
     const m = cfg && cfg.match(/^\s*webhook_url\s*=\s*(\S*)/m);
     $("#webhook").value = m ? m[1] : "";
@@ -627,6 +630,10 @@ $("#browseGame").addEventListener("click", async () => { data.state = await call
 $("#pickHero").addEventListener("click", async () => { const r = await call("hero.pick"); if (r !== null) { setHero(r); toast("Hero art set."); } });
 $("#clearHero").addEventListener("click", async () => { await call("hero.clear"); setHero("hero.png"); });
 $("#afterLaunch").addEventListener("change", (e) => call("setSetting", { key: "afterLaunch", value: e.target.value }));
+$("#welcomeSave").addEventListener("click", async () => {
+  const text = $("#welcomeText").value.replace(/\s+/g, " ").trim();
+  try { await call("writeMod", { path: WELCOME_FILE, text }); $("#welcomeText").value = text; toast(/^off$/i.test(text) ? "Welcome message is off." : text ? "Welcome message saved." : "The normal welcome message is back."); } catch (e) { /* call() showed it */ }
+});
 $("#zoneColor").addEventListener("change", async () => {
   try { await call("writeMod", { path: ZONE_FILE, text: $("#zoneColor").value + "\n" }); toast("Zone color saved."); } catch (e) { /* call() showed it */ }
 });
