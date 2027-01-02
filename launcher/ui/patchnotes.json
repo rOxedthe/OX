@@ -1,5 +1,16 @@
 [
   {
+    "version": "0.4.1",
+    "date": "2027-01-02",
+    "title": "OX Alpha: fewer stutters, better shuffle",
+    "items": [
+      "Fixed many short stutters in matches with OX skins. Big parts of a skin were built again at every respawn. Now each part is made once and then kept.",
+      "Skin files are no longer thrown away on the loading screen while they are still needed. That caused stutters at the start of a match.",
+      "!shuffle now deals everybody into even teams with other teammates. Before, it could just swap two players. If everybody is on one team, it splits them over two.",
+      "The stutter and shuffle fixes passed our own checks, but haven't been tried in real matches yet. Press Send log when something breaks. For !shuffle, the host needs this version."
+    ]
+  },
+  {
     "version": "0.4.0",
     "date": "2027-01-02",
     "title": "OX Alpha: Super Vampire",

@@ -1145,7 +1145,10 @@ function BAKE.Finish(j)
 end
 -- 2026-12-25 (dubl's log: 33 s in the menu, then every respawn of a friend's skin was built the old way, 1.5 s of work each time, up to
 -- 300 slow frames a minute; ready models: 0.06 s): the skins of the people who are here come first, and go on during the match.
--- mode: nil = menu, everything | "small" = playing, only small files (their one engine call stays short) | "any" = dead or watching
+-- mode: nil = menu, everything | "small" = playing, small files first | "any" = dead or watching
+-- 2027-01-02 (owner: "the performance has been really bad"; log: 25 s in the menu, then the 16 big pieces of the Valk waited for a long death
+-- that never came, so every respawn built them again: 298 steps over 8 ms in 10 minutes). Big ones are made while playing too, after the small
+-- ones: their one engine call is 23 ms for the biggest (44,000 triangles), once, instead of 8-22 ms per piece on every respawn.
 BAKE.SMALL = 120000
 function BAKE.Size(q)
     if not q.size then
@@ -1156,15 +1159,20 @@ function BAKE.Size(q)
     return q.size
 end
 function BAKE.May(q, mode)
-    return mode == nil or ((q.mine or q.here) and (mode == "any" or BAKE.Size(q) <= BAKE.SMALL)) or false
+    return mode == nil or q.mine or q.here or false
 end
 function BAKE.Pick(mode)                           -- the next piece: my own, then the people here, then the rest
     local best, rank
     for i, q in ipairs(BAKE.q) do
-        local r = q.mine and 1 or q.here and 2 or 3
+        local r = (q.mine and 1 or q.here and 2 or 3) + (mode == "small" and BAKE.Size(q) > BAKE.SMALL and 2 or 0)
         if (not rank or r < rank) and BAKE.May(q, mode) then best, rank = i, r; if r == 1 then break end end
     end
     return best and table.remove(BAKE.q, best) or nil
+end
+function BAKE.Mine()                               -- is a piece of my own skin still waiting?
+    if BAKE.job and BAKE.job.mine then return true end
+    for _, q in ipairs(BAKE.q) do if q.mine then return true end end
+    return false
 end
 function BAKE.Here(keys)                           -- keys of the pieces worn by people who are here now
     for _, q in ipairs(BAKE.q) do q.here = keys[q.key] end
@@ -1348,6 +1356,8 @@ OX.GameLoop(5000, function()
     -- 2026-12-20 (Dubl's log: in a match the copy was dropped at 150 MB, and the next respawn read all 68 Valk/other pieces
     -- again - two 1-2 minute bursts of 8 ms+ freezes, 3 a second): keep it for the whole match, let go in menus only
     if OX.InMatch() then return end
+    -- 2027-01-02 (log: 55 files let go on the loading screen, all read again 18 s later at the first spawn: 317 steps over 8 ms)
+    if BAKE.Mine() then return end
     local kb = collectgarbage("count")
     if kb < 150 * 1024 then return end
     local n = OxmCacheN
@@ -4829,7 +4839,7 @@ OX.GameLoop(15, function()
     local pawn, inMatch = MyPawn(), OX.InMatch()
     if pawn and not inMatch then return end
     if look then BAKE.look = now + 3; pcall(BAKE.Players, inMatch) end
-    if inMatch then                                -- only the skins of people in this match; big ones while you are dead or watching
+    if inMatch then                                -- only the skins of people in this match; small ones first while you play
         if BAKE.job or #BAKE.q > 0 then BAKE.Tick(pawn and 0.0015 or 0.004, pawn and "small" or "any") end
         return
     end

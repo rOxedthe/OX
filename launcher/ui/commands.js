@@ -71,7 +71,7 @@ const COMMANDS = [
   ["Lobby", "", [
     ["!team name 2", "Puts a player on team 2.", "host"],
     ["!swap name name", "Trades the teams of two players.", "host"],
-    ["!shuffle", "Mixes the teams.", "host"],
+    ["!shuffle", "Mixes everybody into even teams, in the lobby.", "host"],
     ["!spec name", "Makes a player a spectator. !unspec name brings them back.", "host"],
     ["!lock", "Nobody new can join. !unlock opens it again.", "host"],
     ["!limit 8", "At most 8 players. 0 = no limit.", "host"],

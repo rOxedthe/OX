@@ -1692,28 +1692,44 @@ BRX.POINT = 970000
 -- so the teams are compared 1.5 s later; unchanged = we move the players ourselves, and only say what really happened.
 BRX.SHUF = {}
 function BRX.SHUF.Read(vm)                                 -- who sits where: { addr = { lp =, team = } }, how many players, how many teams
-    local at, n, teams = {}, 0, 0
+    local at, n, teams, ids = {}, 0, 0, {}
     OX.EachObj(OX.Prop(vm, "Teams"), function(t)
         local id = nil
         pcall(function() id = t.TeamID.TeamID end)
         if id == nil then return end
-        teams = teams + 1
+        teams = teams + 1; ids[teams] = id
         OX.EachObj(OX.Prop(t, "Players"), function(lp) n = n + 1; at[OX.Addr(lp)] = { lp = lp, team = id, n = n } end)
     end)
-    return at, n, teams
+    return at, n, teams, ids
 end
-function BRX.SHUF.Plan(at)                                 -- pure: the same seats, dealt out again; never exactly as before (if that is possible)
-    local who, seats, mixed = {}, {}, false
-    for k, p in pairs(at) do who[#who + 1] = { k = k, n = p.n } end
+-- 2027-01-02 (owner: "the shuffle command didn't work"; log: 5 players, 2 moved): it only dealt out the SAME seats again, so 4 + 1 stayed 4 + 1
+-- with two people swapped. Now: even teams (sizes differ by 1 at most), everybody on one team = split over two, and other teammates than before.
+function BRX.SHUF.Plan(at, ids)                            -- pure: who goes where = { addr = team }, how many change team; nil = can't
+    local who, used, has = {}, {}, {}
+    for k, p in pairs(at) do who[#who + 1] = { k = k, n = p.n, team = p.team } end
     table.sort(who, function(a, b) return a.n < b.n end)
-    for i, w in ipairs(who) do seats[i] = at[w.k].team; if seats[i] ~= seats[1] then mixed = true end end
-    if not mixed then return nil end
-    for _ = 1, 50 do
-        for i = #seats, 2, -1 do local j = math.random(i); seats[i], seats[j] = seats[j], seats[i] end
-        local plan, moved = {}, 0
-        for i, w in ipairs(who) do plan[w.k] = seats[i]; if seats[i] ~= at[w.k].team then moved = moved + 1 end end
-        if moved > 0 then return plan, moved end
+    for _, w in ipairs(who) do if not has[w.team] then has[w.team] = true; used[#used + 1] = w.team end end
+    for _, id in ipairs(ids) do if #used < 2 and not has[id] then has[id] = true; used[#used + 1] = id end end
+    if #who < 2 or #used < 2 then return nil end
+    local function mix(t) for i = #t, 2, -1 do local j = math.random(i); t[i], t[j] = t[j], t[i] end end
+    local best, bestMoved, score = nil, 0, -1
+    for _ = 1, 60 do
+        local seats, moved, pairs2 = {}, 0, 0
+        mix(used)                                          -- which team gets the odd player is random too
+        for i = 1, #who do seats[i] = used[(i - 1) % #used + 1] end
+        mix(seats)
+        for i, w in ipairs(who) do
+            if seats[i] ~= w.team then moved = moved + 1 end
+            for j = i + 1, #who do if (seats[i] == seats[j]) ~= (w.team == who[j].team) then pairs2 = pairs2 + 1 end end
+        end
+        local sc = (pairs2 > 0 and 1000 or 0) + math.min(moved, math.ceil(#who / 2))      -- new teammates first, then at least half of them moving
+        if moved > 0 and sc > score then
+            best, bestMoved, score = {}, moved, sc
+            for i, w in ipairs(who) do best[w.k] = seats[i] end
+            if sc >= 1000 + math.ceil(#who / 2) then break end
+        end
     end
+    return best, bestMoved
 end
 function BRX.SHUF.Moved(a, b)
     local n = 0
@@ -1733,12 +1749,12 @@ function BRX.SHUF.Go()
     local function still() return OX.Valid(vm) and OX.Addr(GetLobbyVM()) == OX.Addr(vm) end      -- the match may have started meanwhile
     OX.Later(1500, function()
         if not still() then S.busy = nil return end
-        local now = S.Read(vm)
+        local now, _, _, ids = S.Read(vm)
         local moved = S.Moved(before, now)
         Log("shuffle: the game moved " .. moved .. " of " .. n .. " players in " .. teams .. " teams" .. (ok and "" or " (" .. tostring(err) .. ")"))
-        if moved > 0 then done("Teams shuffled") return end
-        local plan = S.Plan(now)
-        if not plan then done("Everybody is on the same team. Use !team <player> <number> to split up.") return end
+        if moved > 1 and moved * 2 >= n then done("Teams shuffled: " .. moved .. " of " .. n .. " players changed team") return end
+        local plan = S.Plan(now, ids)
+        if not plan then done("Shuffle failed: there is nobody to swap. Use !team <player> <number>.") return end
         local pass, last = 0, nil
         local function push()                              -- a full team says no: whoever is still wrong gets another try when seats are free
             pass = pass + 1
@@ -1762,7 +1778,7 @@ function BRX.SHUF.Go()
                 if left > 0 and pass < 7 then push() return end
                 local m = S.Moved(before, S.Read(vm))
                 Log("shuffle: moved by OX: " .. m .. " of " .. n .. ", tries " .. pass)
-                done(m > 0 and "Teams shuffled" or "Shuffle failed: the game didn't let OX move anybody")
+                done(m > 0 and ("Teams shuffled: " .. m .. " of " .. n .. " players changed team") or "Shuffle failed: the game didn't let OX move anybody")
             end)
         end
         push()
@@ -2451,7 +2467,7 @@ BRX.HELP = {
     addbot = { "!addbot 3 adds 3 bots, !removebot 3 takes 3 away, !r bots removes all of them. 1 to 10 at a time, in a match (host)." },
     team = { "!team <player> <number> puts a player on that team, in the lobby (host). Example: !team bob 2" },
     swap = { "!swap <player> <player> trades their teams, in the lobby (host). Example: !swap bob amy" },
-    shuffle = { "!shuffle mixes the teams, in the lobby (host)." },
+    shuffle = { "!shuffle mixes everybody into even teams, in the lobby (host)." },
     spec = { "!spec <player> makes a player a spectator, !unspec <player> brings them back, in the lobby (host). Example: !spec bob" },
     lock = { "!lock: nobody new can join. !unlock: open again (host)." },
     whitelist = { "!whitelist on: only trusted players can join. !trust bob adds bob, !untrust bob removes bob, !whitelist off ends it (host)." },
