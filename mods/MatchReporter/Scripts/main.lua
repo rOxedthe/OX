@@ -308,8 +308,13 @@ local function Snapshot(gs, useCache)
         local isBot, team = nil, nil
         if pi then isBot, team = pi.bot, pi.team else isBot, team = OX.PSIsBot(ps), OX.PSTeam(ps) end
         local id = pa and M.ids and M.ids[pa] or nil
+        -- 2027-01-02 (guests' logs: 15-20 ms every 30 s; 13 of 17 ids can't be read on a guest's PC and each miss was searched again every
+        -- time): the backup snapshot tries twice per player. The end-of-match snapshot still reads everything fresh.
+        local tries = pa and M.idTries and M.idTries[pa] or 0
+        if id == nil and tries >= 2 then id = "" end
         if id == nil then
             id = OX.PSId(ps)
+            if pa and id == "" then M.idTries = M.idTries or {}; M.idTries[pa] = tries + 1 end
             if pa and (id ~= "" or isBot) then M.ids = M.ids or {}; M.ids[pa] = id end
         end
         local hk = M and M.kd and M.kd[name]

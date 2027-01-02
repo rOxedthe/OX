@@ -3,7 +3,7 @@
 A free community client for **Splitgate 2** lobby hosts: ranked battle royale, the OX Pass, host tools and hosting performance mods, installed and kept up to date by the **OX Launcher**.
 
 > [!WARNING]
-> **OX is in beta testing.** The launcher and mods are still unstable: expect bugs, crashes and frequent updates. When something breaks, press **Send log** in the launcher and tell us in the [OX Discord](https://discord.gg/u5ZtppYxDP).
+> **OX is in alpha.** New features keep coming and some have not been tried in many real matches yet: expect bugs, crashes and frequent updates. When something breaks, press **Send log** in the launcher and tell us in the [OX Discord](https://discord.gg/u5ZtppYxDP).
 
 ## For players and hosts
 

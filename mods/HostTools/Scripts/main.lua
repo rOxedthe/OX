@@ -1688,6 +1688,102 @@ end
 -- models): the host hangs a hidden point on the wall and one on the event marker. There are only a few TargetPoints in a match, so
 -- a guest finds those at once and reads the wall as the point's owner. X = 1 wall, 2 event marker. Older guests ignore them.
 BRX.POINT = 970000
+-- !shuffle (2027-01-01, a friend as host in a BR lobby: nothing happened, yet it said "Teams shuffled"). The game's own shuffle gives no answer,
+-- so the teams are compared 1.5 s later; unchanged = we move the players ourselves, and only say what really happened.
+BRX.SHUF = {}
+function BRX.SHUF.Read(vm)                                 -- who sits where: { addr = { lp =, team = } }, how many players, how many teams
+    local at, n, teams = {}, 0, 0
+    OX.EachObj(OX.Prop(vm, "Teams"), function(t)
+        local id = nil
+        pcall(function() id = t.TeamID.TeamID end)
+        if id == nil then return end
+        teams = teams + 1
+        OX.EachObj(OX.Prop(t, "Players"), function(lp) n = n + 1; at[OX.Addr(lp)] = { lp = lp, team = id, n = n } end)
+    end)
+    return at, n, teams
+end
+function BRX.SHUF.Plan(at)                                 -- pure: the same seats, dealt out again; never exactly as before (if that is possible)
+    local who, seats, mixed = {}, {}, false
+    for k, p in pairs(at) do who[#who + 1] = { k = k, n = p.n } end
+    table.sort(who, function(a, b) return a.n < b.n end)
+    for i, w in ipairs(who) do seats[i] = at[w.k].team; if seats[i] ~= seats[1] then mixed = true end end
+    if not mixed then return nil end
+    for _ = 1, 50 do
+        for i = #seats, 2, -1 do local j = math.random(i); seats[i], seats[j] = seats[j], seats[i] end
+        local plan, moved = {}, 0
+        for i, w in ipairs(who) do plan[w.k] = seats[i]; if seats[i] ~= at[w.k].team then moved = moved + 1 end end
+        if moved > 0 then return plan, moved end
+    end
+end
+function BRX.SHUF.Moved(a, b)
+    local n = 0
+    for k, p in pairs(a) do if b[k] and b[k].team ~= p.team then n = n + 1 end end
+    return n
+end
+function BRX.SHUF.Go()
+    local S, vm = BRX.SHUF, GetLobbyVM()
+    if S.busy and os.clock() - S.busy < 12 then Say("Still shuffling...") return end
+    if not vm then Say("Shuffle failed: no lobby found") return end
+    local before, n, teams = S.Read(vm)
+    if teams < 2 then Say("This mode has no teams to shuffle.") return end
+    if n < 2 then Say("Shuffle needs at least 2 players.") return end
+    S.busy = os.clock()
+    local ok, err = pcall(function() vm:RandomizeTeamsAsync() end)
+    local function done(text) S.busy = nil; Say(text) end
+    local function still() return OX.Valid(vm) and OX.Addr(GetLobbyVM()) == OX.Addr(vm) end      -- the match may have started meanwhile
+    OX.Later(1500, function()
+        if not still() then S.busy = nil return end
+        local now = S.Read(vm)
+        local moved = S.Moved(before, now)
+        Log("shuffle: the game moved " .. moved .. " of " .. n .. " players in " .. teams .. " teams" .. (ok and "" or " (" .. tostring(err) .. ")"))
+        if moved > 0 then done("Teams shuffled") return end
+        local plan = S.Plan(now)
+        if not plan then done("Everybody is on the same team. Use !team <player> <number> to split up.") return end
+        local pass, last = 0, nil
+        local function push()                              -- a full team says no: whoever is still wrong gets another try when seats are free
+            pass = pass + 1
+            local left, seats, size = 0, S.Read(vm), {}
+            local wrong = 0
+            for k, p in pairs(seats) do if plan[k] and plan[k] ~= p.team then wrong = wrong + 1 end; size[p.team] = (size[p.team] or 0) + 1 end
+            if wrong > 0 and wrong == last then            -- two full teams wait for each other: one player sits in the emptiest team meanwhile
+                local free = nil
+                OX.EachObj(OX.Prop(vm, "Teams"), function(t) pcall(function() local id = t.TeamID.TeamID; if not free or (size[id] or 0) < (size[free] or 0) then free = id end end) end)
+                for k, p in pairs(seats) do
+                    if plan[k] and plan[k] ~= p.team and p.team ~= free then pcall(function() vm:AddOrMovePlayerToTeamAsync(p.lp, { TeamID = free }) end) break end
+                end
+                seats = S.Read(vm)
+            end
+            last = wrong
+            for k, p in pairs(seats) do
+                if plan[k] and plan[k] ~= p.team then left = left + 1; pcall(function() vm:AddOrMovePlayerToTeamAsync(p.lp, { TeamID = plan[k] }) end) end
+            end
+            OX.Later(1000, function()
+                if not still() then S.busy = nil return end
+                if left > 0 and pass < 7 then push() return end
+                local m = S.Moved(before, S.Read(vm))
+                Log("shuffle: moved by OX: " .. m .. " of " .. n .. ", tries " .. pass)
+                done(m > 0 and "Teams shuffled" or "Shuffle failed: the game didn't let OX move anybody")
+            end)
+        end
+        push()
+    end)
+end
+-- 2027-01-01 (owner as a friend's guest on a 430 m circle: "the zone isn't moving, it's stuck", 0 and then 7 of 20 pieces, no pointers, the
+-- middle piece came and went). "Always relevant" on one actor does nothing in this game: its network system (Iris) asks the CLASS, and
+-- everything else is only sent to players within 150 m of it. So the class says it, before the first one is made. The game itself never
+-- sends any of these but StaticMeshActor; for that one (asked only once per match) the distance goes up to 2 km as well.
+BRX.FAR = 200000
+function BRX.ForAll(a, path)                               -- host: path = the class, before it is made; a = one actor, before it is sent
+    if path then
+        pcall(function()
+            local d = StaticFindObject((path:gsub("%.([^%.]+)$", ".Default__%1")))
+            if OX.Valid(d) and not OX.Bool(d.bAlwaysRelevant) then d.bAlwaysRelevant = true end
+        end)
+    end
+    if not a then return end
+    pcall(function() a.bAlwaysRelevant = true end)
+    if not pcall(function() a:SetNetCullDistanceSquared(BRX.FAR ^ 2) end) then pcall(function() a.NetCullDistanceSquared = BRX.FAR ^ 2 end) end
+end
 BRX.points = {}
 function BRX.PointAt(gs, target, what, more)               -- more: one number for the friends (!addzone: size of the next circle)
     if OX.Valid(BRX.points[what]) then pcall(function() BRX.points[what]:K2_DestroyActor() end) end
@@ -1696,9 +1792,10 @@ function BRX.PointAt(gs, target, what, more)               -- more: one number f
     local ok, err = pcall(function()
         local gps, cls = StaticFindObject("/Script/Engine.Default__GameplayStatics"), StaticFindObject("/Script/Engine.TargetPoint")
         local at = { Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Translation = { X = what, Y = math.floor(more or 0), Z = BRX.POINT }, Scale3D = { X = 1, Y = 1, Z = 1 } }
+        BRX.ForAll(nil, "/Script/Engine.TargetPoint")
         local p = gps:BeginDeferredActorSpawnFromClass(gs, cls, at, 1, target, 0)
         if not OX.Valid(p) then error("the game made none") end
-        p.bAlwaysRelevant = true
+        BRX.ForAll(p)
         p:SetReplicates(true)
         gps:FinishSpawningActor(p, at, 0)
         BRX.points[what] = p
@@ -1731,7 +1828,7 @@ function BRX.MarkSpawn(gs)
     if not ok or not OX.Valid(a) then Log("zone: no event marker for the others: " .. tostring(a)) return end
     local comp = OX.Prop(a, "StaticMeshComponent")
     pcall(function() a:SetReplicates(true) end)
-    pcall(function() a.bAlwaysRelevant = true end)
+    BRX.ForAll(a)
     pcall(function() a.NetUpdateFrequency = 4.0 end)
     pcall(function() comp:SetIsReplicated(true) end)
     pcall(function() comp:SetMobility(2) end)
@@ -1757,7 +1854,7 @@ local function SpawnRing(gs, z)
     if not ok or not OX.Valid(a) then return nil, "spawn refused: " .. tostring(a) end
     local comp = OX.Prop(a, "StaticMeshComponent")
     pcall(function() a:SetReplicates(true) end)
-    pcall(function() a.bAlwaysRelevant = true end)
+    BRX.ForAll(a)
     pcall(function() a.NetUpdateFrequency = 10.0 end)
     pcall(function() comp:SetIsReplicated(true) end)
     pcall(function() comp:SetMobility(2) end)
@@ -1894,7 +1991,7 @@ function BRX.REAL.Up(gs, z)                                -- host
         end
         pcall(function() c:SetCollisionEnabled(0) end)
         if pass then
-            a.bAlwaysRelevant = true
+            BRX.ForAll(a, R.class)
             a.NetUpdateFrequency = 30.0
             a:SetReplicates(true)
             root:SetIsReplicated(true)                     -- place and size travel with this part (see FENCE.Piece: never SetReplicateMovement)
@@ -1980,11 +2077,12 @@ function BRX.FENCE.Piece(gs, mesh, x, y, z, yaw, sc, owner)
     local gps, cls = StaticFindObject("/Script/Engine.Default__GameplayStatics"), StaticFindObject("/Script/Engine.StaticMeshActor")
     local h = math.rad(yaw) / 2
     local at = { Rotation = { X = 0, Y = 0, Z = math.sin(h), W = math.cos(h) }, Translation = { X = x, Y = y, Z = z }, Scale3D = sc }
+    BRX.ForAll(nil, "/Script/Engine.LODActor"); BRX.ForAll(nil, "/Script/Engine.StaticMeshActor")
     local a = mesh and BRX.FENCE.Ghost(gs, gps, at, owner) or gps:BeginDeferredActorSpawnFromClass(gs, cls, at, 1, owner, 0)      -- the middle piece has no model: nothing solid, and older OX versions look for this class
     if not OX.Valid(a) then error("the game made no wall piece") end
     local c = OX.Prop(a, "StaticMeshComponent")
+    BRX.ForAll(a)
     a:SetReplicates(true)
-    a.bAlwaysRelevant = true
     a.NetUpdateFrequency = 5.0
     c:SetIsReplicated(true)
     c:SetMobility(2)
@@ -2327,7 +2425,7 @@ BRX.HELP = {
         "Without damage: !addzone 2 1m 1m 30s 10s. Change it while the zone runs: !addzone damage 10, or per circle !addzone damage 5 20.",
         "Press M for the map: green dot = you, coloured circle = the zone now, white circle = where it closes to. M again closes it (needs OX).",
         "!addzone again = same zone once more. !addzone off = remove it. Outside the wall you lose health; whoever respawns comes back inside." },
-    mode = { "Extra rules on top of any match (host): juggernaut, potato, switch, roulette, vampire, bounty. !modes explains them.",
+    mode = { "Extra rules on top of any match (host): juggernaut, potato, switch, roulette, vampire, supervampire, bounty. !modes explains them.",
         "!mode potato = on, !mode potato 10 = first to 10 points wins, !mode off = back to normal. !score shows the points (anyone).",
         "!mode switch 10s = every 10 seconds. Also for potato and roulette, and while the mode is on: !mode 10s",
         "Friends don't need OX to play. These matches give no ranked points." },
@@ -2860,13 +2958,16 @@ function BRX.AZ.NewRound(gs)                               -- everybody got a ne
 end
 -- 2026-12-29 ("he can't see the zone either"): the chat line that tells a friend's OX about the zone went out once, at the start. Somebody
 -- who joins later, or still loads, never heard it. The host says where the zone stands 12 and 35 s after a player joined.
+function BRX.AZ.Closing(i, n, left, d)                      -- pure. 2027-01-02 (a friend's zone without damage: "Outside you lose 0 health a second")
+    return string.format("Circle %d of %d is closing - %s to get inside!%s", i, n, Clock(left), d > 0 and " Outside you lose " .. BRX.AZ.Num(d) .. " health a second" or "")
+end
 function BRX.AZ.Where(R, plan, now)                        -- pure: the line for right now; the same words as the normal ones
     local n, c = #plan, plan[R.i]
     if R.part == "done" then return "Last circle - it stays like this. Stay inside!" end
     local left = math.floor((R.part == "wait" and c.wait or c.close) - (now - R.t0))
     if left < 3 then return nil end                        -- the next normal line comes in a moment
     if R.part == "wait" then return string.format("Circle %d of %d starts closing in %s", R.i, n, Clock(left)) end
-    return string.format("Circle %d of %d is closing - %s to get inside! Outside you lose %s health a second", R.i, n, Clock(left), BRX.AZ.Num(BRX.AZ.Dmg(c, R.i)))
+    return BRX.AZ.Closing(R.i, n, left, BRX.AZ.Dmg(c, R.i))
 end
 function BRX.AZ.Tell(gs, now)
     local A, R = BRX.AZ, BRX.AZ.run
@@ -2874,7 +2975,7 @@ function BRX.AZ.Tell(gs, now)
     if t < (R.countAt or 0) then return end
     R.countAt = t + 2
     for _, ps in ipairs(OX.PlayerStates(gs)) do if not OX.PSIsBot(ps) then people = people + 1 end end
-    if R.people and people > R.people then R.tell = { t + 12, t + 35 } end
+    if R.people and people > R.people then R.tell = R.part == "done" and { t + 25 } or { t + 12, t + 35 } end      -- the last circle never changes: once is enough (was said 3 times)
     R.people = people
     if R.tell and R.tell[1] and t >= R.tell[1] then
         local line = A.Where(R, A.plan, now)
@@ -2900,7 +3001,7 @@ function BRX.AZ.Tick()
     A.Tell(gs, now)
     if R.part == "wait" and now - R.t0 >= c.wait then
         R.part, R.t0, R.from, R.to = "close", now, Zone.f, A.Share(R.i, n)
-        Say(string.format("Circle %d of %d is closing - %s to get inside! Outside you lose %s health a second", R.i, n, Clock(c.close), A.Num(A.Dmg(c, R.i))))
+        Say(A.Closing(R.i, n, c.close, A.Dmg(c, R.i)))
     end
     if R.part == "close" then
         local p = math.min(1, (now - R.t0) / c.close)
@@ -3122,7 +3223,7 @@ function BRX.GuestRing(comp)
         if ring then G.pointed, G.custom, G.fence = true, custom ~= false and custom ~= "br", custom == "fence" or custom == "br" end
         if not G.pointed and G.n > 1 then
             local fence
-            ring, rcomp, mark, fence = BRX.FindWall(G.n % 2 == 0 and not quiet, (G.ring or quiet) and 200 or nil)
+            ring, rcomp, mark, fence = BRX.FindWall(G.n % 2 == 0 and not quiet, (G.ring or quiet or G.n > #BRX.LOOKS and G.n % 4 ~= 0) and 200 or nil)      -- 2027-01-02 (a guest: 50 ms every 15 s all match): later looks are short
             if ring and fence and not G.ring then          -- the event marker and the round data only exist in Battle Royale
                 G.fence, G.custom = true, not comp and not BRMap.br and not mark
                 OX.Later(700, function() pcall(BRX.PointReport) end)
@@ -4572,7 +4673,7 @@ function BRX.Share(gs, ps)
         local at = { Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Translation = { X = n, Y = y, Z = z }, Scale3D = { X = 1, Y = 1, Z = 1 } }
         local p = gps:BeginDeferredActorSpawnFromClass(gs, cls, at, 1, ps, 0)
         if not OX.Valid(p) then error("the game made none") end
-        p.bAlwaysRelevant = true
+        BRX.ForAll(p, "/Script/Engine.TargetPoint")
         p:SetReplicates(true)
         gps:FinishSpawningActor(p, at, 0)
         return p
@@ -6003,7 +6104,7 @@ function SW.PortalTest()
         if not ok or not OX.Valid(a) then Log("swportal: portal " .. i .. " refused: " .. tostring(a)) return "spawn refused" end
         pcall(function() a.bActivateOnBeginPlay = true end)
         pcall(function() a:SetReplicates(true) end)
-        pcall(function() a.bAlwaysRelevant = true end)
+        BRX.ForAll(a)
         pcall(function() gps:FinishSpawningActor(a, at, 0) end)
         SW.pair[i] = a
     end
@@ -6058,7 +6159,7 @@ function SW.BusTest()
     local ok, a = pcall(function() return gps:BeginDeferredActorSpawnFromClass(gs, cls, at, 1, nil, 0) end)
     if not ok or not OX.Valid(a) then Log("swbus: refused: " .. tostring(a)) return "spawn refused" end
     pcall(function() a:SetReplicates(true) end)
-    pcall(function() a.bAlwaysRelevant = true end)
+    BRX.ForAll(a)
     pcall(function() a:SetReplicateMovement(true) end)
     pcall(function() gps:FinishSpawningActor(a, at, 0) end)
     SW.bus = a
@@ -6084,7 +6185,7 @@ end
 -- and without OX can play. These matches give no ranked points: MatchReporter reads OX_PARTY (host) or the "!oxparty" line (friends).
 --------------------------------------------------------------------------------
 BRX.PM = { PER = 6, FUSE = 25, SWAP = 30, SPIN = 40, SPINLEN = 15, TOUCH = 300 }
-BRX.PM.ORDER = { "juggernaut", "potato", "switch", "roulette", "vampire", "bounty" }
+BRX.PM.ORDER = { "juggernaut", "potato", "switch", "roulette", "vampire", "supervampire", "bounty" }
 BRX.PM.FAST = "/MOD_Hangman/Events/TimeBubble/GE_ZoneEvent_TimeBubble.GE_ZoneEvent_TimeBubble_C"
 BRX.PM.SPINS = {
     { name = "TURBO", what = "everybody moves, shoots and reloads faster", ge = BRX.PM.FAST },
@@ -6189,7 +6290,8 @@ end
 -- 2026-12-29 (owner: one player was teleported, another was not): pairs left one player standing with an odd number, and when a partner died in
 -- between, the other stayed too. Now everybody takes the next one's place in one big random circle, and who didn't arrive is moved again.
 -- 2026-12-29 (owner: "setting the time adjustable, so switch can be 10 seconds"): !mode switch 10s, or !mode 10s while it runs
-BRX.PM.TIMES = { switch = { 30, 8, 300, "everybody switches every %d seconds" }, potato = { 25, 8, 120, "a bomb takes %d seconds" }, roulette = { 40, 15, 300, "the wheel turns every %d seconds" } }
+BRX.PM.TIMES = { switch = { 30, 8, 300, "everybody switches every %d seconds" }, potato = { 25, 8, 120, "a bomb takes %d seconds" }, roulette = { 40, 15, 300, "the wheel turns every %d seconds" },
+    supervampire = { 45, 15, 300, "a kill every %d seconds or you die" } }
 BRX.PM.secs = {}
 function BRX.PM.Secs(name) return BRX.PM.secs[name] or BRX.PM.TIMES[name][1] end
 function BRX.PM.About(name)                                 -- pure: the mode's text with the time that is really set
@@ -6201,7 +6303,7 @@ function BRX.PM.About(name)                                 -- pure: the mode's 
 end
 function BRX.PM.SetTime(name, n)                            -- true = set
     local T = BRX.PM.TIMES[name]
-    if not T then Say("Only switch, potato and roulette have a time, for example !mode switch 10s") return false end
+    if not T then Say("Only switch, potato, roulette and supervampire have a time, for example !mode switch 10s") return false end
     local v = math.max(T[2], math.min(T[3], n))
     BRX.PM.secs[name] = v
     if v ~= n then Say("The time for " .. name .. " can be " .. T[2] .. " to " .. T[3] .. " seconds, so it is " .. v) end
@@ -6355,6 +6457,25 @@ BRX.PM.MODES = {
         ge = function(R) return R.on and R.on.ge or nil end },
     vampire = { title = "VAMPIRE", min = 1, kills = 1, about = "Every kill heals you to full and gives back shield. A kill = 1 point.",
         kill = function(R, D, killer, victim, vk) if killer and OX.Addr(killer) ~= vk then BRX.PM.Heal(killer, 3) end end },
+    -- 2027-01-02 (owner): "jump boosted, speed boosted, regen boosted, still healed to full, the longer the streak the more" + "the streak goes up
+    -- exponentially, and who gets no kill within the time is eliminated".
+    supervampire = { title = "SUPER VAMPIRE", min = 2, about = "A kill every 45 seconds or you die! Everybody is faster, jumps higher and heals quicker, and every kill heals you to full. Each kill in a row grows your boost more than the last. Kills in a row give 1, 2, 4, 8, 16 points.",
+        kill = function(R, D, killer, victim, vk)
+            local S = BRX.PM.SV
+            S.Init(R)
+            local had, bled = R.run[vk] or 0, R.bled[vk]
+            R.run[vk], R.bled[vk] = 0, nil
+            if had >= 3 then Say("The streak of " .. had .. " by " .. OX.PSName(victim) .. " is over") end
+            if bled or not killer or OX.Addr(killer) == vk then return end      -- out of time: nobody's kill
+            local k = OX.Addr(killer)
+            local n = (R.run[k] or 0) + 1
+            R.run[k], R.till[k], R.warn[k] = n, BRX.PM.t + BRX.PM.Secs("supervampire"), nil
+            BRX.PM.Add(killer, S.Points(n))
+            BRX.PM.Heal(killer, 3)
+            if n == 3 or n == 5 or n >= 8 and n % 4 == 0 then Say(OX.PSName(killer) .. " is on a streak of " .. n .. " - stop them!") end
+        end,
+        tick = function(R, D, now) BRX.PM.SV.Tick(R, now) end,
+        stop = function(R) for _, e in ipairs(BRX.PM.live) do pcall(BRX.PM.SV.Hold, R, e, nil) end end },
     bounty = { title = "BOUNTY", min = 2, kills = 1, about = "Three kills without dying put a bounty on your head. It grows with every kill, and whoever takes you down gets it. A kill = 1 point.",
         kill = function(R, D, killer, victim, vk)
             R.run = R.run or {}
@@ -6367,6 +6488,136 @@ BRX.PM.MODES = {
             if R.run[k] >= 3 then Say(OX.PSName(killer) .. " is worth " .. R.run[k] .. " points - go get them!") end
         end },
 }
+-- SUPER VAMPIRE's own parts. Speed, jump and regen are the game's own attributes (Adrenaline Rush in OXFactions writes the same ones): the game
+-- sends them to every player itself, so friends without OX have the boost too.
+BRX.PM.SV = { GROW = 1.35, WARN = { 10, 7, 4, 2 } }
+function BRX.PM.SV.Points(n) return math.floor(2 ^ math.min(4, math.max(0, n - 1))) end      -- pure: 1, 2, 4, 8, 16, 16 ...
+function BRX.PM.SV.Boost(n)                                 -- pure: times the normal value; the caps keep it playable
+    local g = BRX.PM.SV.GROW ^ n
+    return { MaxSpeedModifier = 1 + math.min(0.9, 0.10 * g), JumpZVelocityMultiplier = 1 + math.min(1.25, 0.15 * g),
+        HealthRegenRate = math.min(10, 1.5 * g), HealthRegenDelay = math.max(0.15, 0.7 / g) }
+end
+function BRX.PM.SV.Init(R)
+    if R.till then return end
+    R.run, R.till, R.warn, R.bled, R.body, R.sets, R.base = {}, {}, {}, {}, {}, {}, {}
+end
+function BRX.PM.SV.Sets(R, e)                               -- the two attribute sets of this body; looked for at most 5 times a life
+    local S, pawn = BRX.PM.SV, OX.Addr(e.pawn)
+    local c = R.sets[e.k]
+    if not c or c.pawn ~= pawn then c = { pawn = pawn, tries = 0 }; R.sets[e.k] = c end
+    if not OX.Valid(c.health) then pcall(function() c.health = e.pawn.HealthComponent.HealthAttributeSet end) end
+    if not OX.Valid(c.move) and c.tries < 5 then
+        c.tries = c.tries + 1
+        if not OX.Valid(S.asl) then S.asl = StaticFindObject("/Script/GameplayAbilities.Default__AbilitySystemBlueprintLibrary") end
+        pcall(function()
+            local asc = S.asl:GetAbilitySystemComponent(e.pawn)
+            OX.EachObj(OX.Prop(asc, "SpawnedAttributes"), function(a) if OX.ClassName(a):find("MovementAttributeSet", 1, true) then c.move = a end end)
+        end)
+        if not OX.Valid(c.move) and c.tries == 5 and not S.said then S.said = true; Log("party: no speed and jump values found on " .. OX.PSName(e.ps)) end
+    end
+    return c
+end
+function BRX.PM.SV.Hold(R, e, n)                            -- keeps this body's values at its streak; n = nil puts the normal ones back
+    if not R.sets then return 0 end
+    local c, want, wrote = BRX.PM.SV.Sets(R, e), n and BRX.PM.SV.Boost(n) or nil, {}
+    for _, a in ipairs({ { c.move, "MaxSpeedModifier" }, { c.move, "JumpZVelocityMultiplier" }, { c.health, "HealthRegenRate" }, { c.health, "HealthRegenDelay" } }) do
+        local set, name = a[1], a[2]
+        if OX.Valid(set) then
+            local cur, id = nil, OX.Addr(set) .. name
+            pcall(function() cur = tonumber(set[name].CurrentValue) end)
+            if cur and not R.base[id] and want and cur > 0 and cur < 1000 then R.base[id] = cur end
+            local base = R.base[id]
+            local v = base and (want and base * want[name] or base)
+            if cur and v and math.abs(cur - v) > 0.001 * v then
+                pcall(function() set[name].BaseValue, set[name].CurrentValue = v, v end)
+                wrote[#wrote + 1] = string.format("%s %.2f->%.2f", name, cur, v)
+            end
+        end
+    end
+    if #wrote > 0 then
+        pcall(function() e.ps:ForceNetUpdate() end)
+        pcall(function() e.pawn:ForceNetUpdate() end)
+        R.logs = (R.logs or 0) + 1
+        if R.logs <= 40 then Log("party: boost " .. OX.PSName(e.ps) .. " streak " .. tostring(n) .. ": " .. table.concat(wrote, ", ")) end
+    end
+    return #wrote
+end
+function BRX.PM.SV.Enemy(e)                                 -- is anybody else alive this player could still get?
+    local mine, teams, other = OX.PSTeam(e.ps), false, false
+    for _, o in ipairs(BRX.PM.live) do
+        if o.k ~= e.k and not o.out then
+            other = true
+            if OX.PSTeam(o.ps) ~= mine then return true end
+        end
+    end
+    if not other then return false end                      -- FFA can have everybody on one number: then everybody else is an enemy
+    for _, ps in ipairs(OX.PlayerStates(OX.GetGameState())) do
+        local t = OX.PSTeam(ps)
+        if t ~= mine and t ~= 254 and t ~= 255 then teams = true end
+    end
+    return not teams
+end
+function BRX.PM.SV.Warn(e, left)                            -- a red pulse, also on the screen of a player without OX
+    if OX.PSIsBot(e.ps) then return end
+    if BRX.Mine(e.ps) then BRX.PartyFlash({ 0.9, 0, 0, 0.35, 0.8 }) return end
+    pcall(function() OX.Prop(e.ps, "Owner"):ClientSetCameraFade(true, { B = 0, G = 0, R = 230, A = 255 }, { X = 0.35, Y = 0.0 }, 0.8, false, false) end)
+end
+function BRX.PM.SV.Tick(R, now)
+    local P, S = BRX.PM, BRX.PM.SV
+    S.Init(R)
+    local secs, gap = P.Secs("supervampire"), now - (R.seen or now)
+    R.seen, R.beat = now, (R.beat or 0) + 1
+    if gap > 1.5 then for k, t in pairs(R.till) do R.till[k] = t + gap end end      -- nobody to fight for a while: that time doesn't count
+    local out, names = 0, {}
+    for i, e in ipairs(P.live) do
+        local k, body = e.k, OX.Addr(e.pawn)
+        if R.body[k] ~= body then R.body[k], R.run[k], R.till[k], R.warn[k], R.bled[k] = body, 0, now + 2 * secs, nil, nil end      -- a new life starts with twice the time
+        if (i + R.beat) % 2 == 0 then S.Hold(R, e, R.run[k] or 0) end      -- everybody twice a second
+        local left = R.till[k] - now
+        if left <= 0 then
+            if not S.Enemy(e) then R.till[k], R.warn[k] = now + secs, nil      -- the last team standing is never killed by the clock
+            elseif out < 2 then
+                out, e.out, R.bled[k], R.till[k] = out + 1, true, true, now + 10
+                names[#names + 1] = OX.PSName(e.ps)
+                BRX.Kill(e.ps, true)
+            end
+        else
+            for w, at in ipairs(S.WARN) do
+                if left <= at and (R.warn[k] or 0) < w and left > (S.WARN[w + 1] or 0) then R.warn[k] = w; S.Warn(e, left) end
+            end
+        end
+    end
+    if #names > 0 then Say("Out of blood: " .. table.concat(names, ", ")) end
+end
+function BRX.PM.KillsOf(ps)                                 -- the kill counter the game sends to everybody (same as OXSpectate)
+    local n = nil
+    pcall(function()
+        ps.ReplicatedStatsContainer.Items:ForEach(function(_, e)
+            local item = e:get()
+            local tag = OX.Str(item.ID.TagName)
+            if tag:match("%.Kills$") and not tag:find("Team", 1, true) then n = tonumber(item.Value) or n end
+        end)
+    end)
+    return n
+end
+function BRX.PM.SV.Mine(B, H, me, now)                      -- your own clock on your own screen: { left, streak }; nil = not running
+    local P, body = BRX.PM, OX.Prop(me, "PawnPrivate")
+    if not BRX.Alive(body) or InPreGame() then H.sv = nil return nil end
+    if P.def and P.name == "supervampire" and OX.IsHost() then
+        local R, k = P.run, OX.Addr(me)
+        return R.till and R.till[k] and { R.till[k] - P.t, R.run[k] or 0 } or nil
+    end
+    if not B.secs then return nil end                       -- a guest who didn't hear the start doesn't know the time
+    local V, a = H.sv, OX.Addr(body)
+    if not V or V.body ~= a then V = { body = a, till = now + 2 * B.secs, n = 0, kills = P.KillsOf(me), at = now + 0.5 }; H.sv = V end
+    if now >= V.at then
+        V.at = now + 0.5
+        local n = P.KillsOf(me)
+        if n and V.kills and n > V.kills then V.n, V.till = V.n + n - V.kills, now + B.secs end
+        V.kills = n or V.kills
+    end
+    return { V.till - now, V.n }
+end
 function BRX.PM.Effects(max)                                -- brings everybody's effect in line with the mode, a few per pass
     local P, n = BRX.PM, 0
     for k, f in pairs(P.fx) do                              -- first off: a dead body took its effect with it
@@ -6418,6 +6669,8 @@ function BRX.PartyFx(p)                                     -- pure
     if who then return { 1, 0.1, 0.1, 0.3, 0.8, who = who, pop = "THERE IS A BOUNTY ON YOU" } end
     who = p:match("^(.+) collected the bounty on ")
     if who then return { 1, 0.8, 0.1, 0.4, 1, who = who, pop = "BOUNTY COLLECTED" } end
+    local sw, sn = p:match("^(.+) is on a streak of (%d+) %-")
+    if sw then return { 0.9, 0, 0.1, 0.35, 0.8, who = sw, pop = "STREAK OF " .. sn } end
     local spin = p:match("^ROULETTE: (.-) %-")
     local c = spin and ({ TURBO = { 1, 0.8, 0 }, ["DOUBLE DAMAGE"] = { 1, 0.1, 0.1 }, ICE = { 0.3, 0.8, 1 }, ["NO PORTALS"] = { 0.4, 0.2, 1 }, BOUNCE = { 1, 0.3, 0.8 }, MEDIC = { 0.1, 1, 0.3 } })[spin]
     if c then return { c[1], c[2], c[3], 0.35, 1, pop = spin } end
@@ -6431,6 +6684,12 @@ function BRX.PartyRead(p, now)
     if not B or B.world ~= BRMap.world or p:find("^[A-Z ]+ is ON[%.,]") then B = { world = BRMap.world, worth = {} }; BRX.PLine = B end
     B.fx = BRX.PartyFx(p) or B.fx
     local title = p:match("^([A-Z ]+) is ON[%.,]")
+    if title == "SUPER VAMPIRE" then B.secs = tonumber(p:match("A kill every (%d+) seconds")) end
+    local ns = p:match("^SUPER VAMPIRE: now a kill every (%d+) seconds")
+    if ns then B.secs = tonumber(ns); B.msg, B.till = "A KILL EVERY " .. ns .. " SECONDS", now + 4 return end
+    local sw, sn = p:match("^(.+) is on a streak of (%d+) %-")
+    if sw then B.msg, B.till = sw .. " IS ON A STREAK OF " .. sn, now + 3 return end
+    if p:find("^Out of blood: ") then return end
     if title then B.mode = title; B.msg, B.till = title .. " IS ON", now + 6 return end
     if p:find("^[A-Z ]+ is off%.") or p:find("^[A-Z ]+ is over[:%.]") or p:find(" wins [A-Z ]+ with %d+ points!") then BRX.PLine = nil return end
     local who, n = p:match("^(.+) is worth (%d+) points %-")
@@ -6451,7 +6710,12 @@ end
 function BRX.PartyText(me, now)                             -- pure: what the line says, nil = nothing
     local B = BRX.PLine
     if not B or B.world ~= BRMap.world then return nil end
+    local V = B.blood
+    local left = V and math.max(0, math.ceil(V[1]))
+    local clock = V and string.format("%s %d:%02d", V[2] > 0 and "STREAK " .. V[2] .. " - NEXT KILL WITHIN" or "GET A KILL WITHIN", math.floor(left / 60), left % 60)
+    if clock and V[1] <= 10 then return clock end           -- the last seconds are more important than news
     if B.msg and now < B.till then return B.msg end
+    if clock then return clock end
     if B.swap and now < B.swap then return "SWITCHEROO IN " .. math.ceil(B.swap - now) end
     if B.bomb and now < B.boom + 3 then
         local s = math.max(0, math.ceil(B.boom - now))
@@ -6558,7 +6822,8 @@ function BRX.PartyLine()
         B.fx = nil
         if f and (not f.who or f.who == OX.PSName(me)) then BRX.PartyFlash(f) end
         if B.swap then BRX.SwitchWatch(B, me, now) end
-        if B.mode == "VAMPIRE" then                         -- healed by a kill: from low to full at once
+        B.blood = B.mode == "SUPER VAMPIRE" and BRX.PM.SV.Mine(B, H, me, now) or nil
+        if B.mode == "VAMPIRE" or B.mode == "SUPER VAMPIRE" then                         -- healed by a kill: from low to full at once
             local body, hp = OX.Addr(OX.Prop(me, "PawnPrivate")), HealthOf(me)
             if hp and H.hp and H.hp > 0 and H.body == body and hp - H.hp >= 25 and BRX.Healthy(me) then BRX.PartyFlash({ 0.9, 0, 0.1, 0.4, 0.7, pop = "KILL - HEALED" }) end
             H.hp, H.body = hp, body
@@ -6602,7 +6867,8 @@ function BRX.PM.End(msg)
     local P = BRX.PM
     if not P.def then return end
     P.stop = true
-    if P.fx then pcall(P.Effects, 999) end                  -- everything off again
+    if P.fx and P.def.ge then pcall(P.Effects, 999) end     -- everything off again
+    if P.def.stop then pcall(P.def.stop, P.run) end
     Log("party: " .. P.name .. " off, " .. (P.Top(10)))
     if msg then Say(msg) end
     P.def, P.live, P.was, P.fx = nil, {}, {}, {}
@@ -6722,7 +6988,7 @@ function BRX.PM.Command(cmd, rest, isLocal)
     local P = BRX.PM
     if not OX.IsHost() or not OX.InMatch() then return end
     local secs
-    local w, goal = OX.Trim((OX.Lower(OX.Trim(rest or "")):gsub("(%d+)%s*s%a*", function(n) secs = secs or tonumber(n) return "" end, 1))):match("^(%a*)%s*(%d*)$")
+    local w, goal = OX.Trim((OX.Lower(OX.Trim(rest or "")):gsub("(%d+)%s*s%a*", function(n) secs = secs or tonumber(n) return "" end, 1))):gsub("super%s+vampire", "supervampire"):match("^(%a*)%s*(%d*)$")
     if cmd == "score" or cmd == "modes" or (cmd == "mode" and not isLocal) then      -- anybody may ask, one answer every 5 s
         if not isLocal and os.clock() - (P.askAt or -9) < 5 then return end
         P.askAt = os.clock()
@@ -6739,6 +7005,7 @@ function BRX.PM.Command(cmd, rest, isLocal)
     if secs and goal == "" and P.def and not P.mix and (w == "" or P.Named(w) == P.name) then      -- only the time of the mode that is on: points stay
         if P.SetTime(P.name, secs) then
             local n, R = P.Secs(P.name), P.run
+            for k, t in pairs(P.name == "supervampire" and R.till or {}) do R.till[k] = math.min(t, P.t + n) end
             if P.name ~= "potato" and R.at then R.at = math.min(R.at, P.t + n) end      -- potato: from the next bomb on
             Say(P.def.title .. ": now " .. P.TIMES[P.name][4]:format(n))
         end
@@ -6760,7 +7027,9 @@ end
 -- WARP (2026-12-29, owner: "an ability like the switch, so that we can tp out of nowhere to a random spot, in all modes and maps").
 -- The host types !warp on (or !warp on 15 = every 15 seconds); then everybody has it: J with OX, or !warp in the chat without. The host's
 -- game does the move. Spots: the map's own start points, and ground where players really stood in this match, so nobody lands in a wall.
-BRX.WP = { KEY = "J", WAIT = 20, MAX = 80 }
+-- 2027-01-01 (owner, hosting Split Worlds: "we just got tp to a different map"): that map is five maps at once, 100 km apart, and the start points
+-- of all five were in the list. WORLD = 20 km: further away is another map.
+BRX.WP = { KEY = "J", WAIT = 20, MAX = 80, WORLD = 2000000 }
 function BRX.WP.ParseKey(text)                              -- pure: everybody's own key, the line warpkey=G in brsettings.txt (the launcher asks for it)
     for line in (text .. "\n"):gmatch("([^\r\n]*)[\r\n]") do
         local v = line:match("^%s*[wW]arp[kK]ey%s*=%s*(%w+)%s*$")
@@ -6809,6 +7078,7 @@ function BRX.WP.Pick(list, me, others, safe)                -- pure: a random sp
         local good = {}
         for _, p in ipairs(list) do
             local ok = (p.x - me.x) ^ 2 + (p.y - me.y) ^ 2 + (p.z - me.z) ^ 2 > need[1] ^ 2
+            if ok then ok = math.abs(p.x - me.x) < BRX.WP.WORLD and math.abs(p.y - me.y) < BRX.WP.WORLD end      -- same map
             if ok and safe then ok = (p.x - safe.x) ^ 2 + (p.y - safe.y) ^ 2 < (safe.r * 0.85) ^ 2 end
             if ok then for _, o in ipairs(others) do if (p.x - o.x) ^ 2 + (p.y - o.y) ^ 2 + (p.z - o.z) ^ 2 < need[2] ^ 2 then ok = false break end end end
             if ok then good[#good + 1] = p end
@@ -7394,7 +7664,7 @@ local function OnCommand(text, sender, isLocal)
     if cmd == "help" then
         Say("Match: !start [force] !restart !endmatch !timeleft !time <set|add|remove> <m:ss> !zonelook <1-6> !zonespeed <fast|normal>")
         Say("How does a command work? Type !help and its name, like !help addzone")
-        Say("Party modes: !modes shows them, !mode juggernaut | potato | switch | roulette | vampire | bounty | mix, !mode off, !score. Players can vote: !votemode <name>")
+        Say("Party modes: !modes shows them, !mode juggernaut | potato | switch | roulette | vampire | supervampire | bounty | mix, !mode off, !score. Players can vote: !votemode <name>")
         Say("Zone in any mode: !addzone (asks you how many circles, the times and the damage) | !addzone damage 10 | !addzone again | !addzone off")
         Say("!players !kick !ban !unban !banlist !addbot [n] !removebot [n] !r bots !shuffle !mute !unmute")
         Say("Lobby: !lock !unlock !whitelist on|off !trust <name> !untrust <name> !limit <n> | anyone: !rtv (vote to end the match)")
@@ -7528,9 +7798,7 @@ local function OnCommand(text, sender, isLocal)
     if cmd == "shuffle" then
         if where ~= "lobby" then Say("!shuffle works in the lobby before the match.") return end
         if not authority then Say("Only the lobby leader can shuffle.") return end
-        local vm = GetLobbyVM()
-        local ok = vm and pcall(function() vm:RandomizeTeamsAsync() end)
-        Say(ok and "Teams shuffled" or "Shuffle failed")
+        BRX.SHUF.Go()
         return
     end
 

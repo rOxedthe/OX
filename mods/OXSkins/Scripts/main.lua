@@ -2141,7 +2141,8 @@ function TryFirstPerson()
             else missing = missing + 1 end
         end
     end
-    Staged(function() return FPGen == gen and OX.Valid(fp.actor) and OX.Valid(fp.comp) end, jobs, function(secs, worst)
+    -- 2027-01-02 (a log with 33 failed pieces in a row): the character died during the build; a dying actor takes no new pieces
+    Staged(function() return FPGen == gen and OX.Valid(fp.actor) and OX.Valid(fp.comp) and not OX.Bool(OX.Prop(fp.actor, "bActorIsBeingDestroyed")) end, jobs, function(secs, worst)
         ShowPieces(FPComps)
         if HANDS.hid then HANDS.Hide(FPComps, true) end            -- F6 was pressed while they were being built
         if nfp > 0 and s.hidebody then HANDS.native = {}; HideBody(fp.actor, true, true) end
@@ -4596,7 +4597,7 @@ function SPEC.Arms(fp, prof, name)                         -- same steps as TryF
         end
     end
     if #jobs == 0 then Log("spectating " .. name .. ": no arm pieces in " .. prof.file) return end
-    Staged(function() return OX.Valid(fp.actor) and OX.Valid(fp.comp) end, jobs, function(secs, worst)
+    Staged(function() return OX.Valid(fp.actor) and OX.Valid(fp.comp) and not OX.Bool(OX.Prop(fp.actor, "bActorIsBeingDestroyed")) end, jobs, function(secs, worst)
         ShowPieces(comps)
         if s.hidebody then Own(function() HideBody(fp.actor, true) end) end
         Log(string.format("spectating %s: their %s arms are on (%d pieces, %.1f s, longest frame %.0f ms)", name, prof.name, #comps, secs, worst * 1000))

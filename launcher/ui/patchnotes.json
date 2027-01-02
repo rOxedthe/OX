@@ -1,5 +1,22 @@
 [
   {
+    "version": "0.4.0",
+    "date": "2027-01-02",
+    "title": "OX Alpha: Super Vampire",
+    "items": [
+      "OX moves from beta to alpha.",
+      "New party mode: Super Vampire. Everybody is faster, jumps higher and heals quicker. Every kill heals you to full and gives you a bigger boost than the last one.",
+      "Super Vampire has a clock: get a kill every 45 seconds or you are out. Hosts type !mode supervampire, or !mode supervampire 30s for their own time.",
+      "The zone now reaches every player on big maps, also far from the middle. Before, it could look stuck or broken for guests.",
+      "Warp keeps you in the same world on Split Worlds.",
+      "!shuffle checks that the teams really changed, and moves players itself if they didn't.",
+      "Zone messages: the last circle is no longer announced over and over, and a zone without damage no longer says you lose 0 health.",
+      "Fewer short freezes for guests during matches, and for hosts who play without Factions.",
+      "Skins: the hands are no longer built on a character who just died.",
+      "OX is in alpha: most of what is new here passed our own checks but has not been tried in real matches yet. Press Send log when something breaks. The host needs this version for the new mode and the fixes to the zone, Warp and !shuffle."
+    ]
+  },
+  {
     "version": "0.3.35",
     "date": "2027-01-01",
     "title": "The real Battle Royale zone, for everyone",

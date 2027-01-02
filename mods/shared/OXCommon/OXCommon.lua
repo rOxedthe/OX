@@ -736,7 +736,7 @@ local function DirectChatPoller(handler)
             local p = msg:match("^%[OX%] (.+)$")
             if p then
                 for _, f in ipairs({ "^.+ is the JUGGERNAUT %-", "^.+ has the BOMB! %d+ seconds", "^BOOM! ", "^.+ is worth %d+ points %-", "^.+ collected the bounty on .+: %+%d+$",
-                    "^The bounty on .+ is gone$", "^ROULETTE: ", "^SWITCHEROO in 5 seconds", "^[A-Z ]+ is ON[%.,]", "^[A-Z ]+ is off%.", "^[A-Z ]+ is over[:%.]", "^.+ wins [A-Z ]+ with %d+ points!" }) do
+                    "^The bounty on .+ is gone$", "^.+ is on a streak of %d+ %-", "^Out of blood: ", "^SUPER VAMPIRE: now ", "^ROULETTE: ", "^SWITCHEROO in 5 seconds", "^[A-Z ]+ is ON[%.,]", "^[A-Z ]+ is off%.", "^[A-Z ]+ is over[:%.]", "^.+ wins [A-Z ]+ with %d+ points!" }) do
                     if p:find(f) then msg = "!oxparty line " .. p break end
                 end
             end

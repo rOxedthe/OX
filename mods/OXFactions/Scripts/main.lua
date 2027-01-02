@@ -2206,7 +2206,10 @@ end
 -- Wellness (Meridian on the team): faster health regen, host side, refreshed every 2 s
 P.RegenBase = {}
 OX.GameLoop(2000, function()
-    if AB.classes ~= 1 or not OX.IsHost() or not MatchLive() then return end
+    -- 2027-01-02 (a host's log: 19 hitches of 8-16 ms here with Factions OFF): only with Factions on; switched off = one more pass puts it back.
+    -- It also wrote the normal regen back every 2 s, against Super Vampire's boost.
+    if AB.classes ~= 1 or AB.factions ~= 1 and not P.RegenOn or not OX.IsHost() or not MatchLive() then return end
+    P.RegenOn = AB.factions == 1
     local teams = {}
     for _, ps in ipairs(OX.PlayerStates()) do
         local ok, t = pcall(OX.PSTeam, ps)
@@ -2220,7 +2223,7 @@ OX.GameLoop(2000, function()
             local cur = AttrGet(set, "HealthRegenRate")
             if cur then
                 local ok, t = pcall(OX.PSTeam, ps)
-                local want = ok and teams[t]
+                local want = P.RegenOn and ok and teams[t]
                 if not P.RegenBase[a] then P.RegenBase[a] = cur end
                 local target = want and P.RegenBase[a] * AB.wellness or P.RegenBase[a]
                 if math.abs(cur - target) > 0.001 then AttrSet(set, "HealthRegenRate", target) end
